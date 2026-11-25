@@ -408,6 +408,23 @@ public sealed class TrustedModerationReporterProfileAccessReaderTests
                 f.StoredAccount.Id, Report()));
     }
 
+    [Fact]
+    public async Task Step83_PreviousSuccessDoesNotOverrideFreshProfileDenial()
+    {
+        var fixture = new Fixture();
+        var report = Report();
+        var accountId = fixture.StoredAccount.Id;
+
+        Assert.True(await fixture.Reader.IsAuthorizedReporterAsync(accountId, report));
+
+        fixture.ProfileLookup = (_, _) =>
+            Task.FromException<PrivateProfileDto>(new ProfileAccessDeniedException());
+
+        Assert.False(await fixture.Reader.IsAuthorizedReporterAsync(accountId, report));
+        Assert.Equal(2, fixture.AccountCalls);
+        Assert.Equal(2, fixture.ProfileCalls);
+    }
+
     private sealed class Fixture
     {
         public Account StoredAccount { get; } =
