@@ -25,6 +25,6 @@ public sealed class CoinWalletConfiguration : IEntityTypeConfiguration<CoinWalle
         builder.Property(x => x.UpdatedAtUtc).HasColumnName("updated_at_utc").HasColumnType("timestamp with time zone").IsRequired();
 
         builder.HasOne<Account>().WithOne().HasForeignKey<CoinWallet>(x => x.AccountId)
-            .OnDelete(DeleteBehavior.Cascade).HasConstraintName("fk_coin_wallets_accounts");
+            .OnDelete(DeleteBehavior.Restrict).HasConstraintName("fk_coin_wallets_accounts");
     }
 }
