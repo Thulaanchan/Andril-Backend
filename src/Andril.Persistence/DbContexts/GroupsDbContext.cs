@@ -9,6 +9,7 @@ public sealed class GroupsDbContext(DbContextOptions<GroupsDbContext> options) :
     protected override void OnModelCreating(ModelBuilder model)
     {
         model.HasDefaultSchema(Schema);
+        GroupLifecycleModel.Configure(model);
         model.Entity<GroupRecord>(entry =>
         {
             entry.ToTable("groups", table =>
@@ -111,6 +112,9 @@ internal sealed class GroupRecord
     public Guid CreatorProfileId { get; init; }
     public string Visibility { get; set; } = null!;
     public bool IsDiscoverable { get; set; }
+    public DateTimeOffset? ArchivedAtUtc { get; set; }
+    public DateTimeOffset? RecoveryExpiresAtUtc { get; set; }
+    public DateTimeOffset? DeletedAtUtc { get; set; }
     public bool IsActive { get; set; }
     public bool IsOpen { get; set; }
     public long Revision { get; set; }
