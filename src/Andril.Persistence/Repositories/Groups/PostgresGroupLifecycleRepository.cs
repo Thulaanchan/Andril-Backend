@@ -34,6 +34,26 @@ public interface IGroupArchivalActivityFence
         CancellationToken cancellationToken);
 }
 
+public enum GroupDeletionEligibility { Unavailable, Denied, Conflict, NotEligible, BoundaryPolicyPending, Eligible }
+
+/// <summary>Accepted M2/M4/M6 cleanup/retention boundary; no production implementation.
+/// PrepareAsync acquires ALL canonical retention, security, moderation and cleanup
+/// revocation fences in the agreed account-before-Group lock order and holds them
+/// through outer commit. VerifyAsync checks current authoritative holds and source
+/// revisions, scope and immutable cleanup receipt (when required) on THIS transaction.
+/// A receipt must attest accepted cleanup of owned communication/media references
+/// and required audit preservation, never infer cleanup from inactivity or a UUID.
+/// Replay verifies the original receipt against terminal state without repeating
+/// cleanup. Callbacks do not commit, perform network/provider effects or erase data.
+/// Actual cleanup remains owned by an accepted coordinator; this repository only
+/// marks terminal metadata after verification. No physical Group deletion is enabled.</summary>
+public interface IGroupLifecycleDeletionAcceptance
+{
+    Task<bool> PrepareAsync(GroupsDbContext database, GroupLifecycleScope group, CancellationToken cancellationToken);
+    Task<bool> VerifyAsync(GroupsDbContext database, GroupLifecycleSnapshot current,
+        GroupLifecycleAuthorization evidence, bool requireCleanupReceipt, CancellationToken cancellationToken);
+}
+
 public sealed class UnavailableGroupLifecycleTransactionAuthority : IGroupLifecycleTransactionAuthority
 {
     public Task<bool> PrepareAsync(GroupsDbContext database, GroupLifecycleScope group,
@@ -64,7 +84,8 @@ public sealed class UnavailableGroupLifecycleTransactionAuthority : IGroupLifecy
 public sealed class PostgresGroupLifecycleRepository(
     DbContextOptions<GroupsDbContext> options,
     IGroupLifecycleTransactionAuthority authority,
-    IGroupMessageActivityAuthority messages)
+    IGroupMessageActivityAuthority messages,
+    IGroupLifecycleDeletionAcceptance? deletion = null)
 {
     public Task<GroupLifecycleDecision> ArchiveAsync(GroupLifecycleScope group, Guid requestId,
         long expectedRevision, CancellationToken cancellationToken = default) =>
@@ -74,12 +95,33 @@ public sealed class PostgresGroupLifecycleRepository(
         long expectedRevision, CancellationToken cancellationToken = default) =>
         ExecuteAsync(group, GroupLifecycleOperation.Restore, requestId, expectedRevision, cancellationToken);
 
+    public Task<GroupLifecycleDecision> CompleteDeletionAsync(GroupLifecycleScope group, Guid requestId,
+        long expectedRevision, CancellationToken cancellationToken = default) =>
+        ExecuteAsync(group, GroupLifecycleOperation.CompleteDeletion, requestId, expectedRevision, cancellationToken);
+
+    // An eligibility assessment is not cleanup authorization or a state change.
+    public async Task<GroupDeletionEligibility> AssessDeletionAsync(GroupLifecycleScope group,
+        long expectedRevision, CancellationToken cancellationToken = default)
+    {
+        var result = await ExecuteAsync(group, GroupLifecycleOperation.CompleteDeletion, Guid.Empty,
+            expectedRevision, cancellationToken, assessOnly: true);
+        return result.Outcome switch
+        {
+            GroupLifecycleOutcome.Applied => GroupDeletionEligibility.Eligible,
+            GroupLifecycleOutcome.Denied => GroupDeletionEligibility.Denied,
+            GroupLifecycleOutcome.Conflict => GroupDeletionEligibility.Conflict,
+            GroupLifecycleOutcome.NotEligible => GroupDeletionEligibility.NotEligible,
+            GroupLifecycleOutcome.BoundaryPolicyPending => GroupDeletionEligibility.BoundaryPolicyPending,
+            _ => GroupDeletionEligibility.Unavailable
+        };
+    }
+
     private async Task<GroupLifecycleDecision> ExecuteAsync(GroupLifecycleScope group, GroupLifecycleOperation operation,
-        Guid requestId, long expectedRevision, CancellationToken token)
+        Guid requestId, long expectedRevision, CancellationToken token, bool assessOnly = false)
     {
         token.ThrowIfCancellationRequested();
         if (group?.GroupId is not Guid id || id == Guid.Empty || group.Scope is null
-            || requestId == Guid.Empty || expectedRevision <= 0)
+            || (!assessOnly && requestId == Guid.Empty) || expectedRevision <= 0)
             return new(GroupLifecycleOutcome.Denied);
         ArgumentNullException.ThrowIfNull(options);
         ArgumentNullException.ThrowIfNull(authority);
@@ -87,6 +129,10 @@ public sealed class PostgresGroupLifecycleRepository(
         await using var db = new GroupsDbContext(options);
         await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, token);
         if (!await authority.PrepareAsync(db, group, operation, token))
+            return new(GroupLifecycleOutcome.Unavailable);
+
+        if (operation == GroupLifecycleOperation.CompleteDeletion
+            && (deletion is null || !await deletion.PrepareAsync(db, group, token)))
             return new(GroupLifecycleOutcome.Unavailable);
 
         await db.Database.ExecuteSqlRawAsync("SELECT andril_groups.lock_group_operations()", token);
@@ -115,13 +161,18 @@ public sealed class PostgresGroupLifecycleRepository(
 
         var receipt = await db.Set<GroupLifecycleReceiptRecord>().AsNoTracking().SingleOrDefaultAsync(
             saved => saved.GroupId == group.GroupId && saved.Module == group.Scope.Module && saved.RequestId == requestId, token);
-        if (receipt is not null)
+        if (!assessOnly && receipt is not null)
         {
             var recorded = new GroupLifecycleSnapshot(group, (GroupLifecycleState)receipt.State, receipt.Revision,
                 receipt.ArchivedAtUtc, receipt.RecoveryExpiresAtUtc, receipt.DeletedAtUtc);
             if (receipt.ExpectedRevision != expectedRevision || receipt.Operation != (int)operation
                 || recorded != current || !GroupLifecyclePolicy.Valid(recorded))
                 return new(GroupLifecycleOutcome.Conflict);
+            if (operation == GroupLifecycleOperation.CompleteDeletion
+                && (!proof.RetentionHoldsCleared || proof.CleanupReceiptId != receipt.CleanupReceiptId
+                    || proof.CleanupReceiptId is not Guid cleanup || cleanup == Guid.Empty
+                    || !await deletion!.VerifyAsync(db, current, proof, true, token)))
+                return new(GroupLifecycleOutcome.Unavailable);
             if (!await authority.IsCurrentAsync(db, current, proof, token))
                 return new(GroupLifecycleOutcome.Denied);
             await transaction.CommitAsync(token);
@@ -138,7 +189,25 @@ public sealed class PostgresGroupLifecycleRepository(
             var capacityOutcome = CheckCapacity(group, row.CreatorProfileId, capacity);
             if (capacityOutcome is { } denied) return new(denied);
         }
+        if (operation == GroupLifecycleOperation.CompleteDeletion)
+        {
+            if (!proof.RetentionHoldsCleared) return new(GroupLifecycleOutcome.NotEligible);
+            if (!await deletion!.VerifyAsync(db, current, proof, !assessOnly, token))
+                return new(GroupLifecycleOutcome.Unavailable);
+        }
         var now = await DatabaseTimeAsync(db, token);
+        if (assessOnly)
+        {
+            if (current.State != GroupLifecycleState.Archived) return new(GroupLifecycleOutcome.NotEligible);
+            if (now < current.ArchivedAtUtc) return new(GroupLifecycleOutcome.Unavailable);
+            if (now == current.RecoveryExpiresAtUtc) return new(GroupLifecycleOutcome.BoundaryPolicyPending);
+            if (now < current.RecoveryExpiresAtUtc) return new(GroupLifecycleOutcome.NotEligible);
+            if (!await deletion!.VerifyAsync(db, current, proof, false, token)
+                || !await authority.IsCurrentAsync(db, current, proof, token))
+                return new(GroupLifecycleOutcome.Conflict);
+            await transaction.CommitAsync(token);
+            return new(GroupLifecycleOutcome.Applied);
+        }
         GroupMessageActivity? activity = null;
         if (operation == GroupLifecycleOperation.Archive)
         {
@@ -167,12 +236,16 @@ public sealed class PostgresGroupLifecycleRepository(
             GroupId = group.GroupId, Module = group.Scope.Module, RequestId = requestId,
             Operation = (int)operation, State = (int)next.State, ExpectedRevision = expectedRevision,
             Revision = next.Revision, EvidenceId = proof.EvidenceId, ActivityEvidenceId = activity?.EvidenceId,
+            CleanupReceiptId = operation == GroupLifecycleOperation.CompleteDeletion ? proof.CleanupReceiptId : null,
             RecordedAtUtc = now, ArchivedAtUtc = next.ArchivedAtUtc,
             RecoveryExpiresAtUtc = next.RecoveryExpiresAtUtc, DeletedAtUtc = next.DeletedAtUtc
         });
         await db.SaveChangesAsync(token);
         if ((activity is not null && !await messages.IsCurrentAsync(db, activity, token))
             || !await authority.IsCurrentAsync(db, current, proof, token))
+            return new(GroupLifecycleOutcome.Conflict);
+        if (operation == GroupLifecycleOperation.CompleteDeletion
+            && !await deletion!.VerifyAsync(db, current, proof, true, token))
             return new(GroupLifecycleOutcome.Conflict);
         if (capacity is not null)
         {
