@@ -239,7 +239,7 @@ internal sealed class ControlledLifecycleDatabase : IAsyncDisposable
         NpgsqlConnection.ClearAllPools();
         if (created)
         {
-            await DisposablePostgresCleanup.DrainAndDropAsync(admin, name, migrationRole);
+            await DisposablePostgresCleanup.DrainAndDropAsync(admin, name, migrationRole, RuntimeConnection.Length > 0 ? RuntimeConnection : null);
             created = false;
         }
         await Admin($"DROP ROLE IF EXISTS {runtimeRole}");
