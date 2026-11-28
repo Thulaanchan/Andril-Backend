@@ -1,0 +1,171 @@
+using System.Data;
+using Andril.Groups.Lifecycle;
+using Andril.Persistence.DbContexts;
+using Microsoft.EntityFrameworkCore;
+
+namespace Andril.Persistence.Repositories.Groups;
+
+/// <summary>Explicit host-supplied authority; no live binding or default grant.
+/// Resolve canonical M2 identity/worker authority and account fences in PrepareAsync,
+/// before the canonical Group fence. Read operation-specific module, archived-access,
+/// eligibility and moderation policy under that fence. Hold all revocation fences
+/// until outer commit. Callbacks use this transaction, never commit it, and must not
+/// mutate the Group. IsCurrentAsync checks authority sources, not the Group revision
+/// changed by this repository's own write. Missing accepted policy returns unavailable.</summary>
+public interface IGroupLifecycleTransactionAuthority
+{
+    Task<bool> PrepareAsync(GroupsDbContext database, GroupLifecycleScope group,
+        GroupLifecycleOperation operation, CancellationToken cancellationToken);
+    Task<GroupLifecycleAuthorization?> ReadAsync(GroupsDbContext database, GroupLifecycleSnapshot current,
+        GroupLifecycleOperation operation, CancellationToken cancellationToken);
+    Task<bool> IsCurrentAsync(GroupsDbContext database, GroupLifecycleSnapshot admitted,
+        GroupLifecycleAuthorization evidence, CancellationToken cancellationToken);
+}
+
+/// <summary>Additional atomic admission protocol on the SAME M4 activity reader.
+/// Acquire all qualifying-message writer fences on the existing transaction before
+/// the repository reads database time. Writers must share the accepted canonical
+/// Group/activity lock order. Hold through outer commit; a revision alone is not a
+/// fence. This is an integration requirement, not a second message source.</summary>
+public interface IGroupArchivalActivityFence
+{
+    Task<bool> AcquireForArchivalAsync(GroupsDbContext database, GroupLifecycleScope group,
+        CancellationToken cancellationToken);
+}
+
+public sealed class UnavailableGroupLifecycleTransactionAuthority : IGroupLifecycleTransactionAuthority
+{
+    public Task<bool> PrepareAsync(GroupsDbContext database, GroupLifecycleScope group,
+        GroupLifecycleOperation operation, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        return Task.FromResult(false);
+    }
+    public Task<GroupLifecycleAuthorization?> ReadAsync(GroupsDbContext database, GroupLifecycleSnapshot current,
+        GroupLifecycleOperation operation, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        return Task.FromResult<GroupLifecycleAuthorization?>(null);
+    }
+    public Task<bool> IsCurrentAsync(GroupsDbContext database, GroupLifecycleSnapshot admitted,
+        GroupLifecycleAuthorization evidence, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        return Task.FromResult(false);
+    }
+}
+
+/// <summary>Dormant, explicitly composed lifecycle persistence on the existing Group.
+/// No scheduler, runtime grants, HTTP routes or production authority registration.
+/// Exceptions including ambiguous commits propagate; no automatic retry. Reconcile
+/// using the same request key and fresh authority. External callbacks perform only
+/// accepted database work under this transaction; no provider/network side effects.</summary>
+public sealed class PostgresGroupLifecycleRepository(
+    DbContextOptions<GroupsDbContext> options,
+    IGroupLifecycleTransactionAuthority authority,
+    IGroupMessageActivityAuthority messages)
+{
+    public Task<GroupLifecycleDecision> ArchiveAsync(GroupLifecycleScope group, Guid requestId,
+        long expectedRevision, CancellationToken cancellationToken = default) =>
+        ExecuteAsync(group, GroupLifecycleOperation.Archive, requestId, expectedRevision, cancellationToken);
+
+    private async Task<GroupLifecycleDecision> ExecuteAsync(GroupLifecycleScope group, GroupLifecycleOperation operation,
+        Guid requestId, long expectedRevision, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (group?.GroupId is not Guid id || id == Guid.Empty || group.Scope is null
+            || requestId == Guid.Empty || expectedRevision <= 0)
+            return new(GroupLifecycleOutcome.Denied);
+        ArgumentNullException.ThrowIfNull(options);
+        ArgumentNullException.ThrowIfNull(authority);
+        ArgumentNullException.ThrowIfNull(messages);
+        await using var db = new GroupsDbContext(options);
+        await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, token);
+        if (!await authority.PrepareAsync(db, group, operation, token))
+            return new(GroupLifecycleOutcome.Unavailable);
+
+        await db.Database.ExecuteSqlRawAsync("SELECT andril_groups.lock_group_operations()", token);
+        // Acquire before the clock/window is captured: a message committed while
+        // waiting for the source fence must be included in the measured window.
+        if (messages is not IGroupArchivalActivityFence fence
+            || !await fence.AcquireForArchivalAsync(db, group, token))
+            return new(GroupLifecycleOutcome.Unavailable);
+
+        var row = await db.Set<GroupRecord>().FromSqlInterpolated($"""
+            SELECT * FROM andril_groups.groups
+            WHERE id={group.GroupId} AND module={group.Scope.Module} AND kind={(int)group.Scope.GroupKind}
+            FOR UPDATE
+            """).AsNoTracking().SingleOrDefaultAsync(token);
+        if (row is null) return new(GroupLifecycleOutcome.Denied);
+        var current = Snapshot(group, row);
+        if (!GroupLifecyclePolicy.Valid(current)) return new(GroupLifecycleOutcome.Unavailable);
+        var proof = await authority.ReadAsync(db, current, operation, token);
+        if (proof is null || proof.Status == GroupLifecycleAuthorityStatus.Unavailable)
+            return new(GroupLifecycleOutcome.Unavailable);
+        if (proof.Status != GroupLifecycleAuthorityStatus.Granted || proof.EvidenceId == Guid.Empty
+            || proof.Group != group || proof.Operation != operation)
+            return new(GroupLifecycleOutcome.Denied);
+        if (proof.GroupRevision != current.Revision) return new(GroupLifecycleOutcome.Conflict);
+
+        var receipt = await db.Set<GroupLifecycleReceiptRecord>().AsNoTracking().SingleOrDefaultAsync(
+            saved => saved.GroupId == group.GroupId && saved.Module == group.Scope.Module && saved.RequestId == requestId, token);
+        if (receipt is not null)
+        {
+            var recorded = new GroupLifecycleSnapshot(group, (GroupLifecycleState)receipt.State, receipt.Revision,
+                receipt.ArchivedAtUtc, receipt.RecoveryExpiresAtUtc, receipt.DeletedAtUtc);
+            if (receipt.ExpectedRevision != expectedRevision || receipt.Operation != (int)operation
+                || recorded != current || !GroupLifecyclePolicy.Valid(recorded))
+                return new(GroupLifecycleOutcome.Conflict);
+            if (!await authority.IsCurrentAsync(db, current, proof, token))
+                return new(GroupLifecycleOutcome.Denied);
+            await transaction.CommitAsync(token);
+            return new(GroupLifecycleOutcome.AlreadyApplied, current);
+        }
+        if (expectedRevision != current.Revision) return new(GroupLifecycleOutcome.Conflict);
+
+        var now = await db.Database.SqlQuery<DateTimeOffset>($"SELECT clock_timestamp() AS \"Value\"").SingleAsync(token);
+        var activity = await messages.ReadAsync(db, group, now - GroupInactivityEvaluator.MeasurementWindow, now, token);
+        var assessment = GroupInactivityEvaluator.EvaluateAt(group, activity, now);
+        if (assessment == GroupActivityOutcome.Unavailable) return new(GroupLifecycleOutcome.Unavailable);
+        if (assessment != GroupActivityOutcome.Inactive) return new(GroupLifecycleOutcome.NotEligible);
+        var decision = GroupLifecyclePolicy.Decide(current, operation, expectedRevision, proof, now);
+        if (decision.Outcome != GroupLifecycleOutcome.Applied || decision.Next is not { } next) return decision;
+        if (!await messages.IsCurrentAsync(db, activity!, token)
+            || !await authority.IsCurrentAsync(db, current, proof, token))
+            return new(GroupLifecycleOutcome.Conflict);
+
+        var changed = await db.Database.ExecuteSqlInterpolatedAsync($"""
+            UPDATE andril_groups.groups
+            SET is_active={next.State == GroupLifecycleState.Active}, revision={next.Revision},
+                archived_at_utc={next.ArchivedAtUtc}, recovery_expires_at_utc={next.RecoveryExpiresAtUtc},
+                deleted_at_utc={next.DeletedAtUtc}
+            WHERE id={group.GroupId} AND module={group.Scope.Module} AND kind={(int)group.Scope.GroupKind}
+                AND revision={current.Revision}
+            """, token);
+        if (changed != 1) return new(GroupLifecycleOutcome.Conflict);
+        db.Set<GroupLifecycleReceiptRecord>().Add(new()
+        {
+            GroupId = group.GroupId, Module = group.Scope.Module, RequestId = requestId,
+            Operation = (int)operation, State = (int)next.State, ExpectedRevision = expectedRevision,
+            Revision = next.Revision, EvidenceId = proof.EvidenceId, ActivityEvidenceId = activity!.EvidenceId,
+            RecordedAtUtc = now, ArchivedAtUtc = next.ArchivedAtUtc,
+            RecoveryExpiresAtUtc = next.RecoveryExpiresAtUtc, DeletedAtUtc = next.DeletedAtUtc
+        });
+        await db.SaveChangesAsync(token);
+        if (!await messages.IsCurrentAsync(db, activity, token)
+            || !await authority.IsCurrentAsync(db, current, proof, token))
+            return new(GroupLifecycleOutcome.Conflict);
+        await transaction.CommitAsync(token);
+        return decision;
+    }
+
+    private static GroupLifecycleSnapshot Snapshot(GroupLifecycleScope group, GroupRecord row)
+    {
+        var state = row.IsActive
+            ? row.ArchivedAtUtc is null && row.RecoveryExpiresAtUtc is null && row.DeletedAtUtc is null
+                ? GroupLifecycleState.Active : GroupLifecycleState.Unavailable
+            : row.DeletedAtUtc is not null ? GroupLifecycleState.Deleted
+                : row.ArchivedAtUtc is not null ? GroupLifecycleState.Archived : GroupLifecycleState.Unavailable;
+        return new(group, state, row.Revision, row.ArchivedAtUtc, row.RecoveryExpiresAtUtc, row.DeletedAtUtc);
+    }
+}
