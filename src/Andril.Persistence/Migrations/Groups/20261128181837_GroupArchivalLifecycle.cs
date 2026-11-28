@@ -82,7 +82,7 @@ namespace Andril.Persistence.Migrations.Groups
                 ALTER TABLE andril_groups.lifecycle_receipts ENABLE ROW LEVEL SECURITY;
                 ALTER TABLE andril_groups.lifecycle_receipts FORCE ROW LEVEL SECURITY;
                 CREATE POLICY groups_authority ON andril_groups.lifecycle_receipts TO CURRENT_USER USING (true) WITH CHECK (true);
-                
+
                 CREATE FUNCTION andril_groups.protect_lifecycle_receipts() RETURNS trigger
                 LANGUAGE plpgsql SET search_path = pg_catalog AS $$
                 BEGIN
@@ -92,7 +92,7 @@ namespace Andril.Persistence.Migrations.Groups
                 REVOKE ALL ON FUNCTION andril_groups.protect_lifecycle_receipts() FROM PUBLIC;
                 CREATE TRIGGER protect_lifecycle_receipts BEFORE UPDATE OR DELETE ON andril_groups.lifecycle_receipts
                 FOR EACH ROW EXECUTE FUNCTION andril_groups.protect_lifecycle_receipts();
-                
+
                 CREATE FUNCTION andril_groups.protect_lifecycle_transition() RETURNS trigger
                 LANGUAGE plpgsql SET search_path = pg_catalog AS $$
                 BEGIN
