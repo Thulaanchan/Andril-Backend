@@ -3,6 +3,7 @@ using Andril.Common.Accounts.Eligibility;
 using Andril.Common.Accounts.Lifecycle;
 using Andril.Common.Accounts.Onboarding;
 using Andril.Common.Accounts.Policies;
+using Andril.IntegrationTests.Database;
 using Andril.Persistence.Accounts;
 using Andril.Persistence.DbContexts;
 using Microsoft.EntityFrameworkCore;
@@ -88,8 +89,9 @@ internal sealed class ControlledLifecycleDatabase : IAsyncDisposable
             // PostgreSQL 17 requires SET membership to assign database ownership.
             // The bootstrap already receives ADMIN from CREATE ROLE; enable only SET.
             await fixture.Admin($"GRANT {fixture.migrationRole} TO CURRENT_USER WITH SET TRUE, INHERIT FALSE");
-            // Cleanup must terminate only this fixture's runtime sessions as their
-            // own role. Do not grant pg_signal_backend or migration membership to runtime.
+            // Preserve the existing fixture-only SET membership separately from
+            // runtime privileges. Cleanup drains sessions before the owner's DROP;
+            // runtime receives neither pg_signal_backend nor migration membership.
             await fixture.Admin($"GRANT {fixture.runtimeRole} TO CURRENT_USER WITH SET TRUE, INHERIT FALSE");
             await fixture.Admin($"CREATE DATABASE {fixture.name} OWNER {fixture.migrationRole}");
             fixture.created = true;
@@ -237,16 +239,7 @@ internal sealed class ControlledLifecycleDatabase : IAsyncDisposable
         NpgsqlConnection.ClearAllPools();
         if (created)
         {
-            // Pool closure can race with backend shutdown. The migration owner cannot
-            // signal another role's remaining connections. Use the already approved
-            // SET membership to close only this database's own runtime sessions;
-            // the positive timeout waits for termination before the owner drops it.
-            await Admin($"""
-                SELECT pg_terminate_backend(pid, 5000)
-                FROM pg_stat_activity
-                WHERE datname = '{name}' AND usename = '{runtimeRole}' AND pid <> pg_backend_pid()
-                """, asRuntime: true);
-            await Admin($"DROP DATABASE {name} WITH (FORCE)", asMigration: true);
+            await DisposablePostgresCleanup.DrainAndDropAsync(admin, name, migrationRole);
             created = false;
         }
         await Admin($"DROP ROLE IF EXISTS {runtimeRole}");

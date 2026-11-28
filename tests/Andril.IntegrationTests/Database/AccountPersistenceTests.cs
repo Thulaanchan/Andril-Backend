@@ -201,10 +201,7 @@ internal sealed class LocalAccountDatabase : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
-        await using var db = new NpgsqlConnection(adminConnection);
-        await db.OpenAsync();
         // Only the random database created by this instance is removed, never a supplied name.
-        await using var command = new NpgsqlCommand($"DROP DATABASE \"{name}\" WITH (FORCE)", db);
-        await command.ExecuteNonQueryAsync();
+        await DisposablePostgresCleanup.DrainAndDropAsync(adminConnection, name);
     }
 }
