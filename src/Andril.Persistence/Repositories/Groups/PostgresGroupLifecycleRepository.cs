@@ -1,5 +1,6 @@
 using System.Data;
 using Andril.Groups.Lifecycle;
+using Andril.Groups.Policies;
 using Andril.Persistence.DbContexts;
 using Microsoft.EntityFrameworkCore;
 
@@ -69,6 +70,10 @@ public sealed class PostgresGroupLifecycleRepository(
         long expectedRevision, CancellationToken cancellationToken = default) =>
         ExecuteAsync(group, GroupLifecycleOperation.Archive, requestId, expectedRevision, cancellationToken);
 
+    public Task<GroupLifecycleDecision> RestoreAsync(GroupLifecycleScope group, Guid requestId,
+        long expectedRevision, CancellationToken cancellationToken = default) =>
+        ExecuteAsync(group, GroupLifecycleOperation.Restore, requestId, expectedRevision, cancellationToken);
+
     private async Task<GroupLifecycleDecision> ExecuteAsync(GroupLifecycleScope group, GroupLifecycleOperation operation,
         Guid requestId, long expectedRevision, CancellationToken token)
     {
@@ -87,8 +92,9 @@ public sealed class PostgresGroupLifecycleRepository(
         await db.Database.ExecuteSqlRawAsync("SELECT andril_groups.lock_group_operations()", token);
         // Acquire before the clock/window is captured: a message committed while
         // waiting for the source fence must be included in the measured window.
-        if (messages is not IGroupArchivalActivityFence fence
-            || !await fence.AcquireForArchivalAsync(db, group, token))
+        if (operation == GroupLifecycleOperation.Archive
+            && (messages is not IGroupArchivalActivityFence fence
+                || !await fence.AcquireForArchivalAsync(db, group, token)))
             return new(GroupLifecycleOutcome.Unavailable);
 
         var row = await db.Set<GroupRecord>().FromSqlInterpolated($"""
@@ -123,14 +129,27 @@ public sealed class PostgresGroupLifecycleRepository(
         }
         if (expectedRevision != current.Revision) return new(GroupLifecycleOutcome.Conflict);
 
-        var now = await db.Database.SqlQuery<DateTimeOffset>($"SELECT clock_timestamp() AS \"Value\"").SingleAsync(token);
-        var activity = await messages.ReadAsync(db, group, now - GroupInactivityEvaluator.MeasurementWindow, now, token);
-        var assessment = GroupInactivityEvaluator.EvaluateAt(group, activity, now);
-        if (assessment == GroupActivityOutcome.Unavailable) return new(GroupLifecycleOutcome.Unavailable);
-        if (assessment != GroupActivityOutcome.Inactive) return new(GroupLifecycleOutcome.NotEligible);
+        // Capacity readers acquire canonical entitlement/eligibility locks before
+        // time is captured. Waiting for those locks cannot extend recovery.
+        CapacityFacts? capacity = null;
+        if (operation == GroupLifecycleOperation.Restore)
+        {
+            capacity = await ReadCapacityAsync(db, group, row.CreatorProfileId, token);
+            var capacityOutcome = CheckCapacity(group, row.CreatorProfileId, capacity);
+            if (capacityOutcome is { } denied) return new(denied);
+        }
+        var now = await DatabaseTimeAsync(db, token);
+        GroupMessageActivity? activity = null;
+        if (operation == GroupLifecycleOperation.Archive)
+        {
+            activity = await messages.ReadAsync(db, group, now - GroupInactivityEvaluator.MeasurementWindow, now, token);
+            var assessment = GroupInactivityEvaluator.EvaluateAt(group, activity, now);
+            if (assessment == GroupActivityOutcome.Unavailable) return new(GroupLifecycleOutcome.Unavailable);
+            if (assessment != GroupActivityOutcome.Inactive) return new(GroupLifecycleOutcome.NotEligible);
+        }
         var decision = GroupLifecyclePolicy.Decide(current, operation, expectedRevision, proof, now);
         if (decision.Outcome != GroupLifecycleOutcome.Applied || decision.Next is not { } next) return decision;
-        if (!await messages.IsCurrentAsync(db, activity!, token)
+        if ((activity is not null && !await messages.IsCurrentAsync(db, activity, token))
             || !await authority.IsCurrentAsync(db, current, proof, token))
             return new(GroupLifecycleOutcome.Conflict);
 
@@ -147,17 +166,64 @@ public sealed class PostgresGroupLifecycleRepository(
         {
             GroupId = group.GroupId, Module = group.Scope.Module, RequestId = requestId,
             Operation = (int)operation, State = (int)next.State, ExpectedRevision = expectedRevision,
-            Revision = next.Revision, EvidenceId = proof.EvidenceId, ActivityEvidenceId = activity!.EvidenceId,
+            Revision = next.Revision, EvidenceId = proof.EvidenceId, ActivityEvidenceId = activity?.EvidenceId,
             RecordedAtUtc = now, ArchivedAtUtc = next.ArchivedAtUtc,
             RecoveryExpiresAtUtc = next.RecoveryExpiresAtUtc, DeletedAtUtc = next.DeletedAtUtc
         });
         await db.SaveChangesAsync(token);
-        if (!await messages.IsCurrentAsync(db, activity, token)
+        if ((activity is not null && !await messages.IsCurrentAsync(db, activity, token))
             || !await authority.IsCurrentAsync(db, current, proof, token))
             return new(GroupLifecycleOutcome.Conflict);
+        if (capacity is not null)
+        {
+            var final = await ReadCapacityAsync(db, group, row.CreatorProfileId, token);
+            if (final is null || final != capacity with { ActiveCreatedCount = capacity.ActiveCreatedCount + 1 })
+                return new(GroupLifecycleOutcome.Conflict);
+            // Restoring the Group adds one active created Group, not a new member.
+            // Recheck the recovery deadline immediately before commit as well.
+            var finalTime = await DatabaseTimeAsync(db, token);
+            var finalDecision = GroupLifecyclePolicy.Decide(current, operation, expectedRevision, proof, finalTime);
+            if (finalDecision.Outcome != GroupLifecycleOutcome.Applied) return finalDecision;
+        }
         await transaction.CommitAsync(token);
         return decision;
     }
+
+    private static Task<DateTimeOffset> DatabaseTimeAsync(GroupsDbContext db, CancellationToken token) =>
+        db.Database.SqlQuery<DateTimeOffset>($"SELECT clock_timestamp() AS \"Value\"").SingleAsync(token);
+
+    private static Task<CapacityFacts?> ReadCapacityAsync(GroupsDbContext db, GroupLifecycleScope group,
+        Guid creator, CancellationToken token) => db.Database.SqlQuery<CapacityFacts>($"""
+            SELECT creator_profile_id AS "Creator", owner_eligible AS "OwnerEligible", entitlement AS "Entitlement",
+                active_created_count AS "ActiveCreatedCount", active_member_count AS "ActiveMemberCount",
+                capacity AS "Capacity", educator_eligible AS "EducatorEligible"
+            FROM andril_groups.read_lifecycle_capacity({creator},{group.Scope.Module},{group.GroupId})
+            """).SingleOrDefaultAsync(token);
+
+    private static GroupLifecycleOutcome? CheckCapacity(GroupLifecycleScope group, Guid creator, CapacityFacts? facts)
+    {
+        if (facts is null || facts.Creator != creator || facts.ActiveCreatedCount < 0 || facts.ActiveMemberCount < 0)
+            return GroupLifecycleOutcome.Unavailable;
+        if (!facts.OwnerEligible || !facts.EducatorEligible) return GroupLifecycleOutcome.Denied;
+        var limits = GroupLimitPolicy.Resolve(group.Scope, facts.Entitlement switch
+        {
+            1 => GroupEntitlementStanding.Free,
+            2 => GroupEntitlementStanding.Premium,
+            3 => GroupEntitlementStanding.Downgraded,
+            _ => GroupEntitlementStanding.Unknown
+        });
+        if (limits is null || facts.Capacity != limits.MembershipCapacity)
+            return GroupLifecycleOutcome.Unavailable;
+        // Over-capacity restoration after downgrade needs a separate accepted policy.
+        // Retain every membership and leave that operation dormant.
+        if (facts.ActiveMemberCount > limits.MembershipCapacity) return GroupLifecycleOutcome.Unavailable;
+        if (facts.ActiveCreatedCount == long.MaxValue) return GroupLifecycleOutcome.Unavailable;
+        return limits.MaximumActiveCreatedGroupsPerModule is int quota && facts.ActiveCreatedCount >= quota
+            ? GroupLifecycleOutcome.NotEligible : null;
+    }
+
+    private sealed record CapacityFacts(Guid Creator, bool OwnerEligible, int Entitlement,
+        long ActiveCreatedCount, long ActiveMemberCount, int Capacity, bool EducatorEligible);
 
     private static GroupLifecycleSnapshot Snapshot(GroupLifecycleScope group, GroupRecord row)
     {
