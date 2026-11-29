@@ -18,7 +18,8 @@ public enum SocialRelationshipState
     None = 0,
 
     /// <summary>
-    /// Exactly one participant has recorded an interest decision. Directional intent remains strictly confidential.
+    /// Exactly one participant has recorded an interest decision. Raw directional intent remains confidential;
+    /// the separate Received Likes authority may project only a newly authorized positive decision.
     /// </summary>
     PendingUnilateral = 1,
 
@@ -242,8 +243,10 @@ public sealed class SocialRevocationTransactionResult
 /// </item>
 /// <item>
 /// <description>
-/// <b>Strict Unilateral Privacy:</b> Directional interest decisions remain strictly confidential.
-/// A participant is never informed of another participant's interest unless a mutual match is formed.
+/// <b>Directional Privacy:</b> Ordinary writes and raw relationship snapshots remain confidential.
+/// Decision AND-M5-LEAD-RECEIVED-LIKES-20261129-01 permits only newly authorized positive Received Likes
+/// through <see cref="ISocialReceivedLikesRepository"/> with exact sender acknowledgement and current safety evidence.
+/// Historical positives and negative decisions remain private. Disclosure never grants matching or communication authority.
 /// </description>
 /// </item>
 /// <item>
