@@ -87,7 +87,7 @@ public sealed class LearningFoundationBoundaryTests
     }
 
     [Fact]
-    public void ProductionLearningCompositionIsDefaultDisabledAndOnlyPrivateDocumentContractsAreApproved()
+    public void ProductionLearningCompositionIsDefaultDisabledAndOnlyExplicitlyApprovedContractsAreReachable()
     {
         var calls = ProductionApiCalls();
         Assert.DoesNotContain(calls.SelectMany(MemberTypes), type => IsLearningBoundaryType(type) && !IsApprovedPrivateDocumentContract(type));
@@ -182,7 +182,33 @@ public sealed class LearningFoundationBoundaryTests
             typeof(ILearningProjectImportRepository),typeof(LearningProjectImportApplicationService),typeof(ProjectImportReviewResult),
             typeof(ProjectImportReview),typeof(ReviewedPortfolioProject),typeof(ProjectImportConfirmationResult),typeof(ProjectImportState),
             typeof(Andril.Learning.Interfaces.ILearningSetupSnapshotReader),typeof(Andril.Learning.Interfaces.LearningSetupReadResult),typeof(Andril.Learning.Interfaces.LearningSetupReadState),typeof(Andril.Learning.Interfaces.LearningSetupSnapshot),
-            typeof(Andril.Learning.Interfaces.LearningSetupSnapshot.Selection),typeof(Andril.Learning.Interfaces.LearningSetupSnapshot.Goal),typeof(LearningSkillSelectionKind),typeof(LearningSetupRevision) }.Contains(type);
+            typeof(Andril.Learning.Interfaces.LearningSetupSnapshot.Selection),typeof(Andril.Learning.Interfaces.LearningSetupSnapshot.Goal),typeof(LearningSkillSelectionKind),typeof(LearningSetupRevision),
+            // DEC-M1-CAT-01 / B6-P14: explicit backend catalogue, Setup commands and Home contracts.
+            // No raw entity/context composition, administrator grant or fabricated M2 authority.
+            typeof(Andril.Learning.Interfaces.ILearningCataloguePublicationReader),typeof(Andril.Learning.Interfaces.ILearningSkillCatalogueReader),
+            typeof(Andril.Learning.Interfaces.LearningCatalogueRead),typeof(Andril.Learning.Interfaces.LearningCatalogueOutcome),
+            typeof(Andril.Learning.Interfaces.LearningCataloguePublication),typeof(Andril.Learning.Interfaces.LearningCatalogueSkill),typeof(Andril.Learning.Interfaces.LearningCatalogueCategory),typeof(LearningSkillCatalogueStatus),
+            typeof(Andril.Learning.Interfaces.ILearningHomeReader),typeof(LearningHomeResult),typeof(LearningHomeView),typeof(LearningHomeSkill),typeof(LearningHomeGoal),
+            typeof(Andril.Learning.Interfaces.ILearningSetupMutationRepository),typeof(Andril.Learning.Interfaces.ILearningSetupRepository),typeof(Andril.Learning.Interfaces.ILearningSetupAccessBoundary),
+            typeof(LearningPreferencesApplicationService),typeof(Andril.Learning.Interfaces.LearningSetupWriteOutcome),typeof(Andril.Learning.Interfaces.LearningGoalChange),typeof(Andril.Learning.Interfaces.LearningGoalChangeKind) }.Contains(type);
+
+    [Fact]
+    public void ApprovedCatalogueSetupHomeCompositionPreservesRealM2AndCannotInstallCurationOrStandalonePersistence()
+    {
+        var configuration=new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string,string?>{
+            ["Learning:Catalogue:Enabled"]="true",["Learning:Catalogue:RuntimeRole"]="metadata_catalogue",
+            ["Learning:SetupRead:Enabled"]="true",["Learning:SetupRead:RuntimeRole"]="metadata_read",
+            ["Learning:Setup:Enabled"]="true",["Learning:Setup:RuntimeRole"]="metadata_setup",
+            ["Learning:Home:Enabled"]="true",["Learning:Home:RuntimeRole"]="metadata_home"}).Build();
+        var services=ProductionServices(configuration);
+        foreach(var contract in new[]{typeof(Andril.Learning.Interfaces.ILearningCataloguePublicationReader),typeof(Andril.Learning.Interfaces.ILearningSkillCatalogueReader),
+            typeof(Andril.Learning.Interfaces.ILearningSetupMutationRepository),typeof(Andril.Learning.Interfaces.ILearningSetupRepository),typeof(Andril.Learning.Interfaces.ILearningSetupAccessBoundary),typeof(Andril.Learning.Interfaces.ILearningHomeReader)})
+            Assert.Equal(ServiceLifetime.Scoped,Assert.Single(services,s=>s.ServiceType==contract).Lifetime);
+        Assert.Equal(typeof(PrivateProfileService),Assert.Single(services,s=>s.ServiceType==typeof(IPrivateProfileService)).ImplementationType);
+        Assert.Equal(typeof(PrivateProfileRepository),Assert.Single(services,s=>s.ServiceType==typeof(IPrivateProfileRepository)).ImplementationType);
+        Assert.DoesNotContain(services,s=>s.ServiceType==typeof(DbContextOptions<LearningDbContext>)||s.ServiceType==typeof(DbContextOptions<LearningCatalogueDbContext>)||
+            s.ServiceType==typeof(Andril.Learning.Interfaces.ILearningCataloguePublisher)||s.ServiceType==typeof(Andril.Learning.Interfaces.ILearningCatalogueCurationAuthority));
+    }
 
     [Theory] [InlineData(false)] [InlineData(true)]
     public async Task PersistedSetupReadIsExplicitOwnerOnlyAndCannotActivateCatalogueOrMutations(bool enabled)

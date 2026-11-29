@@ -20,6 +20,9 @@ builder.Services.AddVerifiedLearningXpRead(builder.Configuration);
 builder.Services.AddVerifiedLearningPublications(builder.Configuration);
 builder.Services.AddVerifiedLearningProjectImports(builder.Configuration);
 builder.Services.AddVerifiedLearningSetupRead(builder.Configuration);
+builder.Services.AddVerifiedLearningCatalogue(builder.Configuration);
+builder.Services.AddVerifiedLearningHome(builder.Configuration);
+builder.Services.AddVerifiedLearningSetup(builder.Configuration);
 builder.Services.AddVerifiedLearningAiHistory(builder.Configuration);
 builder.Services.AddNotifications();
 builder.Services.AddSupabaseIdentityVerification(builder.Configuration);
@@ -86,6 +89,9 @@ app.MapVerifiedLearningXpRead();
 app.MapVerifiedLearningPublications();
 app.MapVerifiedLearningProjectImports();
 app.MapVerifiedLearningSetupRead();
+app.MapVerifiedLearningCatalogue();
+app.MapVerifiedLearningHome();
+app.MapVerifiedLearningSetup();
 app.MapVerifiedLearningAiHistory();
 app.MapGet("/health", () => Results.Ok(new { status = "ok" }))
    .WithName("HealthCheck")
