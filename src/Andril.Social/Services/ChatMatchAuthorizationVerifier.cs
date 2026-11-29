@@ -42,6 +42,10 @@ public sealed class ChatMatchAuthorizationVerifier : IChatMatchAuthorizationVeri
 
             return snapshot is not null && snapshot.State == SocialRelationshipState.Matched;
         }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
         catch (Exception)
         {
             // Fail closed on security violations, profile standing denials, or store errors
