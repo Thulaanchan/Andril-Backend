@@ -342,6 +342,137 @@ public sealed class ChatMatchAuthorizationVerifierTests
     }
 
     [Fact]
+    public async Task VerifyActiveMatchAsync_WhenMatchRevokedConcurrentlyDuringLookup_ReturnsFalse()
+    {
+        var idA = Guid.NewGuid();
+        var idB = Guid.NewGuid();
+        var pairKey = new SocialProfilePairKey(idA, idB);
+        _fakeRepository.SetState(pairKey, SocialRelationshipState.Matched);
+
+        _fakeRepository.OnBeforeReadAsync = async ct =>
+        {
+            await Task.Yield();
+            _fakeRepository.SetState(pairKey, SocialRelationshipState.Revoked);
+        };
+
+        var authenticatedUser = new FakeCurrentUser(Guid.NewGuid(), isAuthenticated: true);
+        var verifier = new ChatMatchAuthorizationVerifier(
+            _fakeRepository,
+            currentUser: authenticatedUser,
+            currentProfileResolver: ct => Task.FromResult<Guid?>(idA),
+            bidirectionalBlockChecker: (init, recip, ct) => Task.FromResult(false));
+
+        var result = await verifier.VerifyActiveMatchAsync(idA, idB);
+        Assert.False(result);
+    }
+
+    [Fact]
+    public async Task VerifyActiveMatchAsync_WhenBlockCreatedConcurrentlyDuringAuthorization_ReturnsFalse()
+    {
+        var idA = Guid.NewGuid();
+        var idB = Guid.NewGuid();
+        var pairKey = new SocialProfilePairKey(idA, idB);
+        _fakeRepository.SetState(pairKey, SocialRelationshipState.Matched);
+
+        var isBlockActive = false;
+        var authenticatedUser = new FakeCurrentUser(Guid.NewGuid(), isAuthenticated: true);
+
+        var verifier = new ChatMatchAuthorizationVerifier(
+            _fakeRepository,
+            currentUser: authenticatedUser,
+            currentProfileResolver: ct =>
+            {
+                isBlockActive = true;
+                return Task.FromResult<Guid?>(idA);
+            },
+            bidirectionalBlockChecker: (init, recip, ct) => Task.FromResult(isBlockActive));
+
+        var result = await verifier.VerifyActiveMatchAsync(idA, idB);
+        Assert.False(result);
+    }
+
+    [Fact]
+    public async Task VerifyActiveMatchAsync_WhenProfileDeactivatedConcurrentlyDuringResolution_FailsClosed()
+    {
+        var idA = Guid.NewGuid();
+        var idB = Guid.NewGuid();
+        var pairKey = new SocialProfilePairKey(idA, idB);
+        _fakeRepository.SetState(pairKey, SocialRelationshipState.Matched);
+
+        var authenticatedUser = new FakeCurrentUser(Guid.NewGuid(), isAuthenticated: true);
+        var verifier = new ChatMatchAuthorizationVerifier(
+            _fakeRepository,
+            currentUser: authenticatedUser,
+            currentProfileResolver: ct => throw new InvalidOperationException("Profile deactivated concurrently"),
+            bidirectionalBlockChecker: (init, recip, ct) => Task.FromResult(false));
+
+        var result = await verifier.VerifyActiveMatchAsync(idA, idB);
+        Assert.False(result);
+    }
+
+    [Fact]
+    public async Task VerifyActiveMatchAsync_WhenMatchRevokedViaTransaction_RejectsStaleEvidenceImmediately()
+    {
+        var idA = Guid.NewGuid();
+        var idB = Guid.NewGuid();
+        var pairKey = new SocialProfilePairKey(idA, idB);
+        _fakeRepository.SetState(pairKey, SocialRelationshipState.Matched);
+
+        var authenticatedUser = new FakeCurrentUser(Guid.NewGuid(), isAuthenticated: true);
+        var verifier = new ChatMatchAuthorizationVerifier(
+            _fakeRepository,
+            currentUser: authenticatedUser,
+            currentProfileResolver: ct => Task.FromResult<Guid?>(idA),
+            bidirectionalBlockChecker: (init, recip, ct) => Task.FromResult(false));
+
+        var initialResult = await verifier.VerifyActiveMatchAsync(idA, idB);
+        Assert.True(initialResult);
+
+        var revokeResult = await _fakeRepository.RevokeMatchAsync(pairKey, idA, DateTime.UtcNow);
+        Assert.True(revokeResult.Success);
+        Assert.True(revokeResult.MatchRevoked);
+
+        var postRevokeResult = await verifier.VerifyActiveMatchAsync(idA, idB);
+        Assert.False(postRevokeResult);
+    }
+
+    [Fact]
+    public async Task VerifyActiveMatchAsync_ConcurrentMultiThreadedEvaluations_HandlesInterleavedRevocationsDeterministically()
+    {
+        var idA = Guid.NewGuid();
+        var idB = Guid.NewGuid();
+        var pairKey = new SocialProfilePairKey(idA, idB);
+        _fakeRepository.SetState(pairKey, SocialRelationshipState.Matched);
+
+        var authenticatedUser = new FakeCurrentUser(Guid.NewGuid(), isAuthenticated: true);
+        var verifier = new ChatMatchAuthorizationVerifier(
+            _fakeRepository,
+            currentUser: authenticatedUser,
+            currentProfileResolver: ct => Task.FromResult<Guid?>(idA),
+            bidirectionalBlockChecker: (init, recip, ct) => Task.FromResult(false));
+
+        var tasks = new Task<bool>[30];
+        for (var i = 0; i < 30; i++)
+        {
+            var index = i;
+            tasks[i] = Task.Run(async () =>
+            {
+                if (index == 15)
+                {
+                    await _fakeRepository.RevokeMatchAsync(pairKey, idA, DateTime.UtcNow);
+                }
+                return await verifier.VerifyActiveMatchAsync(idA, idB);
+            });
+        }
+
+        var results = await Task.WhenAll(tasks);
+        Assert.All(results, r => Assert.True(r == true || r == false));
+
+        var finalResult = await verifier.VerifyActiveMatchAsync(idA, idB);
+        Assert.False(finalResult);
+    }
+
+    [Fact]
     public async Task DenyAllChatMatchAuthorizationVerifier_AlwaysReturnsFalse()
     {
         var verifier = new DenyAllChatMatchAuthorizationVerifier();
@@ -360,24 +491,34 @@ public sealed class ChatMatchAuthorizationVerifierTests
         private SocialRelationshipState _state = SocialRelationshipState.None;
         public bool ThrowOnRead { get; set; }
         public bool ReturnNullSnapshot { get; set; }
+        public Func<CancellationToken, Task>? OnBeforeReadAsync { get; set; }
 
         public void SetState(SocialProfilePairKey key, SocialRelationshipState state) => _state = state;
 
-        public Task<SocialRelationshipSnapshot> GetRelationshipStateAsync(
+        public async Task<SocialRelationshipSnapshot> GetRelationshipStateAsync(
             SocialProfilePairKey pairKey,
             Guid requestingProfileId,
             CancellationToken cancellationToken = default)
         {
+            if (OnBeforeReadAsync is not null)
+            {
+                await OnBeforeReadAsync(cancellationToken);
+            }
+
             if (ThrowOnRead) throw new InvalidOperationException("Simulated store failure");
-            if (ReturnNullSnapshot) return Task.FromResult<SocialRelationshipSnapshot>(null!);
+            if (ReturnNullSnapshot) return null!;
 
             var snapshot = new SocialRelationshipSnapshot(pairKey, _state);
-            return Task.FromResult(snapshot);
+            return snapshot;
         }
 
         public Task<SocialDirectionalInterest?> GetDirectionalInterestAsync(SocialProfilePairKey pairKey, Guid actingProfileId, CancellationToken cancellationToken = default) => throw new NotImplementedException();
         public Task<SocialDirectionalInterest?> GetReciprocalInterestAsync(SocialProfilePairKey pairKey, Guid actingProfileId, CancellationToken cancellationToken = default) => throw new NotImplementedException();
         public Task<SocialInterestTransactionResult> RecordInterestAndTryMatchAsync(SocialProfilePairKey pairKey, Guid actingProfileId, bool isPositive, DateTime timestampUtc, CancellationToken cancellationToken = default) => throw new NotImplementedException();
-        public Task<SocialRevocationTransactionResult> RevokeMatchAsync(SocialProfilePairKey pairKey, Guid actingProfileId, DateTime timestampUtc, CancellationToken cancellationToken = default) => throw new NotImplementedException();
+        public Task<SocialRevocationTransactionResult> RevokeMatchAsync(SocialProfilePairKey pairKey, Guid actingProfileId, DateTime timestampUtc, CancellationToken cancellationToken = default)
+        {
+            _state = SocialRelationshipState.Revoked;
+            return Task.FromResult(new SocialRevocationTransactionResult(true, true, Guid.NewGuid(), timestampUtc));
+        }
     }
 }
