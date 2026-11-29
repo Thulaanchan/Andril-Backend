@@ -1,6 +1,8 @@
 # Learning API inventory — B6 P01
 
 P02 baseline: `82df609b92025ea70e861bbdb288f5bfb6ce7b68` (PR #654 merged and synchronized).
+P04 final review: PR #673 merged, all three required CI checks successful; synchronized
+Member-1/live Develop baseline `325e99d0b9f714b6cbd9e81890d6e7798a3d429d`.
 This is the single M1 route inventory. It records implemented runtime composition, not
 deployment activation. All Learning runtime switches remain **off by default**.
 No hosted migrations, production grants or configuration changes are performed by startup.
@@ -189,3 +191,50 @@ The architecture contract adds only the exact private-import types and two expli
 CV editor routes authorized by this P01 production-registration request. It continues
 to reject default activation, generic Learning persistence registration and anonymous
 private endpoints; import enabled/disabled composition is verified separately.
+
+## P04 consolidated completion and dependency register
+
+This section is the current outstanding register. Earlier decision documents preserve
+their historical approval/evidence context; their older dependency lists are not a claim
+that already delivered publication, peer permissions or persisted Setup reads are missing.
+No general implementation approvals are reopened.
+
+### Verified completion / readiness boundary
+
+- PR #673 delivers owner-scoped Setup GET, restricted SELECT-only persistence, FORCE RLS,
+  actual PostgreSQL/HTTP acceptance, enabled/disabled registration and Swagger coverage.
+- Private CV/Portfolio/Diary, Exchanges/Pacts/Connections, Growth, exact-offer Mentorship,
+  explicit People disclosure, Classroom discovery and owner XP reads have reviewed opt-in
+  production composition. Their flags remain disabled by default. This is not live activation.
+- The inventory contains **36 distinct runtime method/route operations** (35 P01 plus
+  the persisted Setup GET). Controlled-only Setup mutations and Home remain separate.
+- Read-only Flutter source verification is retained above; transport path/DTO agreement
+  does not certify remote service injection, a mobile release or device-to-backend E2E.
+- P04 ran `test-learning-readiness.ps1` against both tracked `appsettings.json` and
+  `appsettings.Development.json`: `ValidOffline`, zero enabled Learning features,
+  migration sources `Present`, database readiness `NotVerified`, activation `NotPerformed`.
+  These files are not a claim about environment overrides, secrets or hosted configuration.
+- Reused accepted P02/P03 evidence: PostgreSQL/HTTP 294 cases, Unit 7,324 cases,
+  Security 1,766, Architecture 35, Release build and fixture cleanup passed. Corrected
+  migration-list assertions were verified separately against retained passing cases.
+  PR #673 integrated CI covered the reviewed incoming Social changes. P04 changes only
+  this completion register, so no build/test rerun is required for unchanged source inputs.
+
+### Exact remaining deliverables and accountable owners
+
+| Dependency | Exact missing contract/data or evidence | Responsible owners / next integration work | Fail-closed state |
+|---|---|---|---|
+| Authoritative skill catalogue | Identify the real trusted publisher/storage and approved stable skill IDs, approval/lifecycle statuses and complete current revision. Supply an authoritative `ILearningSkillCatalogueReader.ReadCurrentAsync` implementation/source whose completeness/freshness and concurrent revision-change ordering can be verified. Display labels for client catalogue selection also need an approved published schema; opaque IDs must not become guessed names. | Product/M1/M5 establish approved catalogue data and publisher; M2/M6 review authority/revision coordination; M1 implements the source adapter and transport once those inputs exist. No new approval of already accepted selection rules is requested. | No synthetic/config-invented catalogue; selection mutations remain controlled-only. Existing preferences can be read without catalogue approval or completion. |
+| Setup mutations / Home | Production composition for the existing `ILearningSetupMutationRepository` must coordinate current M2 authorization, catalogue revision, durable profile revision and operation receipts/ambiguous-commit reconciliation on one serializable boundary. Home needs authoritative current catalogue plus persisted eligible Learning selection and goal evidence; no copied completion flag. The existing isolated repository explicitly rejects production connection scope and must not be relabelled production. | M1 implements production composition under M2 transaction/lifecycle contracts and the above publisher's revision fence; M2/M6 validate coordination. This is remaining implementation conditional on the catalogue source, not a request for another general approval. | PUT selections and POST/PUT/DELETE goals remain unmapped in ordinary startup; Home remains unmapped. Owner Setup GET remains supported. |
+| Learning Circle resources | Canonical M5 group resource kind and ID-to-Circle binding, with source-backed per-operation capability codes for goal read/create/edit/progress, lifecycle/block revocation coordination and membership verification. Current Classroom kind/membership or a domain Circle UUID is not that binding. | M5 supplies authoritative resource binding/capability map; M1 connects Circle persistence/API; M2/M6 review purpose and revocation enforcement. | Circle operations return unavailable until verified; no membership-derived write grant. |
+| AI processing policy | Actual M2/M6-backed publication producer, approved current policy version/document/provider disclosures and immutable version/revocation ingestion. TC-01–05 and TD-01–07 approvals remain accepted; acknowledgement storage alone does not prove current processing permission. | M2/M6 establish producer/current approved version; M1 wires delivered acknowledgement and policy mechanisms to it. | No live dispatch or fabricated policy evidence. |
+| AI concrete transport | Concrete provider transport contract with an enforceable dispatch-versus-revocation ordering point, acceptance/receipt semantics, cancellation and ambiguous-dispatch reconciliation. Specify the real guarantee; no claim that cancellation can retract an already accepted provider request. Integrate the delivered journal/result boundary without DB locks across external calls or automatic replay. | M2/M6 and transport owner establish accepted guarantee/adapter evidence; M1 implements concrete fencing/integrated synthetic-provider acceptance within it. | Unsupported transport stays denied; no live provider activation or private document tool access. |
+| Cleanup authorization / retention | Authenticated restricted maintenance-worker identity and exact grant, current policy/hold-based deletion eligibility, scope, audit/idempotency evidence and external-store coverage/receipts. Product-approved retention/deletion rules and the actual worker authority are required; no duration can be inferred from a UI proposal. | M2/M6 establish worker/grant/revocation coordination; Product approves eligibility/retention rules; external-store owners supply cleanup receipts; M1 integrates the delivered mechanisms. | Scheduled retention and unsupported cleanup remain disabled. No elevated client endpoint, arbitrary worker identity or automatic policy. |
+| Learning XP earning | Approved versioned event names, exact amounts, trusted completion/verification producers, reversal/correction authority, caps, levels and thresholds. Infrastructure and owner read routes exist; configuration is deliberately empty. | Product/M1/M3/M6 approve the actual reward configuration and trusted producers; M1 wires approved configuration/award processing. | No earning from likes/messages/purchases/connections or synthetic fixtures; no conversion to Flight Points/coins. |
+| Flutter remote injection / device E2E | Bind the verified remote repositories/services to actual screen instances and current session, implement absent private CV/Portfolio/activity/discovery adapters against this inventory, and test JSON/error/consent behavior on the intended app build. Current local-save/default-service flows are documented above. | Flutter/M1 frontend owner implements client injection and device acceptance with backend owner support. Frontend files were inspected read-only and not released by P04. | Local/unsupported client flows must not claim remote success. No client-derived ownership or permission. |
+| Hosted production release | Reviewed effective deployed configuration, migration SQL/ordered histories, backup/rollback acceptance, applied migration records, exact runtime-role grants and FORCE RLS/provenance probes against the target environment. Offline source readiness and disposable DB success do not establish those facts. | M2/M6/release operator owns deployment verification and activation; M1 supplies scripts/inventory and resolves concrete findings. | No hosted migration, broad data access, role grant or flag activation is performed in this delivery. |
+
+No further independent backend feature is asserted complete solely from this register.
+The remaining source adapters can be designed under existing authority, but cannot supply
+missing approved catalogue data, policy versions, provider guarantees, resource capabilities
+or maintenance eligibility. Delivered mechanisms and all holds remain preserved.
