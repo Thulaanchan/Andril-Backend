@@ -336,6 +336,123 @@ public sealed class GroupDormancyWorkerTests
     }
 
     [Fact]
+    public async Task ProcessDormancyPassAsync_WithStaleCandidateRevision_RejectsArchivalAndDoesNotIncrementCount()
+    {
+        var coordinator = new GroupDormancyCoordinator();
+        var logger = NullLogger<GroupDormancyWorker>.Instance;
+        var g1 = CreateSnapshot(Guid.NewGuid(), "social", GroupKind.Zone, GroupLifecycleState.Active, revision: 1);
+        long observedExpectedRevision = 0;
+
+        var worker = new GroupDormancyWorker(
+            coordinator,
+            logger,
+            candidateProvider: (batch, ct) => Task.FromResult<IReadOnlyList<GroupLifecycleSnapshot>>([g1]),
+            activityProvider: (group, ct) => Task.FromResult<GroupMessageActivity?>(CreateActivity(group, qualifyingCount: 0)),
+            archivalAction: (group, reqId, rev, ct) =>
+            {
+                observedExpectedRevision = rev;
+                return Task.FromResult(new GroupLifecycleDecision(GroupLifecycleOutcome.Conflict));
+            });
+
+        var count = await worker.ProcessDormancyPassAsync(CancellationToken.None);
+
+        Assert.Equal(1, observedExpectedRevision);
+        Assert.Equal(0, count);
+    }
+
+    [Fact]
+    public async Task ProcessDormancyPassAsync_WhenConcurrentQualifyingMessagesArrive_PreventsArchivalActionInvocation()
+    {
+        var coordinator = new GroupDormancyCoordinator();
+        var logger = NullLogger<GroupDormancyWorker>.Instance;
+        var g1 = CreateSnapshot(Guid.NewGuid(), "hobbies", GroupKind.Club, GroupLifecycleState.Active);
+        var archivalInvoked = false;
+
+        var worker = new GroupDormancyWorker(
+            coordinator,
+            logger,
+            candidateProvider: (batch, ct) => Task.FromResult<IReadOnlyList<GroupLifecycleSnapshot>>([g1]),
+            activityProvider: (group, ct) => Task.FromResult<GroupMessageActivity?>(CreateActivity(group, qualifyingCount: 10)),
+            archivalAction: (group, reqId, rev, ct) =>
+            {
+                archivalInvoked = true;
+                return Task.FromResult(new GroupLifecycleDecision(GroupLifecycleOutcome.Applied));
+            });
+
+        var count = await worker.ProcessDormancyPassAsync(CancellationToken.None);
+
+        Assert.Equal(0, count);
+        Assert.False(archivalInvoked);
+    }
+
+    [Fact]
+    public async Task ProcessDormancyPassAsync_WithSuccessfulArchival_AssertsRecoveryTimestampPersistence()
+    {
+        var coordinator = new GroupDormancyCoordinator();
+        var logger = NullLogger<GroupDormancyWorker>.Instance;
+        var g1 = CreateSnapshot(Guid.NewGuid(), "learning", GroupKind.Classroom, GroupLifecycleState.Active, revision: 1);
+        var now = DateTimeOffset.UtcNow;
+        GroupLifecycleSnapshot? persistedNext = null;
+
+        var worker = new GroupDormancyWorker(
+            coordinator,
+            logger,
+            candidateProvider: (batch, ct) => Task.FromResult<IReadOnlyList<GroupLifecycleSnapshot>>([g1]),
+            activityProvider: (group, ct) => Task.FromResult<GroupMessageActivity?>(CreateActivity(group, qualifyingCount: 0)),
+            archivalAction: (group, reqId, rev, ct) =>
+            {
+                var next = new GroupLifecycleSnapshot(
+                    group,
+                    GroupLifecycleState.Archived,
+                    rev + 1,
+                    now,
+                    now.Add(GroupLifecyclePolicy.RecoveryPeriod));
+                persistedNext = next;
+                return Task.FromResult(new GroupLifecycleDecision(GroupLifecycleOutcome.Applied, next));
+            });
+
+        var count = await worker.ProcessDormancyPassAsync(CancellationToken.None);
+
+        Assert.Equal(1, count);
+        Assert.NotNull(persistedNext);
+        Assert.Equal(GroupLifecycleState.Archived, persistedNext.State);
+        Assert.Equal(2, persistedNext.Revision);
+        Assert.Equal(now, persistedNext.ArchivedAtUtc);
+        Assert.Equal(now.AddDays(30), persistedNext.RecoveryExpiresAtUtc);
+        Assert.True(GroupLifecyclePolicy.Valid(persistedNext));
+    }
+
+    [Theory]
+    [InlineData("social", GroupKind.Zone)]
+    [InlineData("learning", GroupKind.Classroom)]
+    [InlineData("hobbies", GroupKind.Club)]
+    public async Task ProcessDormancyPassAsync_PreservesAuthorizedModuleScopesAcrossAllSupportedKinds(string module, GroupKind kind)
+    {
+        var coordinator = new GroupDormancyCoordinator();
+        var logger = NullLogger<GroupDormancyWorker>.Instance;
+        var groupSnapshot = CreateSnapshot(Guid.NewGuid(), module, kind, GroupLifecycleState.Active);
+        GroupLifecycleScope? processedScope = null;
+
+        var worker = new GroupDormancyWorker(
+            coordinator,
+            logger,
+            candidateProvider: (batch, ct) => Task.FromResult<IReadOnlyList<GroupLifecycleSnapshot>>([groupSnapshot]),
+            activityProvider: (group, ct) => Task.FromResult<GroupMessageActivity?>(CreateActivity(group, qualifyingCount: 0)),
+            archivalAction: (group, reqId, rev, ct) =>
+            {
+                processedScope = group;
+                return Task.FromResult(new GroupLifecycleDecision(GroupLifecycleOutcome.Applied));
+            });
+
+        var count = await worker.ProcessDormancyPassAsync(CancellationToken.None);
+
+        Assert.Equal(1, count);
+        Assert.NotNull(processedScope);
+        Assert.Equal(module, processedScope.Scope.Module);
+        Assert.Equal(kind, processedScope.Scope.GroupKind);
+    }
+
+    [Fact]
     public void DormancyWorker_RemainsUnregisteredByDefault_PreservingDormantBoundary()
     {
         var coordinator = new GroupDormancyCoordinator();
