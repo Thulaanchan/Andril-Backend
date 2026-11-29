@@ -2,6 +2,8 @@
 
 Decision: **AND-M5-LEAD-PRODUCT-CLOSURE-20261128-01-R02**. Authority: M5 and Team Lead, 28 November 2026. This records the explicit task handoff; it does not substitute for M1/M3 module reconciliation, M4 message authority or M2/M6 deletion acceptance.
 
+> **Received Likes status, 29 November 2026:** The Received Likes pending entries below record the original 28 November decision state. They are superseded only for newly authorized positive disclosure by [AND-M5-LEAD-RECEIVED-LIKES-20261129-01](M5_Received_Likes_Disclosure_Decision.md): explicit sender acknowledgement, historical confidentiality and previously passed-profile exclusion are now approved for eligible Free and Premium Social users. Group lifecycle, message authority, deletion, questionnaire retention and contextual AI boundaries below remain unchanged.
+
 ## Confirmed policy
 
 - Automatic inactivity archival uses fewer than 10 messages in the previous rolling 30 days. Exactly 10 messages satisfies the activity threshold.
