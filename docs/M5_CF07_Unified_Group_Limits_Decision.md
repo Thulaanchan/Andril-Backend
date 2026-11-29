@@ -2,6 +2,8 @@
 
 Team Lead decision AND-M5-LEAD-CF07-LIMITS-20261128-01 applies to Learning Classrooms, Hobbies Clubs and Social Zones. It supersedes the Hobbies-only commercial limits described in BRD v2.4-R1 §07.1 and the previous Group integration proposals.
 
+> **Received Likes status, 29 November 2026:** The pending Received Likes disclosure reference below records the original decision state and is superseded by [AND-M5-LEAD-RECEIVED-LIKES-20261129-01](M5_Received_Likes_Disclosure_Decision.md). Eligible Free and Premium Social users now share the approved explicit-acknowledgement, new-positive-only disclosure policy. Historical likes and negatives remain private. CF-07 commercial limits, Group lifecycle, questionnaire retention and contextual AI parameters remain unchanged.
+
 | Creator's current entitlement | Active Groups created in the same module | Total active members per Group |
 | --- | --- | --- |
 | Free | 5 | 50 |
