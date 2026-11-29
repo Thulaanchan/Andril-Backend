@@ -238,3 +238,33 @@ No further independent backend feature is asserted complete solely from this reg
 The remaining source adapters can be designed under existing authority, but cannot supply
 missing approved catalogue data, policy versions, provider guarantees, resource capabilities
 or maintenance eligibility. Delivered mechanisms and all holds remain preserved.
+
+## B6-P06 controlled AI transport contract (not part of the 36 production operations)
+
+Explicit test/review hosts may call `MapControlledLearningAi` and
+`UseControlledLearningAiPrivacy`. Production Program does not invoke them.
+`AddControlledLearningAiOpenApi` supplies API-owned OpenAPI generation and bearer metadata.
+All operations require authentication, server-resolved Learning identity and no-store responses.
+No account/profile/module/entitlement fields are accepted. Missing composed authorities return
+503; this is not an activation flag or proof of production readiness.
+
+| Method | Route | Request / response | Flutter integration |
+|---|---|---|---|
+| GET | `/api/v1/ai/learning/acknowledgement` | `{ acknowledgement: null or { policyVersion, acknowledged, revision: { generation, version } } }` | AI notice state; null means no acknowledgement, never permission |
+| POST | `/api/v1/ai/learning/acknowledgement` | `{ operationId, reviewedPolicyVersion, expectedRevision? }` → notice envelope | Explicit review of server-published current notice only |
+| POST | `/api/v1/ai/learning/acknowledgement/revoke` | `{ operationId, expectedRevision? }` → notice envelope | Revoke notice evidence; processing consent is separate |
+| POST | `/api/v1/ai/learning/tools/{tool}` | `{ query }` → existing privacy-filtered tool result | Exactly `search_classrooms` or `discover_learning_partners`; no writes |
+| POST | `/api/v1/ai/learning/conversations/{conversationId}/messages` | `{ operationId, text }` → 204 after atomic result persistence, never provider text | Controlled existing-conversation submission; not a start/admission bypass |
+
+HTTP outcomes: 400 malformed/invalid input, 401 unauthenticated, 403 denied,
+409 stale/conflicting/unknown commit or reconciliation required, 503 unavailable authority.
+Both Free and Premium use the existing 500-Unicode-text-element validation. Clients must not
+replay an ambiguous mutation or infer processing permission from notice acknowledgement.
+New conversation creation, history publication and live dispatch are not enabled here.
+Existing durable repositories, synthetic dispatch tests and authority guards remain unchanged.
+
+Operational request to M2/M6 and the transport owner: supply the actual approved policy
+producer/current publication/version and revocation feed; concrete transport claim-to-send
+and revocation guarantees with ambiguous-send reconciliation; and approved server admission,
+quota/budget configuration and authority. No numeric quotas or Premium entitlements are invented.
+Production repository composition must also satisfy existing schema/RLS/cleanup gates.
