@@ -28,6 +28,7 @@ builder.Services.AddModerationReportAuthorization();
 if (builder.Environment.IsDevelopment())
 {
     builder.Services.AddM2RuntimeOpenApi();
+    builder.Services.AddMainApplicationWalletRead(builder.Configuration);
 }
 
 var app = builder.Build();
@@ -35,7 +36,7 @@ app.UseExceptionHandler();
 // Apply even to authentication challenges, redirects and model-binding failures.
 app.Use(async (context, next) =>
 {
-    if (Andril.API.Authentication.IdentityProtectedRoutes.Contains(context.Request.Path))
+    if (Andril.API.Authentication.IdentityProtectedRoutes.Contains(context))
         context.Response.OnStarting(() =>
         {
             if (!context.Response.Headers.CacheControl.ToString().Equals("private, no-store", StringComparison.Ordinal))
@@ -74,6 +75,7 @@ app.UseRateLimiter();
 app.UseMiddleware<Andril.API.Middleware.ConfirmedAccountIdentityMiddleware>();
 app.UseAuthorization();
 app.MapControllers();
+app.MapEligibleMainApplicationWalletRead();
 app.MapVerifiedLearningClassrooms();
 app.MapVerifiedLearningPrivateCv();
 app.MapVerifiedLearningPrivatePortfolios();
