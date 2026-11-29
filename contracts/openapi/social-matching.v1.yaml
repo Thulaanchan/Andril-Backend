@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: ANDRIL Social matching and relationships
-  version: 1.2.0
+  version: 1.3.0
   description: Social requests require a bearer token and confirmed identity.
     Responses use no-store. Location and Explore require the separate
     distance-discovery opt-in. Interest selections and personality operations
@@ -433,11 +433,26 @@ components:
         sharedConnectionGoals: { type: array, items: { type: string } }
     InterestRequest:
       type: object
+      description: >-
+        Requests without disclosure evidence retain confidential legacy behavior.
+        A genuinely new disclosable positive requires isPositive=true and both
+        disclosure fields with valid current owned acknowledgement evidence.
+        Requires EnableReceivedLikes. Historical positives cannot be upgraded.
+        See social-received-likes.v1.yaml for acknowledgement and recipient APIs.
       additionalProperties: false
       required: [targetProfileId, isPositive]
       properties:
         targetProfileId: { type: string, format: uuid }
         isPositive: { type: boolean }
+        disclosureAcknowledgementId:
+          type: string
+          format: uuid
+          nullable: true
+          description: Evidence returned by the current owned Social disclosure acknowledgement operation.
+        disclosurePolicyVersion:
+          type: string
+          nullable: true
+          description: Current version AND-M5-LEAD-RECEIVED-LIKES-20261129-01, paired with disclosureAcknowledgementId.
     InterestResult:
       type: object
       required: [success, matchCreated, matchId, visibleState]
