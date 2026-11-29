@@ -25,7 +25,9 @@ internal sealed class LearningEligibilityDatabase(SharedGroupsDatabase groups,st
         try
         {
             var isolated=new NpgsqlConnectionStringBuilder(settings.ConnectionString){Username=name,Password=password};
-            using var connectionScope=LocalSocialQuestionnaireDatabase.UseFixtureConnection(isolated.ConnectionString,settings.ConnectionString);
+            // The non-bypass creator owns the disposable database and its nested roles.
+            // A parent CREATEROLE login is not automatically allowed to drop that database.
+            using var connectionScope=LocalSocialQuestionnaireDatabase.UseFixtureConnection(isolated.ConnectionString,isolated.ConnectionString);
             return new(await SharedGroupsDatabase.CreateAsync(),settings.ConnectionString,name);
         }
         catch

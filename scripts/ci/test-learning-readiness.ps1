@@ -19,7 +19,7 @@ if($active -contains 'ProjectImports' -and ($active -notcontains 'PrivateCv' -or
 if($configuration.Learning.Classrooms.Enabled -and
     (-not $configuration.SharedGroups.EnablePersistence -or -not $configuration.SharedGroups.EnableLearning)){throw 'CLASSROOM_REQUIRES_SHARED_GROUP_AUTHORITY'}
 # No accepted runtime composition exists for these switches. Never treat arbitrary flags as approval.
-foreach($held in @('Setup','Home','Circles','Ai','Cleanup','Retention','XpAwards')){
+foreach($held in @('Setup','Home','Circles','Ai','AiHistory','Cleanup','Retention','XpAwards')){
     if($configuration.Learning.$held.Enabled){throw "UNSUPPORTED_AUTHORITY_REMAINS_HELD:$held"}
 }
 $repository=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../..'))
