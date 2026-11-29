@@ -583,7 +583,8 @@ public sealed class NotificationPushOrchestrationServiceTests
             test.DeviceId);
 
         Assert.Equal(1, f.Repository.FindCalls);
-        Assert.Equal(1, f.Preferences.Calls);
+        Assert.Equal(2, f.Access.Calls);
+        Assert.Equal(2, f.Preferences.Calls);
         Assert.Equal(1, f.Devices.Calls);
         Assert.Equal(1, f.Sender.Calls);
         Assert.Same(f.Sender.Result, result);

@@ -10,9 +10,8 @@ using Xunit;
 namespace Andril.UnitTests.Communication.Notifications;
 
 /// <summary>
-/// D15-B offline characterization of the existing push dispatch boundary.
-/// The KnownGap tests intentionally reproduce CURRENT unsafe timing behavior.
-/// A passing KnownGap test is evidence of a security gap, NOT proof of security.
+/// D15-B offline dispatch boundary tests, including D15-A06 regressions.
+/// Final revalidation does not establish atomic revocation or durable delivery.
 /// Do not enable production push based on this suite.
 /// </summary>
 public sealed class NotificationDispatchBoundaryCharacterizationTests
@@ -76,31 +75,27 @@ public sealed class NotificationDispatchBoundaryCharacterizationTests
         Assert.Equal(0, f.Sender.Calls);
     }
 
-    // KNOWN GAP: profile authorization becomes invalid after the first
-    // resolution. The current service does not re-resolve before SendAsync.
-    // A PASS demonstrates the gap; after an approved fix, replace this
-    // characterization with an assertion that Sender.Calls is zero.
+    // Revocation during the earlier device check must be observed before send.
     [Fact]
-    [Trait("KnownSecurityGap", "D15-A06")]
-    public async Task KnownGap_ProfileRevokedDuringDeviceCheck_StillCallsSender()
+    [Trait("SecurityRegression", "D15-A06")]
+    public async Task ProfileRevokedDuringDeviceCheck_DeniesWithoutSending()
     {
         var f = new Fixture();
         f.Devices.BeforeReturn = () => f.Access.CurrentScope = null;
 
-        await f.ExecuteAsync();
+        var result = await f.ExecuteAsync();
 
         Assert.Null(f.Access.CurrentScope);
-        Assert.Equal(1, f.Access.Calls);
+        Assert.Equal(NotificationPushOutcome.NotSent, result.Outcome);
+        Assert.Equal(0, f.Sender.Calls);
+        Assert.Equal(2, f.Access.Calls);
         Assert.Equal(1, f.Devices.Calls);
-        Assert.Equal(1, f.Sender.Calls);
     }
 
-    // KNOWN GAP: a push preference changes after it has been checked.
-    // The current service does not reread it before invoking SendAsync.
-    // This test documents current behavior; it does not approve it.
+    // Preference changes during the earlier device check must also deny send.
     [Fact]
-    [Trait("KnownSecurityGap", "D15-A06")]
-    public async Task KnownGap_PushDisabledDuringDeviceCheck_StillCallsSender()
+    [Trait("SecurityRegression", "D15-A06")]
+    public async Task PushDisabledDuringDeviceCheck_DeniesWithoutSending()
     {
         var f = new Fixture();
         f.Devices.BeforeReturn = () =>
@@ -109,11 +104,12 @@ public sealed class NotificationDispatchBoundaryCharacterizationTests
                 f.Scope, true, false, true);
         };
 
-        await f.ExecuteAsync();
+        var result = await f.ExecuteAsync();
 
-        Assert.Equal(1, f.Prefs.Calls);
+        Assert.Equal(NotificationPushOutcome.NotSent, result.Outcome);
+        Assert.Equal(0, f.Sender.Calls);
+        Assert.Equal(2, f.Prefs.Calls);
         Assert.Equal(1, f.Devices.Calls);
-        Assert.Equal(1, f.Sender.Calls);
     }
 
     [Fact]

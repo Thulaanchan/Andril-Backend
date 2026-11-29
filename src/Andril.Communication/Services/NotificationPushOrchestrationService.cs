@@ -108,11 +108,60 @@ public sealed class NotificationPushOrchestrationService
 
         cancellationToken.ThrowIfCancellationRequested();
 
+        if (!await RevalidateDispatchAsync(
+                authenticatedAccountId, scope, cancellationToken))
+        {
+            return Denied();
+        }
+
+        // No further asynchronous work between the last evidence read and send.
+        // A concurrent revocation can still race this external provider operation;
+        // these reads are not an atomic revocation or durable dispatch protocol.
+        cancellationToken.ThrowIfCancellationRequested();
+
         var result = await _sender.SendAsync(
             request,
             cancellationToken);
 
         return result ?? Denied();
+    }
+
+    private async Task<bool> RevalidateDispatchAsync(
+        Guid authenticatedAccountId,
+        NotificationModuleScope originalScope,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            var currentScope = await _access.ResolveOwnedActiveScopeAsync(
+                authenticatedAccountId, originalScope.Module, cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
+
+            // A new profile in the same module cannot authorize the old request.
+            if (currentScope != originalScope)
+            {
+                return false;
+            }
+
+            var currentPreferences = await _preferences.GetForScopeAsync(
+                originalScope, cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
+
+            return NotificationChannelPreferencePolicy.Evaluate(
+                originalScope, currentPreferences, NotificationDeliveryChannel.Push)
+                == NotificationPreferenceDecision.Allowed;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            // Do not propagate dependency diagnostics through this new boundary.
+            throw new OperationCanceledException(cancellationToken);
+        }
+        catch (Exception)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            // Unreadable authority/preferences never permit a provider attempt.
+            return false;
+        }
     }
 
     private static NotificationPushResult Denied() =>
