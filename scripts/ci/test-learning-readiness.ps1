@@ -4,7 +4,7 @@ param([Parameter(Mandatory=$true)][string]$ConfigurationPath)
 $ErrorActionPreference='Stop'
 if(-not(Test-Path -LiteralPath $ConfigurationPath -PathType Leaf)){throw 'CONFIGURATION_FILE_MISSING'}
 $configuration=Get-Content -LiteralPath $ConfigurationPath -Raw|ConvertFrom-Json
-$features=@('PrivateCv','PrivatePortfolios','PrivateDiary','OwnerActivities','PeerActivities','Publications','XpRead','ProjectImports','SetupRead')
+$features=@('PrivateCv','PrivatePortfolios','PrivateDiary','OwnerActivities','PeerActivities','Publications','XpRead','ProjectImports','SetupRead','Catalogue','Home','Setup')
 $active=@()
 foreach($feature in $features){
     $section=$configuration.Learning.$feature
@@ -16,14 +16,15 @@ foreach($feature in $features){
     }
 }
 if($active -contains 'ProjectImports' -and ($active -notcontains 'PrivateCv' -or $active -notcontains 'PrivatePortfolios')){throw 'IMPORT_REQUIRES_PRIVATE_CV_AND_PORTFOLIO'}
+if($active -contains 'Setup' -and ($active -notcontains 'Catalogue' -or $active -notcontains 'SetupRead')){throw 'SETUP_REQUIRES_CATALOGUE_AND_PERSISTED_READS'}
 if($configuration.Learning.Classrooms.Enabled -and
     (-not $configuration.SharedGroups.EnablePersistence -or -not $configuration.SharedGroups.EnableLearning)){throw 'CLASSROOM_REQUIRES_SHARED_GROUP_AUTHORITY'}
 # No accepted runtime composition exists for these switches. Never treat arbitrary flags as approval.
-foreach($held in @('Setup','Home','Circles','Ai','AiHistory','Cleanup','Retention','XpAwards')){
+foreach($held in @('Circles','Ai','AiHistory','Cleanup','Retention','XpAwards')){
     if($configuration.Learning.$held.Enabled){throw "UNSUPPORTED_AUTHORITY_REMAINS_HELD:$held"}
 }
 $repository=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../..'))
-$migrationDirectories=@('Accounts','Learning','Diary','LearningPrivateActivities','LearningPeers','LearningPublications','LearningXpRead','Groups')
+$migrationDirectories=@('Accounts','Learning','LearningCatalogue','Diary','LearningPrivateActivities','LearningPeers','LearningPublications','LearningXpRead','Groups')
 foreach($directory in $migrationDirectories){
     $path=Join-Path $repository ('src/Andril.Persistence/Migrations/'+$directory)
     if(-not(Test-Path -LiteralPath $path -PathType Container)){throw "MIGRATION_SOURCE_MISSING:$directory"}

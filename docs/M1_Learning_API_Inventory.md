@@ -305,3 +305,70 @@ policy producer/publication and admission authority/configuration; the transport
 verify live dispatch/revocation guarantees. No new-conversation, provider or quota bypass is
 registered in this history delivery. The two controlled tools and 500-character limit remain
 unchanged. Live dispatch remains disabled.
+
+## B6-P13 verified AI handover
+
+[PR #694](https://github.com/Thulaanchan/Andril-Backend/pull/694) merged as
+`5b2b9f8573becf4ddaca1fad2e537089cff1f598`. Both build-and-test checks and
+social-questionnaire-postgres succeeded; gallery-postgres was skipped. This verifies
+the scoped history delivery, not live AI activation. The 36-operation Learning inventory
+above is unchanged; the five controlled AI operations and three default-off history reads
+are additional integration contracts with the activation restrictions below.
+
+| Frontend flow | Verified contract | Integration readiness |
+|---|---|---|
+| Notice state, explicit acknowledgement and revocation | Three acknowledgement operations in B6-P06 | Client DTO/error handling can be integrated against a controlled host. Production requires the authoritative current policy publication and revocation source; acknowledgement alone is not processing permission. |
+| Classroom and Learning partner search | `POST /api/v1/ai/learning/tools/{tool}` | Controlled-host integration only; exactly the two named read-only tools, current authorization and privacy-filtered output. No joining, messaging or private-document access. |
+| Submit a message to an existing conversation | `POST /api/v1/ai/learning/conversations/{conversationId}/messages` | Controlled synthetic-provider integration only. Maximum 500 Unicode text elements for Free and Premium. No new-conversation/admission bypass or automatic replay after ambiguous outcomes. |
+| Conversation list, metadata and private message history | Three GET operations in B6-P07 | Frontend contracts are ready for controlled integration; production history registration remains default-off and requires verified current privacy authority, restricted runtime role and FORCE RLS. |
+| Start a new conversation or dispatch to a live provider | No enabled production contract | Unavailable. Do not invent an endpoint, quota, entitlement or successful local fallback. |
+
+Clients must use the existing authenticated session, accept server-owned identity, handle
+400/401/403/409/503 as applicable, and treat unavailable authority as denied functionality.
+No frontend/device E2E verification or deployed endpoint availability is claimed here.
+
+Outstanding operational owners remain M2/M6 for the approved processing-policy producer,
+current publication/version, revocation and admission/quota/budget authority; the transport
+owner with M2/M6 must verify concrete dispatch/revocation and ambiguous-send guarantees.
+The release operator must verify production schema, restricted grants, FORCE RLS and effective
+configuration before activation. Live AI dispatch remains disabled.
+
+## B6-P14 catalogue, Setup commands and persisted Home
+
+Decision: `DEC-M1-CAT-01` / `AND-M5-M1-CATALOGUE-AUTH-20261129` (user-supplied approval).
+The existing 36-operation inventory gains six supported opt-in operations below; none is
+activated by default. The earlier held Setup/Home rows describe their previous delivery state
+and are superseded by this section. No production skill publication is supplied or inferred.
+
+| Method | Route | Request / response | Authentication / outcomes | Frontend integration |
+|---|---|---|---|---|
+| GET | `/api/v1/learning/catalogue/skills` | `LearningCatalogueResponse { revision,categories:[{categoryId,name}],skills:[{skillId,categoryId,name}] }` | C Learning owner; 200/401/403/503 | Setup skill selectors; approved active identities only |
+| PUT | `/api/v1/learning/setup/selections` | Existing `LearningSelectionUpdateRequest { expectedRevision,teachingSkills,learningSkills }` → 204 | C owner; Idempotency-Key; 204/400/401/403/409/503 | Existing Setup selection transport |
+| POST | `/api/v1/learning/setup/goals` | Existing `LearningGoalUpdateRequest { expectedRevision,text }` → 204 | C owner; Idempotency-Key; 204/400/401/403/409/503 | Existing Setup goal transport |
+| PUT | `/api/v1/learning/setup/goals/{goalId}` | Existing `LearningGoalUpdateRequest` → 204 | C owner; Idempotency-Key; 204/400/401/403/409/503 | Goal editing |
+| DELETE | `/api/v1/learning/setup/goals/{goalId}` | Existing `LearningRevisionRequest { expectedRevision }` → 204 | C owner; Idempotency-Key; 204/400/401/403/409/503 | Explicit goal removal |
+| GET | `/api/learning/home` | Existing `LearningHomeResult { state,home:{revision,skills,goals} }` | C owner plus current catalogue-backed completion; 200/401/403/503 | Learning Home private preferences projection |
+
+Registration switches are `Learning:Catalogue`, `Learning:Setup`, `Learning:Home`; each requires
+Enabled and a restricted RuntimeRole. Setup additionally requires Catalogue and SetupRead
+composition. Reads/commands use current M2 serializable Learning authorization. Home requires
+an eligible stored Learning selection and valid goal, not a client completion flag. An unpublished
+catalogue is unavailable; retired historical selections are preserved without granting admission.
+Skill changes recheck the catalogue revision inside the same transaction as preference revision
+advancement and operation receipt insertion. Neither duplicate nor ambiguous mutations replay.
+All responses, identity errors and failures are no-store; errors contain no protected diagnostics.
+
+`contracts/openapi/learning-catalogue.v1.json` is the versioned frontend contract for these six
+operations. `scripts/generate-learning-catalogue-models.py` deterministically generates
+`contracts/flutter/learning_catalogue_v1.g.dart`; `--check` detects drift. These are transport
+models, not installed Flutter screen wiring or device E2E verification. Existing screen mappings
+above are unchanged; no frontend repository edits are included.
+
+Product must review the unseeded packet `docs/learning/catalogue-product-review.json` and provide
+the initial approved skills/categories/stable IDs and publication reference. M6 must bind the
+administrator curation capability and current Product publication authority to the backend
+`ILearningCatalogueCurationAuthority`, coordinated through commit/revocation. There is no public
+curation endpoint or default grant. M2 must review/apply the receipt FORCE RLS migration before
+the separate Learning catalogue history, narrow resource fence and runtime grants. No hosted
+migrations or activation is performed. Pending AI policy/admission/transport, Circle binding,
+cleanup/retention and XP earning authorities remain held as previously recorded.
