@@ -120,7 +120,7 @@ public sealed class HobbiesGalleryControllerTests
         {
             if (mediaId == ExistingPhotoId)
             {
-                var dto = new GalleryPhotoDto(mediaId, Guid.NewGuid(), "test.jpg", null, false, DateTimeOffset.UtcNow);
+                var dto = new GalleryPhotoDto(mediaId, "Test Title", "Test Desc", "Art", "image/jpeg", DateTimeOffset.UtcNow, false, true);
                 return Task.FromResult<GalleryPhotoDto?>(dto);
             }
             return Task.FromResult<GalleryPhotoDto?>(null);

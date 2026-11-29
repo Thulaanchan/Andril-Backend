@@ -24,7 +24,7 @@ public sealed class PostgresLearningSkillCatalogueReaderTests
         cts.Cancel();
 
         var options = new DbContextOptionsBuilder<LearningDbContext>()
-            .UseInMemoryDatabase(Guid.NewGuid().ToString())
+            .UseNpgsql("Host=127.0.0.1;Database=test;Username=test;Password=test")
             .Options;
 
         var reader = new PostgresLearningSkillCatalogueReader(options);
