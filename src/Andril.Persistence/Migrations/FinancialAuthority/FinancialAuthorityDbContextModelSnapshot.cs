@@ -7,5 +7,5 @@ namespace Andril.Persistence.Migrations.FinancialAuthority;
 [DbContext(typeof(FinancialAuthorityDbContext))]
 public sealed class FinancialAuthorityDbContextModelSnapshot : ModelSnapshot
 {
-    protected override void BuildModel(ModelBuilder modelBuilder) => FinancialAuthorityDbContext.ConfigureModel(modelBuilder);
+    protected override void BuildModel(ModelBuilder modelBuilder) => FinancialAuthorityInitialModel.Configure(modelBuilder);
 }

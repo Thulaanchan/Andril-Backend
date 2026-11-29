@@ -11,7 +11,7 @@ namespace Andril.Persistence.Migrations.FinancialAuthority;
 [Migration("20261129160200_AuthorityWalletReadPolicy")]
 public sealed class AuthorityWalletReadPolicy : Migration
 {
-    protected override void BuildTargetModel(ModelBuilder modelBuilder) => FinancialAuthorityDbContext.ConfigureModel(modelBuilder);
+    protected override void BuildTargetModel(ModelBuilder modelBuilder) => FinancialAuthorityInitialModel.Configure(modelBuilder);
 
     protected override void Up(MigrationBuilder b) => b.Sql("""
         CREATE POLICY financial_authority_account_read ON andril_identity.accounts FOR SELECT USING (

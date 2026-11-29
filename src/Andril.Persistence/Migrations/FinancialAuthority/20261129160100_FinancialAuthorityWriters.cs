@@ -9,7 +9,7 @@ namespace Andril.Persistence.Migrations.FinancialAuthority;
 [Migration("20261129160100_FinancialAuthorityWriters")]
 public sealed class FinancialAuthorityWriters : Migration
 {
-    protected override void BuildTargetModel(ModelBuilder modelBuilder) => FinancialAuthorityDbContext.ConfigureModel(modelBuilder);
+    protected override void BuildTargetModel(ModelBuilder modelBuilder) => FinancialAuthorityInitialModel.Configure(modelBuilder);
 
     protected override void Up(MigrationBuilder b) => b.Sql("""
         CREATE FUNCTION andril_security_authority.lock_account(p_subject uuid,p_account uuid) RETURNS void

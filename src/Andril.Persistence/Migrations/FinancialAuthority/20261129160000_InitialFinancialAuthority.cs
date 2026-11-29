@@ -9,7 +9,7 @@ namespace Andril.Persistence.Migrations.FinancialAuthority;
 [Migration("20261129160000_InitialFinancialAuthority")]
 public sealed class InitialFinancialAuthority : Migration
 {
-    protected override void BuildTargetModel(ModelBuilder modelBuilder) => FinancialAuthorityDbContext.ConfigureModel(modelBuilder);
+    protected override void BuildTargetModel(ModelBuilder modelBuilder) => FinancialAuthorityInitialModel.Configure(modelBuilder);
 
     protected override void Up(MigrationBuilder b) => b.Sql("""
         CREATE SCHEMA IF NOT EXISTS andril_security_authority;
