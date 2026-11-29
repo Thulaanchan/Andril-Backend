@@ -9,7 +9,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Xunit;
 
-namespace Andril.UnitTests.Hobbies;
+namespace Andril.IntegrationTests.Hobbies;
 
 public sealed class HobbiesGalleryControllerTests
 {

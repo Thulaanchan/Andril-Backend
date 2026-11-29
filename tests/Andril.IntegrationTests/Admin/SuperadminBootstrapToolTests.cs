@@ -2,7 +2,7 @@ using System;
 using Andril.API.Authorization.Admin;
 using Xunit;
 
-namespace Andril.UnitTests.Admin;
+namespace Andril.IntegrationTests.Admin;
 
 public sealed class SuperadminBootstrapToolTests
 {

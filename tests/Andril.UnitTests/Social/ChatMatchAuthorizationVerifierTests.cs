@@ -128,8 +128,8 @@ public sealed class ChatMatchAuthorizationVerifierTests
         }
 
         public Task<SocialDirectionalInterest?> GetDirectionalInterestAsync(SocialProfilePairKey pairKey, Guid actingProfileId, CancellationToken cancellationToken = default) => throw new NotImplementedException();
-        public Task<SocialCandidateEvaluationResult> EvaluateReciprocalInterestAsync(SocialProfilePairKey pairKey, Guid actingProfileId, bool isPositive, CancellationToken cancellationToken = default) => throw new NotImplementedException();
-        public Task<SocialRelationshipTransitionResult> RecordInterestAsync(SocialProfilePairKey pairKey, Guid actingProfileId, bool isPositive, CancellationToken cancellationToken = default) => throw new NotImplementedException();
-        public Task<SocialRelationshipRevocationResult> RevokeMatchAsync(SocialProfilePairKey pairKey, Guid actingProfileId, CancellationToken cancellationToken = default) => throw new NotImplementedException();
+        public Task<SocialDirectionalInterest?> GetReciprocalInterestAsync(SocialProfilePairKey pairKey, Guid actingProfileId, CancellationToken cancellationToken = default) => throw new NotImplementedException();
+        public Task<SocialInterestTransactionResult> RecordInterestAndTryMatchAsync(SocialProfilePairKey pairKey, Guid actingProfileId, bool isPositive, DateTime timestampUtc, CancellationToken cancellationToken = default) => throw new NotImplementedException();
+        public Task<SocialRevocationTransactionResult> RevokeMatchAsync(SocialProfilePairKey pairKey, Guid actingProfileId, DateTime timestampUtc, CancellationToken cancellationToken = default) => throw new NotImplementedException();
     }
 }
