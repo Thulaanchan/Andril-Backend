@@ -102,4 +102,151 @@ public sealed class GroupDormancyCoordinatorTests
         Assert.Equal(GroupDormancyAction.None, result.Action);
         Assert.Contains("compliance/legal hold", result.Reason);
     }
+
+    [Fact]
+    public void Evaluate_ArchivedGroup_MissingAllTimestamps_FailsClosedReturnsNone()
+    {
+        var now = new DateTimeOffset(2026, 11, 29, 12, 0, 0, TimeSpan.Zero);
+        var clock = new TestClock(now);
+        var coordinator = new GroupDormancyCoordinator(clock);
+        var snapshot = CreateSnapshot(GroupLifecycleState.Archived, archivedAt: null, recoveryExpiresAt: null);
+
+        var result = coordinator.Evaluate(snapshot, qualifyingMessageCount: 0);
+
+        Assert.Equal(GroupDormancyAction.None, result.Action);
+        Assert.Contains("Missing lifecycle timestamps", result.Reason);
+        Assert.Null(result.RecoveryExpiresAtUtc);
+    }
+
+    [Fact]
+    public void Evaluate_ArchivedGroup_OnlyArchivedAtPresentWithinPeriod_ReturnsNone()
+    {
+        var now = new DateTimeOffset(2026, 11, 29, 12, 0, 0, TimeSpan.Zero);
+        var clock = new TestClock(now);
+        var archivedAt = now.AddDays(-10);
+        var coordinator = new GroupDormancyCoordinator(clock);
+        var snapshot = CreateSnapshot(GroupLifecycleState.Archived, archivedAt: archivedAt, recoveryExpiresAt: null);
+
+        var result = coordinator.Evaluate(snapshot, qualifyingMessageCount: 0);
+
+        Assert.Equal(GroupDormancyAction.None, result.Action);
+        Assert.NotNull(result.RecoveryExpiresAtUtc);
+        Assert.Equal(archivedAt.AddDays(30), result.RecoveryExpiresAtUtc.Value);
+        Assert.Contains("recoverable archive", result.Reason);
+    }
+
+    [Fact]
+    public void Evaluate_ArchivedGroup_OnlyArchivedAtPresentPastPeriodWithoutHold_AuthorizesDeletion()
+    {
+        var now = new DateTimeOffset(2026, 11, 29, 12, 0, 0, TimeSpan.Zero);
+        var clock = new TestClock(now);
+        var archivedAt = now.AddDays(-35);
+        var coordinator = new GroupDormancyCoordinator(clock);
+        var snapshot = CreateSnapshot(GroupLifecycleState.Archived, archivedAt: archivedAt, recoveryExpiresAt: null);
+
+        var result = coordinator.Evaluate(snapshot, qualifyingMessageCount: 0, hasAuthorizedHold: false);
+
+        Assert.Equal(GroupDormancyAction.PermanentlyDelete, result.Action);
+        Assert.NotNull(result.RecoveryExpiresAtUtc);
+        Assert.Equal(archivedAt.AddDays(30), result.RecoveryExpiresAtUtc.Value);
+    }
+
+    [Fact]
+    public void Evaluate_ArchivedGroup_OnlyRecoveryExpiresAtPresentWithinPeriod_ReturnsNone()
+    {
+        var now = new DateTimeOffset(2026, 11, 29, 12, 0, 0, TimeSpan.Zero);
+        var clock = new TestClock(now);
+        var recoveryExpiresAt = now.AddDays(10);
+        var coordinator = new GroupDormancyCoordinator(clock);
+        var snapshot = CreateSnapshot(GroupLifecycleState.Archived, archivedAt: null, recoveryExpiresAt: recoveryExpiresAt);
+
+        var result = coordinator.Evaluate(snapshot, qualifyingMessageCount: 0);
+
+        Assert.Equal(GroupDormancyAction.None, result.Action);
+        Assert.Equal(recoveryExpiresAt, result.RecoveryExpiresAtUtc);
+    }
+
+    [Fact]
+    public void Evaluate_ArchivedGroup_ContradictoryTimestamps_FailsClosedReturnsNone()
+    {
+        var now = new DateTimeOffset(2026, 11, 29, 12, 0, 0, TimeSpan.Zero);
+        var clock = new TestClock(now);
+        var archivedAt = now.AddDays(-10);
+        var recoveryExpiresAt = archivedAt.AddDays(-1);
+        var coordinator = new GroupDormancyCoordinator(clock);
+        var snapshot = CreateSnapshot(GroupLifecycleState.Archived, archivedAt: archivedAt, recoveryExpiresAt: recoveryExpiresAt);
+
+        var result = coordinator.Evaluate(snapshot, qualifyingMessageCount: 0);
+
+        Assert.Equal(GroupDormancyAction.None, result.Action);
+        Assert.Contains("Contradictory lifecycle timestamps", result.Reason);
+    }
+
+    [Fact]
+    public void Evaluate_ArchivedGroupPastRecoveryPeriod_UnknownHoldStatus_FailsClosedReturnsNone()
+    {
+        var now = new DateTimeOffset(2026, 11, 29, 12, 0, 0, TimeSpan.Zero);
+        var clock = new TestClock(now);
+        var archivedAt = now.AddDays(-31);
+        var recoveryExpiresAt = archivedAt.AddDays(30);
+        var coordinator = new GroupDormancyCoordinator(clock);
+        var snapshot = CreateSnapshot(GroupLifecycleState.Archived, archivedAt: archivedAt, recoveryExpiresAt: recoveryExpiresAt);
+
+        var result = coordinator.Evaluate(snapshot, qualifyingMessageCount: 0, hasAuthorizedHold: null);
+
+        Assert.Equal(GroupDormancyAction.None, result.Action);
+        Assert.Contains("hold status is unknown or unverified", result.Reason);
+    }
+
+    [Fact]
+    public void Evaluate_ArchivedGroupPastRecoveryPeriod_MissingCleanupAcceptance_BlocksDeletion()
+    {
+        var now = new DateTimeOffset(2026, 11, 29, 12, 0, 0, TimeSpan.Zero);
+        var clock = new TestClock(now);
+        var archivedAt = now.AddDays(-31);
+        var recoveryExpiresAt = archivedAt.AddDays(30);
+        var coordinator = new GroupDormancyCoordinator(clock);
+        var snapshot = CreateSnapshot(GroupLifecycleState.Archived, archivedAt: archivedAt, recoveryExpiresAt: recoveryExpiresAt);
+
+        var result = coordinator.Evaluate(snapshot, qualifyingMessageCount: 0, hasAuthorizedHold: false, hasCleanupAcceptance: false);
+
+        Assert.Equal(GroupDormancyAction.None, result.Action);
+        Assert.Contains("missing authoritative cleanup acceptance", result.Reason);
+    }
+
+    [Fact]
+    public void Evaluate_ArchivedGroupPastRecoveryPeriod_WithCleanupAcceptanceAndNoHold_AuthorizesDeletion()
+    {
+        var now = new DateTimeOffset(2026, 11, 29, 12, 0, 0, TimeSpan.Zero);
+        var clock = new TestClock(now);
+        var archivedAt = now.AddDays(-31);
+        var recoveryExpiresAt = archivedAt.AddDays(30);
+        var coordinator = new GroupDormancyCoordinator(clock);
+        var snapshot = CreateSnapshot(GroupLifecycleState.Archived, archivedAt: archivedAt, recoveryExpiresAt: recoveryExpiresAt);
+
+        var result = coordinator.Evaluate(snapshot, qualifyingMessageCount: 0, hasAuthorizedHold: false, hasCleanupAcceptance: true);
+
+        Assert.Equal(GroupDormancyAction.PermanentlyDelete, result.Action);
+        Assert.Contains("compliance holds are clear", result.Reason);
+    }
+
+    [Fact]
+    public void Evaluate_DeletedOrTerminalGroup_ReturnsNone()
+    {
+        var clock = new TestClock(DateTimeOffset.UtcNow);
+        var coordinator = new GroupDormancyCoordinator(clock);
+        var snapshot = CreateSnapshot(GroupLifecycleState.Deleted);
+
+        var result = coordinator.Evaluate(snapshot, qualifyingMessageCount: 0);
+
+        Assert.Equal(GroupDormancyAction.None, result.Action);
+        Assert.Equal("Terminal or unmanaged state.", result.Reason);
+    }
+
+    [Fact]
+    public void Evaluate_NullSnapshot_ThrowsArgumentNullException()
+    {
+        var coordinator = new GroupDormancyCoordinator();
+        Assert.Throws<ArgumentNullException>(() => coordinator.Evaluate(null!, qualifyingMessageCount: 0));
+    }
 }
