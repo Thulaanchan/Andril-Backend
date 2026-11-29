@@ -255,6 +255,68 @@ public sealed class Phase04FinancialPostgresTests
         Assert.True(await db.Database.SqlQuery<bool>($"SELECT relforcerowsecurity AS \"Value\" FROM pg_class WHERE oid='andril_economy.purchase_orders'::regclass").SingleAsync());
     }
 
+    [LocalPostgresFact]
+    public async Task Phase05SignedHttpPurchaseRecoveryHistoryAndModuleGiftRemainOwnedAndReplaySafe()
+    {
+        await using var f = await Fixture.Create(); await f.Credit(f.A, 100);
+        var builder = WebApplication.CreateBuilder(); builder.WebHost.UseTestServer(); builder.Logging.ClearProviders();
+        var key = new SymmetricSecurityKey(RandomNumberGenerator.GetBytes(32));
+        builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme).AddJwtBearer(o =>
+        { o.MapInboundClaims = false; o.TokenValidationParameters = new() { ValidateIssuer = true, ValidIssuer = "finance-test", ValidateAudience = true, ValidAudience = "finance-test", ValidateIssuerSigningKey = true, IssuerSigningKey = key, ValidateLifetime = true, ClockSkew = TimeSpan.Zero }; });
+        builder.Services.AddAuthorization(); builder.Services.AddHttpContextAccessor();
+        builder.Services.AddScoped<ICurrentUser, HttpCurrentUser>();
+        builder.Services.AddScoped<IOnboardingIdentity, FixtureConfirmedIdentity>();
+        builder.Services.AddScoped<IWalletAccountResolver>(_ => new FixtureAccountResolver(f.A));
+        builder.Services.AddSingleton<TimeProvider>(f.Clock);
+        builder.Services.AddDbContext<EconomyDbContext>(o => o.UseNpgsql(f.Connection, p => p.MigrationsHistoryTable("__EFMigrationsHistory_Economy", "andril_economy")));
+        builder.Services.AddPhase04Finance(_ => f.Authority, _ => f.Catalogue, _ => f.Adapter);
+        await using var app = builder.Build(); app.UseAuthentication(); app.UseAuthorization(); app.MapPhase04Finance(); await app.StartAsync();
+        using var client = app.GetTestClient();
+        Assert.Equal(HttpStatusCode.Unauthorized, (await client.GetAsync("/api/v1/economy/wallet")).StatusCode);
+        var jwt = new JwtSecurityToken("finance-test", "finance-test", [new("sub", f.SubjectA.ToString()), new("role", "authenticated"), new("is_anonymous", "false")], expires: DateTime.UtcNow.AddMinutes(5), signingCredentials: new(key, SecurityAlgorithms.HmacSha256));
+        client.DefaultRequestHeaders.Authorization = new("Bearer", new JwtSecurityTokenHandler().WriteToken(jwt));
+        using var balance = await client.GetAsync("/api/v1/economy/wallet"); Assert.Equal(HttpStatusCode.OK, balance.StatusCode);
+        Assert.Contains("100", await balance.Content.ReadAsStringAsync()); Assert.Equal("no-store", balance.Headers.CacheControl!.ToString());
+
+        var catalogue = (await client.GetFromJsonAsync<PremiumReferencePlan[]>("/api/v1/economy/premium/catalogue"))!;
+        Assert.Equal(PremiumReferenceCatalogue.Plans, catalogue);
+        Assert.Equal(new[] { 149, 149, 149, 299, 799, 1499 }, catalogue.Select(p => p.UsdMinorUnits));
+        using var created = await client.PostAsJsonAsync("/api/v1/economy/purchases", new { requestKey = Guid.NewGuid(), product = "fixture-coins" });
+        Assert.Equal(HttpStatusCode.OK, created.StatusCode);
+        var purchase = (await created.Content.ReadFromJsonAsync<PurchaseReceipt>())!;
+        using var pending = await client.GetAsync($"/api/v1/economy/purchases/{purchase.Id}");
+        Assert.Equal("Pending", (await pending.Content.ReadFromJsonAsync<PurchaseReceipt>())!.Verification);
+        Assert.Empty((await client.GetFromJsonAsync<PurchaseReceipt[]>("/api/v1/economy/purchases"))!);
+        f.Adapter.Event = f.Event(purchase);
+        using var verified = await client.PostAsJsonAsync($"/api/v1/economy/purchases/{purchase.Id}/verify", new { evidence = "fixture" });
+        Assert.Equal(HttpStatusCode.OK, verified.StatusCode);
+        foreach (var _ in Enumerable.Range(0, 2))
+        {
+            using var recovered = await client.PostAsync($"/api/v1/economy/purchases/{purchase.Id}/recover", null);
+            Assert.Equal(HttpStatusCode.OK, recovered.StatusCode);
+            Assert.Equal("Complete", (await recovered.Content.ReadFromJsonAsync<PurchaseReceipt>())!.Fulfillment);
+            Assert.Equal("no-store", recovered.Headers.CacheControl!.ToString());
+        }
+        Assert.Equal(200, await f.Balance(f.A));
+        Assert.Single((await client.GetFromJsonAsync<PurchaseReceipt[]>("/api/v1/economy/purchases?filter=coins&limit=1&offset=0"))!);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync($"/api/v1/economy/purchases/{Guid.NewGuid()}")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync("/api/v1/economy/modules/fourth/transactions")).StatusCode);
+        var gift = new { recipientProfile = f.ProfileB, requestKey = Guid.NewGuid(), product = "fixture-gift" };
+        foreach (var _ in Enumerable.Range(0, 2))
+        {
+            using var sent = await client.PostAsJsonAsync("/api/v1/economy/modules/learning/gifts", gift);
+            Assert.Equal(HttpStatusCode.OK, sent.StatusCode);
+            var body = await sent.Content.ReadAsStringAsync();
+            Assert.DoesNotContain(f.A.ToString(), body); Assert.DoesNotContain(f.B.ToString(), body);
+        }
+        var history = (await client.GetFromJsonAsync<ModuleFinancialHistory[]>("/api/v1/economy/modules/learning/transactions"))!;
+        Assert.Equal("Gift", Assert.Single(history).Kind);
+        Assert.Empty((await client.GetFromJsonAsync<ModuleFinancialHistory[]>("/api/v1/economy/modules/hobbies/transactions"))!);
+        Assert.Equal(200, await f.Balance(f.A) + await f.Balance(f.B));
+        Assert.Equal(1, await f.Count("coin_settlements"));
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, (await client.PostAsJsonAsync("/api/v1/economy/premium/upgrade-quotes", new { fullPlan = "full-monthly" })).StatusCode);
+    }
+
     private sealed class Fixture : IAsyncDisposable
     {
         internal LocalAccountDatabase Local = null!; internal string Connection = "";

@@ -129,7 +129,8 @@
     "Andril.IntegrationTests.Database.Phase04FinancialPostgresTests.ExcessCreditExpiredQuotesAndChangedSourcesCannotAutomaticallyUpgrade",
     "Andril.IntegrationTests.Database.Phase04FinancialPostgresTests.FinancialJournalsDenyUnboundScopeAndRetainedDataDowngradeRollsBack",
     "Andril.IntegrationTests.Database.Phase04FinancialPostgresTests.SignedHttpUsesConfirmedAccountRejectsInjectionAndBindsPaymentToOwnedPurchase",
-    "Andril.IntegrationTests.Database.Phase04FinancialPostgresTests.MixedConcurrentGiftsAndTransfersCannotOverspendOrCreatePartialEntries"
+    "Andril.IntegrationTests.Database.Phase04FinancialPostgresTests.MixedConcurrentGiftsAndTransfersCannotOverspendOrCreatePartialEntries",
+    "Andril.IntegrationTests.Database.Phase04FinancialPostgresTests.Phase05SignedHttpPurchaseRecoveryHistoryAndModuleGiftRemainOwnedAndReplaySafe"
   ],
   "offlineOnlySkips": [
     "Andril.IntegrationTests.Communication.Calls.LiveKitSandboxTests.D12ActualSandboxRoomTokensInspectionAndCleanup",
