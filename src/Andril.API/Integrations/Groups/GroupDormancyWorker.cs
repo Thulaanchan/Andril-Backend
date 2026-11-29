@@ -4,6 +4,8 @@ using System.Threading;
 using System.Threading.Tasks;
 using Andril.Groups.Entities;
 using Andril.Groups.Lifecycle;
+using Andril.Groups.Policies;
+using Andril.Persistence.Repositories.Groups;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
@@ -30,6 +32,21 @@ public sealed class GroupDormancyWorker : BackgroundService
     private readonly int _batchSize;
     private readonly Func<int, CancellationToken, Task<IReadOnlyList<GroupLifecycleSnapshot>>>? _candidateProvider;
     private readonly Func<GroupLifecycleScope, CancellationToken, Task<GroupMessageActivity?>>? _activityProvider;
+    private readonly Func<GroupLifecycleScope, Guid, long, CancellationToken, Task<GroupLifecycleDecision>>? _archivalAction;
+
+    public GroupDormancyWorker(
+        GroupDormancyCoordinator coordinator,
+        ILogger<GroupDormancyWorker> logger,
+        PostgresGroupLifecycleRepository lifecycleRepository,
+        TimeProvider? clock = null,
+        TimeSpan? pollingInterval = null,
+        int batchSize = DefaultBatchSize,
+        Func<int, CancellationToken, Task<IReadOnlyList<GroupLifecycleSnapshot>>>? candidateProvider = null,
+        Func<GroupLifecycleScope, CancellationToken, Task<GroupMessageActivity?>>? activityProvider = null)
+        : this(coordinator, logger, clock, pollingInterval, batchSize, candidateProvider, activityProvider,
+            (group, reqId, rev, ct) => (lifecycleRepository ?? throw new ArgumentNullException(nameof(lifecycleRepository))).ArchiveAsync(group, reqId, rev, ct))
+    {
+    }
 
     public GroupDormancyWorker(
         GroupDormancyCoordinator coordinator,
@@ -38,7 +55,8 @@ public sealed class GroupDormancyWorker : BackgroundService
         TimeSpan? pollingInterval = null,
         int batchSize = DefaultBatchSize,
         Func<int, CancellationToken, Task<IReadOnlyList<GroupLifecycleSnapshot>>>? candidateProvider = null,
-        Func<GroupLifecycleScope, CancellationToken, Task<GroupMessageActivity?>>? activityProvider = null)
+        Func<GroupLifecycleScope, CancellationToken, Task<GroupMessageActivity?>>? activityProvider = null,
+        Func<GroupLifecycleScope, Guid, long, CancellationToken, Task<GroupLifecycleDecision>>? archivalAction = null)
     {
         _coordinator = coordinator ?? throw new ArgumentNullException(nameof(coordinator));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
@@ -47,6 +65,7 @@ public sealed class GroupDormancyWorker : BackgroundService
         _batchSize = batchSize > 0 ? batchSize : DefaultBatchSize;
         _candidateProvider = candidateProvider;
         _activityProvider = activityProvider;
+        _archivalAction = archivalAction;
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -172,8 +191,37 @@ public sealed class GroupDormancyWorker : BackgroundService
 
                 if (evaluation.Action == GroupDormancyAction.Archive)
                 {
-                    candidatesEvaluated++;
-                    _logger.LogInformation("Group {GroupId} evaluated for recoverable archival: {Reason}", groupId, evaluation.Reason);
+                    if (_archivalAction is not null)
+                    {
+                        var requestId = Guid.NewGuid();
+                        try
+                        {
+                            var decision = await _archivalAction(candidate.Group, requestId, candidate.Revision, cancellationToken);
+                            if (decision.Outcome == GroupLifecycleOutcome.Applied)
+                            {
+                                candidatesEvaluated++;
+                                _logger.LogInformation("Group {GroupId} successfully transitioned to recoverable archive (Revision {Revision}).",
+                                    groupId, decision.Next?.Revision ?? (candidate.Revision + 1));
+                            }
+                            else
+                            {
+                                _logger.LogWarning("Archival transition for group {GroupId} not applied: {Outcome}", groupId, decision.Outcome);
+                            }
+                        }
+                        catch (OperationCanceledException)
+                        {
+                            throw;
+                        }
+                        catch (Exception ex)
+                        {
+                            _logger.LogError(ex, "Transactional failure during archival for group {GroupId}; fail-closed.", groupId);
+                        }
+                    }
+                    else
+                    {
+                        candidatesEvaluated++;
+                        _logger.LogInformation("Group {GroupId} evaluated for recoverable archival: {Reason}", groupId, evaluation.Reason);
+                    }
                 }
             }
             else if (candidate.State == GroupLifecycleState.Archived)
