@@ -1,6 +1,6 @@
 # M5 runtime API acceptance and Flutter handoff
 
-The configured Development host exposes 37 verified M5 operations. Shared Groups accounts for 15, Social matching and relationships for 19, and the Social questionnaire for three. HTTP acceptance runs against ASP.NET Core and disposable PostgreSQL using isolated bearer confirmation. It verifies the backend contracts for Flutter. A live Flutter build, hosted Supabase login, provider traffic, and production activation require their own environment evidence.
+The configured M5 surface contains 39 operations when Received Likes is explicitly enabled: 15 Shared Groups, 21 Social matching and relationship operations, and three Social questionnaire operations. With Received Likes disabled, the existing 37-operation baseline remains available. Actual ASP.NET Core and PostgreSQL acceptance verified the enabled 39-operation surface; a particular Development deployment must independently satisfy the migration, permission and HTTPS checks below. HTTP acceptance runs against ASP.NET Core and disposable PostgreSQL using isolated bearer confirmation. It verifies the backend contracts for Flutter. A live Flutter build, hosted Supabase login, provider traffic, and production activation require their own environment evidence.
 
 ## Prepare a secure development backend
 
@@ -39,6 +39,23 @@ dotnet test tests/Andril.ArchitectureTests -c Release
 dotnet build Andril.slnx -c Release
 ```
 
+## Optional Received Likes runtime
+
+Decision [AND-M5-LEAD-RECEIVED-LIKES-20261129-01](M5_Received_Likes_Disclosure_Decision.md) permits genuinely new, explicitly authorized positive disclosure to eligible Free and Premium Social recipients equally. Follow the [Flutter acknowledgement contract](M5_Social_Matching_Flutter_Integration.md). Existing historical positives and negative decisions remain private. Receiving a like grants no matching, chat, call or cross-module authority.
+
+Apply `20261129040000_ReceivedLikesDisclosure` through the migration owner on the same Accounts/Social database. It records current acknowledgement and exact positive-decision evidence, preserves prior-pass history and fails closed for ambiguous legacy pairs. The migration grants no runtime function permissions automatically. Keep the four new evidence tables inaccessible to the application role, including column grants, and retain forced RLS and immutable evidence protections.
+
+Through the separately authorized database operator, grant the restricted Social matching role EXECUTE only on:
+
+- `andril_social.acknowledge_received_like_disclosure(uuid,text,boolean)`
+- `andril_social.authorize_received_like(uuid,uuid,uuid,text)`
+- `andril_social.read_received_likes(uuid,timestamptz,uuid,integer)`
+
+Keep existing role and function grants unchanged. Set `SocialMatching__EnableReceivedLikes=true` only with `SocialMatching__EnablePersistence=true` and current accepted database migrations. Startup fails closed for missing functions, missing function grants, owner/bypass privileges, missing forced RLS or direct evidence-table access. Default-off deployment discovers neither new route. No Supabase client schema or public table grant is required.
+
+The versioned extension is `contracts/openapi/social-received-likes.v1.yaml`; the existing `social-matching.v1.yaml` records the two optional evidence fields on positive writes. Compare `/openapi/v1.json` against all four M5 contracts when enabled, using the project-trusted HTTPS chain and normal certificate validation. Expect 39 unique M5 operations and no chat, call or contextual AI route. The new operations are `POST /api/v1/social/relationships/disclosure-acknowledgements` and `GET /api/v1/social/relationships/received-likes`.
+
+Run the full exact PostgreSQL manifest gate and focused Received Likes acceptance before activation. Preserve every existing mandatory identity and append the new cases to the actual inventory. Verify confirmed owned Social scope, current Free/Premium parity, consent, historical privacy, prior passes, reciprocal-only matching, safety/lifecycle invalidation, deterministic pagination, transaction rollback, concurrency and restricted function access. Hosted authenticated acceptance requires genuine confirmed Supabase accounts and credentials; fixture bearer authentication is not hosted acceptance.
 ## Requirement-to-endpoint acceptance matrix
 
 | Requirement | Verified method and path | Acceptance evidence |
@@ -48,6 +65,7 @@ dotnet build Andril.slnx -c Release
 | Private interest selections | `GET /api/v1/social/matching/interests/catalogue`, `GET, PUT /api/v1/social/matching/interests/me` | Approved catalogue, owner-only storage, retirement and ranked discovery |
 | Questionnaire-bound archetype | `GET /api/v1/social/matching/personality/me`, `PUT /api/v1/social/matching/personality/preferences`, `PUT /api/v1/social/matching/personality/confirmation` | Current completed response, explicit owner choices and privacy-safe ranking |
 | Social relationship lists | `GET /api/v1/social/relationships/sent-likes`, `GET /api/v1/social/relationships/mutual-connections` | Bounded authenticated pages, outgoing positives, active mutual matches and current safety authority |
+| Newly authorized Received Likes | `POST /api/v1/social/relationships/disclosure-acknowledgements`, `GET /api/v1/social/relationships/received-likes` | Explicit current-policy sender evidence, exact new positive, safe owned page, current eligibility, prior-pass and safety exclusion, zero implicit communication grants |
 | Mutual relationship and revocation | `POST /api/v1/social/relationships/interest`, `GET /api/v1/social/relationships/{targetProfileId}/status`, `POST /api/v1/social/relationships/{targetProfileId}/revoke`, `DELETE /api/v1/social/relationships/{targetProfileId}` | Private unilateral intent, one committed reciprocal match under concurrent requests, independent revocation |
 | Social safety | `PUT, DELETE /api/v1/social/safety/blocks/{targetProfileId}`, `PUT /api/v1/social/safety/restrictions/{targetProfileId}` | Verified actor, no disclosure of blocker, restricted human authority, match and Zone discovery suppressed |
 | Classroom, Club and Zone creation and settings | `POST /api/v1/groups`, `GET /api/v1/groups/{groupId}`, `PUT /api/v1/groups/{groupId}/configuration`, `GET /api/v1/groups/discover` | Canonical Free/Premium transitions, capacities and downgrade, atomic creation, scope and host rights |
