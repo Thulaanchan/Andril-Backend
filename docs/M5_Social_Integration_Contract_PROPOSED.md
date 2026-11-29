@@ -10,6 +10,7 @@
 
 ---
 
+> **2026-11-29 Received Likes decision:** [AND-M5-LEAD-RECEIVED-LIKES-20261129-01](M5_Received_Likes_Disclosure_Decision.md) supersedes this proposal's unilateral-interest confidentiality restriction only for genuinely new positive decisions explicitly authorized by the sender under the current versioned acknowledgement. Eligible Free and Premium Social recipients have equal access. Historical or unauthorized positives, negatives and private relationship evidence remain confidential. Current eligibility, opt-in, prior-pass exclusion, blocking, moderation and exact transaction evidence remain mandatory. This exception grants no communication or cross-module authority and does not resolve the pending decisions listed below. The proposal's original implementation-status statements are historical; use the current [Flutter contract](M5_Social_Matching_Flutter_Integration.md) and runtime acceptance record for implemented operations.
 ## 1. Executive Summary & Proposal Boundary
 
 This document outlines the **architectural, API endpoint, and relational database contract proposal** for the Social module (`Andril.Social`). It specifies the concrete interfaces, transaction boundaries, privacy safeguards, and approval gates required to transition M5's offline discovery and preflight domain policies into active, persistent production endpoints.
@@ -63,6 +64,7 @@ This document outlines the **architectural, API endpoint, and relational databas
 - Preflight validation via `SocialInterestWritePreflightPolicy`.
 - Deterministic validation of canonical pair key (`SocialProfilePairKey`), legal age, opt-in, active standing, discoverability, and blocks.
 - One-sided decisions never grant communication permissions.
+- Newly authorized positive Received Likes may be disclosed through `ISocialReceivedLikesRepository` under the approved decision above. Sender acknowledgement alone never unlocks historical positives. Ordinary directional writes and private snapshots preserve their existing confidentiality.
 - Daily swipe/like quotas remain PENDING product approval.
 
 ### Area E: Reciprocal Match Lifecycle (CF-20)
