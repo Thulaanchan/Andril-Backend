@@ -42,12 +42,14 @@ public sealed class GroupDormancyCoordinator
     /// </summary>
     /// <param name="snapshot">The current lifecycle snapshot of the group.</param>
     /// <param name="qualifyingMessageCount">Number of qualifying messages in rolling 30 days.</param>
-    /// <param name="hasAuthorizedHold">Whether an active legal, compliance, or moderation hold exists.</param>
+    /// <param name="hasAuthorizedHold">Whether an active legal, compliance, or moderation hold exists. Defaults to null (unknown/fail-closed).</param>
+    /// <param name="hasCleanupAcceptance">Whether authoritative cleanup acceptance/receipts exist.</param>
     /// <returns>The evaluated dormancy action.</returns>
     public GroupDormancyEvaluationResult Evaluate(
         GroupLifecycleSnapshot snapshot,
         int qualifyingMessageCount,
-        bool hasAuthorizedHold = false)
+        bool? hasAuthorizedHold = null,
+        bool? hasCleanupAcceptance = null)
     {
         ArgumentNullException.ThrowIfNull(snapshot);
 
@@ -88,11 +90,28 @@ public sealed class GroupDormancyCoordinator
 
                 if (now >= recoveryExpiry)
                 {
-                    if (hasAuthorizedHold)
+                    // Fail-closed hold evaluation: unknown or active holds prohibit deletion
+                    if (!hasAuthorizedHold.HasValue)
+                    {
+                        return new GroupDormancyEvaluationResult(
+                            GroupDormancyAction.None,
+                            "Recovery period expired but compliance/legal hold status is unknown or unverified; fail-closed.",
+                            recoveryExpiry);
+                    }
+
+                    if (hasAuthorizedHold.Value)
                     {
                         return new GroupDormancyEvaluationResult(
                             GroupDormancyAction.None,
                             "Recovery period expired but permanent deletion is blocked by authorized compliance/legal hold.",
+                            recoveryExpiry);
+                    }
+
+                    if (hasCleanupAcceptance == false)
+                    {
+                        return new GroupDormancyEvaluationResult(
+                            GroupDormancyAction.None,
+                            "Permanent deletion blocked by missing authoritative cleanup acceptance.",
                             recoveryExpiry);
                     }
 
