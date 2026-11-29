@@ -120,11 +120,20 @@ To safely discover and test all 39 M5 endpoints in Swagger UI and OpenAPI v1:
    - **Shared Groups Schema:** Run migrations for `GroupsDbContext` (migration history table: `andril_groups."__EFMigrationsHistory_Groups"`).
 
 3. Provision required server-side roles and permissions:
+   Separate maintenance accounts (`postgres`), migration owners, the dedicated application service login (`andril_app_service`), runtime execution roles (`andril_social_runtime`, `andril_groups_runtime`), and the auditable entitlement provisioning service (`andril_entitlement_provisioner`). Operators must supply secure, randomly generated passwords (`<PROVISIONER_PASSWORD>`, `<APP_SERVICE_PASSWORD>`) rather than static or committed credentials:
    ```sql
+   -- Dedicated restricted application service login role
+   DO $$ BEGIN
+       IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'andril_app_service') THEN
+           CREATE ROLE andril_app_service LOGIN PASSWORD '<APP_SERVICE_PASSWORD>' NOINHERIT NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE;
+       END IF;
+   END $$;
+   GRANT CONNECT ON DATABASE andril_dev TO andril_app_service;
+
    -- Entitlement provisioner role for Groups startup verification
    DO $$ BEGIN
        IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'andril_entitlement_provisioner') THEN
-           CREATE ROLE andril_entitlement_provisioner LOGIN PASSWORD 'dev_password' NOINHERIT NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE;
+           CREATE ROLE andril_entitlement_provisioner LOGIN PASSWORD '<PROVISIONER_PASSWORD>' NOINHERIT NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE;
        END IF;
    END $$;
    GRANT USAGE ON SCHEMA andril_economy TO andril_entitlement_provisioner;
@@ -138,7 +147,7 @@ To safely discover and test all 39 M5 endpoints in Swagger UI and OpenAPI v1:
            CREATE ROLE andril_social_runtime NOLOGIN NOINHERIT NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE;
        END IF;
    END $$;
-   GRANT andril_social_runtime TO postgres;
+   GRANT andril_social_runtime TO andril_app_service;
    GRANT USAGE ON SCHEMA andril_social TO andril_social_runtime;
    REVOKE CREATE ON SCHEMA andril_social FROM andril_social_runtime;
 
@@ -187,7 +196,7 @@ To safely discover and test all 39 M5 endpoints in Swagger UI and OpenAPI v1:
            CREATE ROLE andril_groups_runtime NOLOGIN NOINHERIT NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE;
        END IF;
    END $$;
-   GRANT andril_groups_runtime TO postgres;
+   GRANT andril_groups_runtime TO andril_app_service;
    GRANT USAGE ON SCHEMA andril_groups TO andril_groups_runtime;
    REVOKE CREATE ON SCHEMA andril_groups FROM andril_groups_runtime;
 
@@ -210,12 +219,19 @@ To safely discover and test all 39 M5 endpoints in Swagger UI and OpenAPI v1:
    REVOKE ALL ON ALL TABLES IN SCHEMA andril_groups FROM andril_groups_runtime;
    REVOKE ALL ON ALL TABLES IN SCHEMA andril_economy FROM andril_groups_runtime;
    REVOKE ALL ON ALL TABLES IN SCHEMA andril_identity FROM andril_groups_runtime;
+
+   -- Application service schema usage and identity persistence
+   GRANT USAGE ON SCHEMA andril_identity, andril_social, andril_groups, andril_economy TO andril_app_service;
+   GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA andril_identity TO andril_app_service;
+   GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA andril_identity TO andril_app_service;
+   GRANT SELECT ON andril_social."__EFMigrationsHistory_Social" TO andril_app_service;
+   GRANT SELECT ON andril_groups."__EFMigrationsHistory_Groups" TO andril_app_service;
    ```
 
 #### C. Local Configuration (User Environment)
-Configure local environment variables without modifying committed settings:
+Configure local environment variables using the dedicated application service login without committing secrets:
 ```powershell
-$env:ConnectionStrings__AndrilAccounts = "Host=127.0.0.1;Port=5432;Database=andril_dev;Username=postgres;Pooling=true"
+$env:ConnectionStrings__AndrilAccounts = "Host=127.0.0.1;Port=5432;Database=andril_dev;Username=andril_app_service;Password=<APP_SERVICE_PASSWORD>;Pooling=true"
 $env:SocialQuestionnaire__EnablePersistence = "true"
 $env:SocialQuestionnaire__RuntimeRole = "andril_social_runtime"
 $env:SocialMatching__EnablePersistence = "true"
@@ -235,7 +251,7 @@ $env:SharedGroups__EnableHobbies = "false"
 
 #### D. Launch and Verify
 
-##### Option 1: HTTP Profile (Recommended for Local Discovery)
+##### Option 1: HTTP Loopback Profile (Development Discovery)
 Launch `Andril.API` using the HTTP development profile:
 ```powershell
 dotnet run --project src/Andril.API --launch-profile http
@@ -243,12 +259,18 @@ dotnet run --project src/Andril.API --launch-profile http
 - Open Swagger UI in your browser: `http://localhost:5080/swagger/index.html`
 - Retrieve OpenAPI v1 JSON: `http://localhost:5080/openapi/v1.json`
 
+> [!NOTE]
+> HTTP on `localhost:5080` operates over loopback transport. Modern web browsers treat `http://localhost` as a Secure Context for client-side Web APIs, but loopback HTTP does not provide cryptographic TLS encryption.
+
 ##### Option 2: Trusted HTTPS Profile
-To use HTTPS on `https://localhost:7080`, ensure the local ASP.NET Core development certificate is trusted:
+To use HTTPS on `https://localhost:7080`, verify that the local ASP.NET Core developer certificate exists in `Cert:\CurrentUser\My`. Trusting the certificate into `CurrentUser\Root` requires running the trust command:
 ```powershell
 dotnet dev-certs https --trust
 dotnet run --project src/Andril.API --launch-profile https
 ```
+> [!IMPORTANT]
+> Running `dotnet dev-certs https --trust` triggers an interactive operating system security dialog requiring explicit workstation-owner approval. If running in an automated or non-interactive context, do not execute `--trust` without explicit operator consent. When launched over HTTPS without trusting the root, browsers will display a standard local certificate warning (`NET::ERR_CERT_AUTHORITY_INVALID`) while Kestrel binds and serves `https://localhost:7080`.
+
 - Open Swagger UI in your browser: `https://localhost:7080/swagger/index.html`
 - Retrieve OpenAPI v1 JSON: `https://localhost:7080/openapi/v1.json`
 
@@ -261,7 +283,23 @@ dotnet run --project src/Andril.API --launch-profile https
   - **Shared Groups:** 15 operations (Creation, details, configuration, discover, leave, own status, join-requests, admissions, safety blocks/restrictions, educator provisioning).
 - Dormant endpoints: `POST /api/v1/social/ai/recommendations` MUST NOT appear in OpenAPI or Swagger.
 
-#### E. Safe Service Shutdown and Restart
+#### E. Feature Configuration Provenance and Module Scopes
+
+1. **Development Fixture Values vs. Production Policy:**
+   - `SocialMatching__Location__CellSizeDegrees = "0.05"` (~5.5 km) and `SocialMatching__Location__MaximumAge = "01:00:00"` (1 hour) are verified development fixture values used for integration test validation. They must not be treated as approved production policies. Finalized production cell sizing and freshness thresholds remain governed by master decision record `AND-M5-MASTER-DECISIONS-20261129-01`.
+2. **Route Discovery vs. Functional Module Activation:**
+   - Shared Groups route discovery is enabled by `SharedGroups__EnablePersistence = "true"`.
+   - In this development configuration, `SharedGroups__EnableLearning = "false"` and `SharedGroups__EnableHobbies = "false"`, while `SharedGroups__EnableSocial = "true"`.
+   - Consequently, Classroom and Club group kinds are gated off at the business logic layer; only Social Zones (`groupKind: 3`) have active functional acceptance under this profile. Do not claim Classroom or Club functional acceptance without activating their respective module flags and authority prerequisites.
+
+#### F. Authentication Acceptance Levels
+
+To prevent ambiguity, API verification distinguishes three distinct tiers of authentication acceptance:
+1. **Fixture-Authenticated HTTP Acceptance:** Tests executing against controller actions using synthetic bearer tokens via `TestAuthHandler` (such as integration test fixtures).
+2. **Local PostgreSQL Persistence Acceptance:** Verified EF Core and direct Npgsql interactions against `andril_dev` confirming schema constraints, row-level security policies, role-switching (`SET ROLE`), and transactional consistency (e.g. the 125/125 passing M5 database manifest tests).
+3. **Genuine Hosted Supabase Authentication:** Production-ready authentication against a live Supabase project issuing genuine ES256/RS256 JWTs to confirmed user accounts. Fixture authentication does not constitute hosted authentication acceptance.
+
+#### G. Safe Service Shutdown and Restart
 
 1. **Graceful API Shutdown:**
    Press `Ctrl+C` in the terminal hosting `Andril.API`. The application triggers `IHostApplicationLifetime.StopApplication()`, flushes logs, closes open database connection pools, and unbinds port `5080` (or `7080`).
@@ -280,11 +318,11 @@ dotnet run --project src/Andril.API --launch-profile https
 
 | Symptom / Error | Root Cause | Verified Resolution |
 | --- | --- | --- |
-| `ERR_CONNECTION_REFUSED` in browser when accessing `http://localhost:5080/swagger/index.html` | The `Andril.API` process is not actively running, was terminated after test execution, or was launched inside an isolated sandbox without host port binding. | Launch `Andril.API` with `dotnet run --project src/Andril.API --launch-profile http` directly in a host shell or background daemon with host port access. |
+| `ERR_CONNECTION_REFUSED` in browser when accessing `http://localhost:5080/swagger/index.html` | The `Andril.API` process is not actively running, was terminated, or was launched inside a sandboxed container without host network binding. | Ensure `Andril.API` is running directly in the host shell or with host network bypass enabled (`BypassSandbox: true`). |
 | Swagger UI loads but displays only 23 operations (38 M5 endpoints missing) | M5 persistence environment variables (`SocialQuestionnaire__EnablePersistence`, `SocialMatching__EnablePersistence`, `SharedGroups__EnablePersistence`) are unset or `false`. | Export the required environment variables (`$env:SocialQuestionnaire__EnablePersistence = "true"`, etc.) before launching `Andril.API`. |
 | HTTP 404 Not Found on `/swagger` or `/openapi/v1.json` | Accessing via `127.0.0.1:5080` or an external IP. `Program.cs` explicitly requires `Host: localhost` and loopback client/server addresses for OpenAPI and Swagger. | Access the endpoints using `localhost` explicitly in the URL: `http://localhost:5080/swagger/index.html`. |
-| `InvalidOperationException: Shared Groups database privileges are invalid` or `Social persistence startup check failed` | The database roles (`andril_social_runtime`, `andril_groups_runtime`, `andril_entitlement_provisioner`) or schema migrations are missing in `andril_dev`. | Run the database preparation scripts in Section 2B to provision all required schemas, tables, and role grants. |
-| Browser displays SSL / Untrusted Certificate Warning on `https://localhost:7080` | ASP.NET Core HTTPS development certificate exists in `CurrentUser\My` but has not been added to the trusted root store. | Run `dotnet dev-certs https --trust` in an elevated or user PowerShell prompt, or use `--launch-profile http` for local development. |
+| `InvalidOperationException: Shared Groups database privileges are invalid` or `Social persistence startup check failed` | The database roles (`andril_app_service`, `andril_social_runtime`, `andril_groups_runtime`, `andril_entitlement_provisioner`) or schema migrations are missing in `andril_dev`. | Run the database preparation scripts in Section 2B to provision all required schemas, tables, and role grants. |
+| Browser displays SSL / Untrusted Certificate Warning on `https://localhost:7080` | ASP.NET Core HTTPS development certificate exists in `CurrentUser\My` but has not been added to the trusted root store. | Run `dotnet dev-certs https --trust` in an interactive workstation prompt (requires OS confirmation approval), or use `--launch-profile http` for local development. |
 | MSB3026 / File lock error during `dotnet test`: *The process cannot access the file ... because it is being used by another process: "Andril.API"* | Running `dotnet test` attempts to build the solution and overwrite DLLs currently locked by the running `Andril.API` executable. | Pass `--no-build` to test commands when the API daemon is running: `dotnet test tests/Andril.IntegrationTests -c Release --no-build ...`. |
 
 
