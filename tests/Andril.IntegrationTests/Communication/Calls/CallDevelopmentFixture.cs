@@ -88,6 +88,7 @@ internal sealed class CallDevelopmentFixture : IDisposable
         internal HashSet<string> Joined { get; } = [];
         internal int Creates { get; private set; }
         internal int Credentials { get; private set; }
+        internal int Invocations { get; private set; }
         internal int Closes { get; private set; }
         internal bool FailCreate { get; set; }
         internal bool FailCleanup { get; set; }
@@ -97,6 +98,7 @@ internal sealed class CallDevelopmentFixture : IDisposable
         internal TimeProvider Time { get; set; } = TimeProvider.System;
         public Task CreateOrGetRoomAsync(CallProviderReference reference, CancellationToken token)
         {
+            Invocations++;
             token.ThrowIfCancellationRequested(); if (FailCreate) throw new IOException("private provider configuration");
             if (Rooms.Add(reference.Room)) Creates++;
             AfterCreate?.Invoke();
@@ -105,15 +107,17 @@ internal sealed class CallDevelopmentFixture : IDisposable
         }
         public Task<CallCredential> IssueCredentialAsync(CallProviderReference reference, string identity, CallType type, TimeSpan lifetime, CancellationToken token)
         {
+            Invocations++;
             token.ThrowIfCancellationRequested(); if (!Rooms.Contains(reference.Room)) throw new IOException();
             Credentials++; AfterCredential?.Invoke();
             return Task.FromResult(new CallCredential(new Uri("wss://synthetic.invalid"), reference.Room, identity, "synthetic-not-a-livekit-token-" + identity, Time.GetUtcNow().Add(lifetime)));
         }
         public Task RemoveParticipantAsync(CallProviderReference reference, string identity, CancellationToken token)
-        { token.ThrowIfCancellationRequested(); if (FailCleanup) throw new IOException(); Joined.Remove(identity); return Task.CompletedTask; }
+        { Invocations++; token.ThrowIfCancellationRequested(); if (FailCleanup) throw new IOException(); Joined.Remove(identity); return Task.CompletedTask; }
         public Task CloseRoomAsync(CallProviderReference reference, CancellationToken token)
-        { token.ThrowIfCancellationRequested(); if (FailCleanup) throw new IOException(); Rooms.Remove(reference.Room); Closes++; return Task.CompletedTask; }
-        public Task<CallProviderState> InspectAsync(CallProviderReference reference, CancellationToken token) => Task.FromResult(new CallProviderState(Rooms.Contains(reference.Room), new HashSet<string>(Joined)));
+        { Invocations++; token.ThrowIfCancellationRequested(); if (FailCleanup) throw new IOException(); Rooms.Remove(reference.Room); Closes++; return Task.CompletedTask; }
+        public Task<CallProviderState> InspectAsync(CallProviderReference reference, CancellationToken token)
+        { Invocations++; return Task.FromResult(new CallProviderState(Rooms.Contains(reference.Room), new HashSet<string>(Joined))); }
     }
     internal sealed class RecordingSink : ICallSignalClient
     {
