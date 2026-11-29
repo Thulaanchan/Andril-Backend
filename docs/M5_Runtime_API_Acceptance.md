@@ -234,12 +234,57 @@ $env:SharedGroups__EnableHobbies = "false"
 ```
 
 #### D. Launch and Verify
+
+##### Option 1: HTTP Profile (Recommended for Local Discovery)
 Launch `Andril.API` using the HTTP development profile:
 ```powershell
 dotnet run --project src/Andril.API --launch-profile http
 ```
 - Open Swagger UI in your browser: `http://localhost:5080/swagger/index.html`
 - Retrieve OpenAPI v1 JSON: `http://localhost:5080/openapi/v1.json`
-- Verify total operations: Exactly **61 operations** (22 Core + 39 M5 operations).
-- Note: Swagger and OpenAPI endpoints enforce loopback host checks (`localhost`).
+
+##### Option 2: Trusted HTTPS Profile
+To use HTTPS on `https://localhost:7080`, ensure the local ASP.NET Core development certificate is trusted:
+```powershell
+dotnet dev-certs https --trust
+dotnet run --project src/Andril.API --launch-profile https
+```
+- Open Swagger UI in your browser: `https://localhost:7080/swagger/index.html`
+- Retrieve OpenAPI v1 JSON: `https://localhost:7080/openapi/v1.json`
+
+##### Verification Checklist
+- Total host operations: Exactly **61 operations** (22 Core Identity/Account + 39 M5 Social & Groups operations).
+- M5 operation distribution:
+  - **Questionnaire:** 3 operations (`GET active`, `POST responses`, `GET responses/me`).
+  - **Social Matching & Relationships:** 19 operations (Discovery preferences, locations, interests, personality, matches, explore, safety blocks/restrictions).
+  - **Received Likes:** 2 operations (`GET received-likes`, `POST disclosure-acknowledgements`).
+  - **Shared Groups:** 15 operations (Creation, details, configuration, discover, leave, own status, join-requests, admissions, safety blocks/restrictions, educator provisioning).
+- Dormant endpoints: `POST /api/v1/social/ai/recommendations` MUST NOT appear in OpenAPI or Swagger.
+
+#### E. Safe Service Shutdown and Restart
+
+1. **Graceful API Shutdown:**
+   Press `Ctrl+C` in the terminal hosting `Andril.API`. The application triggers `IHostApplicationLifetime.StopApplication()`, flushes logs, closes open database connection pools, and unbinds port `5080` (or `7080`).
+
+2. **Clean API Restart:**
+   Because all migrations and roles were committed durably to the PostgreSQL `andril_dev` database, restarting `Andril.API` does **not** require re-running database migrations or role setup scripts. Simply ensure the environment variables are active in the shell session and re-run:
+   ```powershell
+   dotnet run --project src/Andril.API --launch-profile http
+   ```
+   All 39 M5 endpoints will immediately be discovered and functional upon startup.
+
+3. **Database Maintenance / Restart:**
+   If the PostgreSQL daemon is restarted, ensure it is listening on loopback port `5432` before launching `Andril.API`. The API's hosted startup checks verify connection availability and role permissions on startup.
+
+### 3. Troubleshooting Matrix
+
+| Symptom / Error | Root Cause | Verified Resolution |
+| --- | --- | --- |
+| `ERR_CONNECTION_REFUSED` in browser when accessing `http://localhost:5080/swagger/index.html` | The `Andril.API` process is not actively running, was terminated after test execution, or was launched inside an isolated sandbox without host port binding. | Launch `Andril.API` with `dotnet run --project src/Andril.API --launch-profile http` directly in a host shell or background daemon with host port access. |
+| Swagger UI loads but displays only 23 operations (38 M5 endpoints missing) | M5 persistence environment variables (`SocialQuestionnaire__EnablePersistence`, `SocialMatching__EnablePersistence`, `SharedGroups__EnablePersistence`) are unset or `false`. | Export the required environment variables (`$env:SocialQuestionnaire__EnablePersistence = "true"`, etc.) before launching `Andril.API`. |
+| HTTP 404 Not Found on `/swagger` or `/openapi/v1.json` | Accessing via `127.0.0.1:5080` or an external IP. `Program.cs` explicitly requires `Host: localhost` and loopback client/server addresses for OpenAPI and Swagger. | Access the endpoints using `localhost` explicitly in the URL: `http://localhost:5080/swagger/index.html`. |
+| `InvalidOperationException: Shared Groups database privileges are invalid` or `Social persistence startup check failed` | The database roles (`andril_social_runtime`, `andril_groups_runtime`, `andril_entitlement_provisioner`) or schema migrations are missing in `andril_dev`. | Run the database preparation scripts in Section 2B to provision all required schemas, tables, and role grants. |
+| Browser displays SSL / Untrusted Certificate Warning on `https://localhost:7080` | ASP.NET Core HTTPS development certificate exists in `CurrentUser\My` but has not been added to the trusted root store. | Run `dotnet dev-certs https --trust` in an elevated or user PowerShell prompt, or use `--launch-profile http` for local development. |
+| MSB3026 / File lock error during `dotnet test`: *The process cannot access the file ... because it is being used by another process: "Andril.API"* | Running `dotnet test` attempts to build the solution and overwrite DLLs currently locked by the running `Andril.API` executable. | Pass `--no-build` to test commands when the API daemon is running: `dotnet test tests/Andril.IntegrationTests -c Release --no-build ...`. |
+
 
