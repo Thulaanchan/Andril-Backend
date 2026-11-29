@@ -13,16 +13,18 @@ public static class SocialMatchingEndpointExtensions
         mvc.Services.AddVerifiedSocialMatchingPersistence(configuration);
         mvc.PartManager.FeatureProviders.Add(new MatchingControllers(configuration.GetValue<bool>("SocialMatching:EnableDistanceDiscovery"),
             configuration.GetValue<bool>("SocialMatching:EnableInterestSelections"),
-            configuration.GetValue<bool>("SocialMatching:EnablePersonality")));
+            configuration.GetValue<bool>("SocialMatching:EnablePersonality"),
+            configuration.GetValue<bool>("SocialMatching:EnableReceivedLikes")));
         return mvc;
     }
 
-    private sealed class MatchingControllers(bool distanceDiscovery, bool interestSelections, bool personality) : IApplicationFeatureProvider<ControllerFeature>
+    private sealed class MatchingControllers(bool distanceDiscovery, bool interestSelections, bool personality, bool receivedLikes) : IApplicationFeatureProvider<ControllerFeature>
     {
         public void PopulateFeature(IEnumerable<ApplicationPart> parts, ControllerFeature feature)
         {
             Add(typeof(SocialRelationshipsController));
             Add(typeof(SocialMatchingSettingsController));
+            if (receivedLikes) Add(typeof(SocialReceivedLikesController));
             if (interestSelections) Add(typeof(SocialInterestSelectionsController));
             if (personality) Add(typeof(SocialPersonalityController));
             if (distanceDiscovery)
