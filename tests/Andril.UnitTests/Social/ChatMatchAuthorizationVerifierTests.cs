@@ -248,6 +248,100 @@ public sealed class ChatMatchAuthorizationVerifierTests
     }
 
     [Fact]
+    public async Task VerifyActiveMatchAsync_WhenProfileResolutionReturnsEmptyGuid_ReturnsFalse()
+    {
+        var authenticatedUser = new FakeCurrentUser(Guid.NewGuid(), isAuthenticated: true);
+
+        var verifier = new ChatMatchAuthorizationVerifier(
+            _fakeRepository,
+            currentUser: authenticatedUser,
+            currentProfileResolver: ct => Task.FromResult<Guid?>(Guid.Empty));
+
+        var result = await verifier.VerifyActiveMatchAsync(Guid.NewGuid(), Guid.NewGuid());
+        Assert.False(result);
+    }
+
+    [Fact]
+    public async Task VerifyActiveMatchAsync_WhenRepositoryReturnsNullSnapshot_FailsClosedReturningFalse()
+    {
+        var idA = Guid.NewGuid();
+        var idB = Guid.NewGuid();
+        _fakeRepository.ReturnNullSnapshot = true;
+
+        var verifier = new ChatMatchAuthorizationVerifier(_fakeRepository);
+        var result = await verifier.VerifyActiveMatchAsync(idA, idB);
+
+        Assert.False(result);
+    }
+
+    [Fact]
+    public async Task VerifyActiveMatchAsync_WhenPreCancelled_ThrowsOperationCanceledExceptionImmediately()
+    {
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+
+        var verifier = new ChatMatchAuthorizationVerifier(_fakeRepository);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            verifier.VerifyActiveMatchAsync(Guid.NewGuid(), Guid.NewGuid(), cts.Token));
+    }
+
+    [Fact]
+    public async Task VerifyActiveMatchAsync_WhenSessionFreshnessValid_AndReciprocalActive_ReturnsTrue()
+    {
+        var callerUserId = Guid.NewGuid();
+        var callerProfileId = Guid.NewGuid();
+        var targetProfileId = Guid.NewGuid();
+
+        var pairKey = new SocialProfilePairKey(callerProfileId, targetProfileId);
+        _fakeRepository.SetState(pairKey, SocialRelationshipState.Matched);
+
+        var authenticatedUser = new FakeCurrentUser(callerUserId, isAuthenticated: true);
+        var verifier = new ChatMatchAuthorizationVerifier(
+            _fakeRepository,
+            currentUser: authenticatedUser,
+            currentProfileResolver: ct => Task.FromResult<Guid?>(callerProfileId),
+            bidirectionalBlockChecker: (init, recip, ct) => Task.FromResult(false));
+
+        var authorized = await verifier.VerifyActiveMatchAsync(callerProfileId, targetProfileId);
+        Assert.True(authorized);
+    }
+
+    [Fact]
+    public async Task VerifyActiveMatchAsync_WhenCallerSessionRevokedOrLoggedOutDuringVerification_FailsClosedReturningFalse()
+    {
+        var unauthenticatedUser = new FakeCurrentUser(userId: null, isAuthenticated: false);
+        var callerProfileId = Guid.NewGuid();
+        var targetProfileId = Guid.NewGuid();
+
+        var verifier = new ChatMatchAuthorizationVerifier(
+            _fakeRepository,
+            currentUser: unauthenticatedUser,
+            currentProfileResolver: ct => Task.FromResult<Guid?>(callerProfileId));
+
+        var authorized = await verifier.VerifyActiveMatchAsync(callerProfileId, targetProfileId);
+        Assert.False(authorized);
+    }
+
+    [Fact]
+    public async Task VerifyActiveMatchAsync_WhenBothProfilesValid_ButStateIsRevoked_ReturnsFalse()
+    {
+        var idA = Guid.NewGuid();
+        var idB = Guid.NewGuid();
+        var pairKey = new SocialProfilePairKey(idA, idB);
+        _fakeRepository.SetState(pairKey, SocialRelationshipState.Revoked);
+
+        var authenticatedUser = new FakeCurrentUser(Guid.NewGuid(), isAuthenticated: true);
+        var verifier = new ChatMatchAuthorizationVerifier(
+            _fakeRepository,
+            currentUser: authenticatedUser,
+            currentProfileResolver: ct => Task.FromResult<Guid?>(idA),
+            bidirectionalBlockChecker: (init, recip, ct) => Task.FromResult(false));
+
+        var result = await verifier.VerifyActiveMatchAsync(idA, idB);
+        Assert.False(result);
+    }
+
+    [Fact]
     public async Task DenyAllChatMatchAuthorizationVerifier_AlwaysReturnsFalse()
     {
         var verifier = new DenyAllChatMatchAuthorizationVerifier();
@@ -265,6 +359,7 @@ public sealed class ChatMatchAuthorizationVerifierTests
     {
         private SocialRelationshipState _state = SocialRelationshipState.None;
         public bool ThrowOnRead { get; set; }
+        public bool ReturnNullSnapshot { get; set; }
 
         public void SetState(SocialProfilePairKey key, SocialRelationshipState state) => _state = state;
 
@@ -274,6 +369,7 @@ public sealed class ChatMatchAuthorizationVerifierTests
             CancellationToken cancellationToken = default)
         {
             if (ThrowOnRead) throw new InvalidOperationException("Simulated store failure");
+            if (ReturnNullSnapshot) return Task.FromResult<SocialRelationshipSnapshot>(null!);
 
             var snapshot = new SocialRelationshipSnapshot(pairKey, _state);
             return Task.FromResult(snapshot);
