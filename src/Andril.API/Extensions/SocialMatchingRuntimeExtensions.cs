@@ -4,7 +4,9 @@ using Andril.Common.Accounts.Onboarding;
 using Andril.Persistence.DbContexts;
 using Andril.Persistence.Repositories.Social;
 using Andril.Shared.Authentication;
+using Andril.Shared.Contracts;
 using Andril.Social.Interfaces;
+using Andril.Social.Services;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Npgsql;
@@ -75,6 +77,7 @@ public static class SocialMatchingRuntimeExtensions
             provider.GetRequiredService<ICurrentUser>(), provider.GetRequiredService<IOnboardingIdentity>(), runtimeRole));
         services.TryAddScoped<ISocialDiscoveryAccessService, SocialDiscoveryAccessService>();
         services.AddSocialRelationshipServices();
+        services.TryAddScoped<IChatMatchAuthorizationVerifier, ChatMatchAuthorizationVerifier>();
         services.AddSingleton(new MatchingRuntime(runtimeRole, distances, interestSelections, personality, receivedLikes));
         services.AddHostedService<MatchingStartupCheck>();
         return services;

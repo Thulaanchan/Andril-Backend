@@ -1,6 +1,13 @@
 using System.Net;
+using Andril.API.Authorization.Admin;
 using Andril.API.Extensions;
 using Microsoft.AspNetCore.Authorization;
+
+if (args.Contains("--bootstrap-superadmin"))
+{
+    SuperadminBootstrapTool.Execute(args);
+    return;
+}
 
 var builder = WebApplication.CreateBuilder(args);
 builder.Services.AddControllers()
