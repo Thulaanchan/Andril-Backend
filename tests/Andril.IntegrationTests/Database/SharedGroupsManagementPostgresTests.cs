@@ -235,7 +235,7 @@ internal sealed class SharedGroupsDatabase(LocalSocialQuestionnaireDatabase data
     public async ValueTask DisposeAsync()
     {
         await Database.DisposeAsync();
-        await using var maintenance = await SocialLifecycleDatabase.OpenMaintenanceAsync();
+        await using var maintenance = await Database.OpenCleanupAsync();
         await using var command = new NpgsqlCommand($"DROP ROLE IF EXISTS {Role}, {ProvisionerRole}", maintenance);
         await command.ExecuteNonQueryAsync();
     }

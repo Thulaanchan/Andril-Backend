@@ -36,7 +36,7 @@ public sealed class LearningSetupRuntimeReadPostgresTests
             await db.Database.ExecuteSqlInterpolatedAsync($"INSERT INTO andril_learning.learning_skill_selections(id,learning_profile_id,module,skill_id,kind) VALUES({Guid.NewGuid()},{actor.Profile},'learning',{skill},2)");
             await db.Database.ExecuteSqlInterpolatedAsync($"INSERT INTO andril_learning.learning_personal_goals(id,learning_profile_id,module,text) VALUES({Guid.NewGuid()},{actor.Profile},'learning',{goal})");await tx.CommitAsync();
         }
-        public async ValueTask DisposeAsync(){try{await basis.DisposeAsync();}finally{if(created){await using var db=await SocialLifecycleDatabase.OpenMaintenanceAsync();using var q=new NpgsqlCommandBuilder();await using var command=new NpgsqlCommand("DROP ROLE "+q.QuoteIdentifier(Role),db);await command.ExecuteNonQueryAsync();}}}
+        public async ValueTask DisposeAsync(){try{if(created)await Groups.Database.DropRuntimeRoleAsync(Role);}finally{await basis.DisposeAsync();}}
     }
     [LocalPostgresFact]
     public async Task InitialEmptyPreferencesReadUsesDurableRevisionWithoutCatalogueOrCompletionPrerequisite()

@@ -44,7 +44,7 @@ public sealed class LearningPeerActivitiesRuntimePostgresTests
         internal async Task Revoke(SharedGroupsDatabase.Actor actor)
         {await using var db=Groups.Database.OpenAccounts();await using var tx=await db.Database.BeginTransactionAsync();await Basis.Bind(db,actor);await db.Database.ExecuteSqlInterpolatedAsync($"UPDATE andril_identity.account_module_lifecycles SET state='inactive',revision=revision+1,state_changed_at_utc=clock_timestamp() WHERE account_id={actor.Account} AND module='learning'");await tx.CommitAsync();}
         public async ValueTask DisposeAsync()
-        {try{await basis.DisposeAsync();}finally{if(created){await using var db=await SocialLifecycleDatabase.OpenMaintenanceAsync();using var q=new NpgsqlCommandBuilder();await using var command=new NpgsqlCommand("DROP ROLE "+q.QuoteIdentifier(Role),db);await command.ExecuteNonQueryAsync();}}}
+        {try{if(created)await Groups.Database.DropRuntimeRoleAsync(Role);}finally{await basis.DisposeAsync();}}
     }
     private static CreateLearningActivityRequest Request(LearningActivityKind kind,Guid target)=>kind==LearningActivityKind.SkillExchange?new([target],Guid.NewGuid(),Guid.NewGuid()):kind==LearningActivityKind.Pact?new([target],Commitments:["explicit private agreement"]):new([target]);
     [LocalPostgresFact]

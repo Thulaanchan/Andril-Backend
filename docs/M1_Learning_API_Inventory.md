@@ -268,3 +268,40 @@ producer/current publication/version and revocation feed; concrete transport cla
 and revocation guarantees with ambiguous-send reconciliation; and approved server admission,
 quota/budget configuration and authority. No numeric quotas or Premium entitlements are invented.
 Production repository composition must also satisfy existing schema/RLS/cleanup gates.
+
+## B6-P07 private AI history composition
+
+Three additional GET contracts are implemented using the production `andril_ai` mappings
+and the real M2 serializable Learning owner callback. They remain default-off under
+`Learning:AiHistory:Enabled`; enabling composition requires `RuntimeRole` and an explicitly
+supplied current `IAiPrivacyNoticeGate`. Missing policy authority is not replaced by notice
+acknowledgement or configuration. The offline readiness checker continues to hold activation
+until that policy source is delivered. These are not three newly activated production APIs.
+
+| Method | Route | Response | Flutter screen |
+|---|---|---|---|
+| GET | `/api/v1/ai/learning/conversations?limit={1..100}` | `AiHistoryPage<AiConversationSummary> { items }` | Private Learning AI conversation list |
+| GET | `/api/v1/ai/learning/conversations/{conversationId}` | `AiConversationSummary` | Resume conversation metadata |
+| GET | `/api/v1/ai/learning/conversations/{conversationId}/messages?limit={1..100}` | `AiHistoryPage<AiHistoryMessage> { items }`, chronological recent messages | Private conversation history |
+
+Summaries contain only conversationId/createdAtUtc/lastSavedUserMessageAtUtc/expiresAtUtc;
+messages contain only messageId/role/text/savedAtUtc. No account, profile, operation, quota or
+provider evidence is returned. Bearer authentication and confirmed identity are required.
+Invalid limits/empty references are 400; missing/foreign/inactive/deleted/expired scopes deny
+without foreign metadata (403); unavailable policy/storage returns sanitized 503.
+Current actor and processing/privacy consent are checked before storage and before release.
+Reading does not extend expiry or change any data. Errors/challenges are no-store.
+
+The history role has only SELECT on conversations/messages and the existing narrow owner
+scope functions. Production composition verifies FORCE RLS on both tables, non-owner/non-bypass
+role status and absence of write/column grants. SQL grants are operator-reviewed preparation,
+never startup mutations. No isolated repository is relabelled production.
+
+Admission remains an explicit dependency: `IAiOperationRepository.AdmitAsync` requires an atomic
+current-policy/eligibility/quota/budget reservation plus user-message insert, stable operation
+reconciliation and the approved production configuration. Its existing prototype constants
+must not become production quotas or Premium entitlements. M2/M6 must supply the pending
+policy producer/publication and admission authority/configuration; the transport owner must
+verify live dispatch/revocation guarantees. No new-conversation, provider or quota bypass is
+registered in this history delivery. The two controlled tools and 500-character limit remain
+unchanged. Live dispatch remains disabled.
