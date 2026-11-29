@@ -74,7 +74,7 @@ public sealed class SharedGroupsRuntimePostgresTests
     }
 }
 
-internal sealed class SharedGroupsHttpHost(SharedGroupsDatabase store, bool enabled = true, bool hobbies = false, bool social = true, bool learning = true, bool learningClassrooms = false, bool learningPrivateCv = false, string? learningPortfolioRole = null, string? learningDiaryRole = null, string? learningOwnerActivitiesRole = null, string? learningXpReadRole = null, string? learningPeerRole = null, string? learningPublicationRole = null,string? learningImportRole=null)
+internal sealed class SharedGroupsHttpHost(SharedGroupsDatabase store, bool enabled = true, bool hobbies = false, bool social = true, bool learning = true, bool learningClassrooms = false, bool learningPrivateCv = false, string? learningPortfolioRole = null, string? learningDiaryRole = null, string? learningOwnerActivitiesRole = null, string? learningXpReadRole = null, string? learningPeerRole = null, string? learningPublicationRole = null,string? learningImportRole=null,string? learningSetupReadRole=null)
     : WebApplicationFactory<Program>
 {
     protected override IHost CreateHost(IHostBuilder builder)
@@ -99,6 +99,8 @@ internal sealed class SharedGroupsHttpHost(SharedGroupsDatabase store, bool enab
             ["Learning:Publications:RuntimeRole"] = learningPublicationRole,
             ["Learning:ProjectImports:Enabled"] = (learningImportRole is not null).ToString(),
             ["Learning:ProjectImports:RuntimeRole"] = learningImportRole,
+            ["Learning:SetupRead:Enabled"] = (learningSetupReadRole is not null).ToString(),
+            ["Learning:SetupRead:RuntimeRole"] = learningSetupReadRole,
             ["SharedGroups:EnableLearning"] = learning.ToString(),
             ["SharedGroups:EnableHobbies"] = hobbies.ToString(),
             ["SharedGroups:EnableSocial"] = social.ToString(),
