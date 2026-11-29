@@ -571,4 +571,128 @@ public sealed class GroupParticipationAuthorizationPolicyTests
         Assert.Equal(GroupParticipationAuthorizationStatus.Authorized, res4.Status);
         Assert.True(res4.IsAuthorized);
     }
+
+    [Fact]
+    public void EvaluateStrictAuthorization_DepartedOrFormerMember_DeniesPrivilegedCommunication()
+    {
+        var scope = CreateScope("learning", GroupKind.Classroom);
+        var groupId = Guid.NewGuid();
+        var profileId = Guid.NewGuid();
+
+        // Departed member has isMember: false
+        var membership = CreateMembershipEvidence(groupId, profileId, isMember: false, capabilities: GroupPrivilegedCapability.None);
+        var result = GroupParticipationAuthorizationPolicy.EvaluateStrictAuthorization(
+            CreateProfileEvidence(profileId, "learning"),
+            CreateGroupEvidence(groupId, scope),
+            scope,
+            groupId,
+            TestNow,
+            requiredCapability: GroupPrivilegedCapability.ApproveJoinRequest,
+            membershipEvidence: membership);
+
+        Assert.Equal(GroupParticipationAuthorizationStatus.PrivilegeDenied, result.Status);
+        Assert.True(result.IsDenied);
+    }
+
+    [Theory]
+    [InlineData("learning", GroupKind.Classroom, false)]
+    [InlineData("hobbies", GroupKind.Club, false)]
+    [InlineData("social", GroupKind.Zone, false)]
+    public void EvaluateStrictAuthorization_InactiveOrArchivedGroupLifecycle_ReturnsInvalidGroup(string module, GroupKind kind, bool isActive)
+    {
+        var scope = CreateScope(module, kind);
+        var groupId = Guid.NewGuid();
+        var profileId = Guid.NewGuid();
+
+        var groupEvidence = CreateGroupEvidence(groupId, scope, isActive: isActive);
+        var profileEvidence = CreateProfileEvidence(profileId, module, age: 25);
+
+        var result = GroupParticipationAuthorizationPolicy.EvaluateStrictAuthorization(
+            profileEvidence,
+            groupEvidence,
+            scope,
+            groupId,
+            TestNow);
+
+        Assert.Equal(GroupParticipationAuthorizationStatus.InvalidGroup, result.Status);
+        Assert.True(result.IsDenied);
+    }
+
+    [Theory]
+    [InlineData("learning", GroupKind.Club)]
+    [InlineData("learning", GroupKind.Zone)]
+    [InlineData("hobbies", GroupKind.Classroom)]
+    [InlineData("hobbies", GroupKind.Zone)]
+    [InlineData("social", GroupKind.Classroom)]
+    [InlineData("social", GroupKind.Club)]
+    public void EvaluateStrictAuthorization_CrossModuleParticipationBreach_StrictlyProhibited(string callerModule, GroupKind targetGroupKind)
+    {
+        var targetModule = targetGroupKind switch
+        {
+            GroupKind.Classroom => "learning",
+            GroupKind.Club => "hobbies",
+            GroupKind.Zone => "social",
+            _ => "unknown"
+        };
+        var targetScope = CreateScope(targetModule, targetGroupKind);
+        var groupId = Guid.NewGuid();
+        var profileId = Guid.NewGuid();
+
+        var profileEvidence = CreateProfileEvidence(profileId, callerModule, age: 25);
+        var groupEvidence = CreateGroupEvidence(groupId, targetScope);
+
+        var result = GroupParticipationAuthorizationPolicy.EvaluateStrictAuthorization(
+            profileEvidence,
+            groupEvidence,
+            targetScope,
+            groupId,
+            TestNow);
+
+        Assert.Equal(GroupParticipationAuthorizationStatus.ModuleMismatch, result.Status);
+        Assert.True(result.IsDenied);
+    }
+
+    [Fact]
+    public void EvaluateStrictAuthorization_StaleMembershipEvidence_FailsClosedWithStaleEvidence()
+    {
+        var scope = CreateScope("hobbies", GroupKind.Club);
+        var groupId = Guid.NewGuid();
+        var profileId = Guid.NewGuid();
+
+        var staleTimestamp = TestNow.Subtract(TimeSpan.FromMinutes(6)); // Exceeds 5-minute maximum
+        var staleMembership = CreateMembershipEvidence(groupId, profileId, isMember: true, capabilities: GroupPrivilegedCapability.ManageGroup, timestamp: staleTimestamp);
+
+        var result = GroupParticipationAuthorizationPolicy.EvaluateStrictAuthorization(
+            CreateProfileEvidence(profileId, "hobbies"),
+            CreateGroupEvidence(groupId, scope),
+            scope,
+            groupId,
+            TestNow,
+            requiredCapability: GroupPrivilegedCapability.ManageGroup,
+            membershipEvidence: staleMembership);
+
+        Assert.Equal(GroupParticipationAuthorizationStatus.StaleEvidence, result.Status);
+        Assert.True(result.IsDenied);
+    }
+
+    [Fact]
+    public void EvaluateStrictAuthorization_SocialZoneUnderageEvidence_RejectsEvenWithValidGroup()
+    {
+        var scope = CreateScope("social", GroupKind.Zone);
+        var groupId = Guid.NewGuid();
+        var profileId = Guid.NewGuid();
+
+        var profileEvidence = CreateProfileEvidence(profileId, "social", age: 17); // Under 18
+        var groupEvidence = CreateGroupEvidence(groupId, scope);
+
+        var result = GroupParticipationAuthorizationPolicy.EvaluateStrictAuthorization(
+            profileEvidence,
+            groupEvidence,
+            scope,
+            groupId,
+            TestNow);
+
+        Assert.Equal(GroupParticipationAuthorizationStatus.UnderageDenied, result.Status);
+        Assert.True(result.IsDenied);
+    }
 }
