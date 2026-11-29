@@ -45,6 +45,34 @@ internal static class M2OpenApiServiceCollectionExtensions
                             "Unavailable with the current fail-closed notification authorization and storage registrations.",
                         _ => operation.Description
                     };
+                    if (controller.ControllerTypeInfo.AsType() == typeof(ProfilePhotosController))
+                    {
+                        // These handlers read Request.Body and return File directly, so inference
+                        // alone cannot describe their existing binary transport contract.
+                        if (controller.ActionName == nameof(ProfilePhotosController.Post))
+                            operation.RequestBody = new OpenApiRequestBody
+                            {
+                                Required = true,
+                                Content = new Dictionary<string, OpenApiMediaType>
+                                {
+                                    ["application/octet-stream"] = new()
+                                    { Schema = new OpenApiSchema { Type = JsonSchemaType.String, Format = "binary" } }
+                                }
+                            };
+                        if (controller.ActionName == nameof(ProfilePhotosController.Content))
+                        {
+                            operation.Responses ??= new OpenApiResponses();
+                            operation.Responses["200"] = new OpenApiResponse
+                            {
+                                Description = "Authorized private JPEG bytes; current readiness gate still applies.",
+                                Content = new Dictionary<string, OpenApiMediaType>
+                                {
+                                    ["image/jpeg"] = new()
+                                    { Schema = new OpenApiSchema { Type = JsonSchemaType.String, Format = "binary" } }
+                                }
+                            };
+                        }
+                    }
                 }
 
                 return Task.CompletedTask;

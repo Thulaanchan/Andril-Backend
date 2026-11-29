@@ -78,6 +78,7 @@ Sandbox-only shipping endpoints:0. Five purchase HTTP operations are exercised i
 - New explicit opt-in GET `/api/v1/economy/premium/catalogue` returns the existing six M2 reference plans under current financial authority. Prices remain module149 US cents; Full299/799/1499 for1/3/6 calendar months. This is not provider offer verification, a benefit grant or a proration formula.
 - Financial requests recheck cancellation/current caller/confirmation after account resolution and before response release; database exceptions become safe503. This does not undo a durable commit after later cancellation or replace transaction-held settlement authority.
 - No default route, provider, billing rule, benefit, financial amount, grant, schema, migration, notification service or frontend source is activated/changed.
+- Existing photo upload and private content operations now describe raw `application/octet-stream` input and `image/jpeg` binary output. Their processor readiness gate is unchanged. Direct internal test calls replace reflection selectors in the held local correction; native finding-specific historical acceptance remains a separate security requirement.
 
 ## Frontend consumption and gates
 

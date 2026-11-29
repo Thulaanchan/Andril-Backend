@@ -51,6 +51,12 @@ public sealed class M2ApiInventoryAcceptanceTests
         var json = await reader.ReadToEndAsync();
         using var document = JsonDocument.Parse(json);
         var paths = document.RootElement.GetProperty("paths");
+        var upload = paths.GetProperty("/api/v1/account/profiles/{module}/photos/{requestId}").GetProperty("post");
+        Assert.Equal("binary", upload.GetProperty("requestBody").GetProperty("content")
+            .GetProperty("application/octet-stream").GetProperty("schema").GetProperty("format").GetString());
+        var content = paths.GetProperty("/api/v1/account/profiles/{module}/photos/{uploadId}/content").GetProperty("get");
+        Assert.Equal("binary", content.GetProperty("responses").GetProperty("200").GetProperty("content")
+            .GetProperty("image/jpeg").GetProperty("schema").GetProperty("format").GetString());
         var described = paths.EnumerateObject().Where(p => Owned(p.Name)).SelectMany(p => p.Value.EnumerateObject()
             .Where(v => Verbs.Contains(v.Name)).Select(v => v.Name.ToUpperInvariant() + " " + Canonical(p.Name))).Order().ToArray();
         var endpoints = host.Services.GetRequiredService<EndpointDataSource>().Endpoints.OfType<RouteEndpoint>()
