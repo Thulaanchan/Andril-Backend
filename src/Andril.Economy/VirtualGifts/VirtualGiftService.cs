@@ -21,6 +21,8 @@ public sealed class VirtualGiftService(
     public async Task<GiftTransactionReceipt> SendGiftAsync(SendVirtualGiftRequest request, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(request);
+        ArgumentNullException.ThrowIfNull(walletService);
+        ArgumentNullException.ThrowIfNull(clock);
 
         if (!currentUser.IsAuthenticated || currentUser.UserId is not Guid senderId || senderId == Guid.Empty)
             throw new InvalidGiftOperationException("Authenticated user identity required.");
@@ -31,37 +33,9 @@ public sealed class VirtualGiftService(
         if (senderId == request.RecipientAccountId)
             throw new InvalidGiftOperationException("Sending gifts to oneself is not permitted.");
 
-        var gift = catalog.FindGift(request.GiftId);
-        if (gift is null)
-            throw new InvalidGiftOperationException($"Gift '{request.GiftId}' was not found in catalog or is inactive.");
-
-        var giftRecord = GiftTransactionRecord.Create(
-            senderId,
-            request.RecipientAccountId,
-            gift.GiftId,
-            gift.CoinCost,
-            request.Module,
-            request.IdempotencyKey,
-            request.Message,
-            clock.GetUtcNow());
-
-        // Atomically debit sender's wallet for the gift
-        await walletService.DebitMyWalletAsync(
-            gift.CoinCost,
-            CoinTransactionType.VirtualGiftSentDebit,
-            $"Sent virtual gift '{gift.Name}' to {request.RecipientAccountId}",
-            request.IdempotencyKey,
-            giftRecord.Id.ToString(),
-            cancellationToken);
-
-        return new GiftTransactionReceipt(
-            giftRecord.Id,
-            giftRecord.SenderAccountId,
-            giftRecord.RecipientAccountId,
-            giftRecord.GiftId,
-            giftRecord.CoinCost,
-            giftRecord.Module,
-            giftRecord.Message,
-            giftRecord.CreatedAtUtc);
+        // No module authority/catalogue approval is established by this legacy API.
+        // The transaction-bound Phase04 coordinator replaces debit-only settlement.
+        await Task.CompletedTask;
+        throw new InvalidGiftOperationException("An approved module financial contract is required.");
     }
 }

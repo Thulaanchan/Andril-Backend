@@ -53,6 +53,17 @@ public sealed class WalletSecurityTests
     }
 
     [Fact]
+    public async Task ClientSelectedControlledTestProviderCannotManufacturePaymentOrRefund()
+    {
+        var service = new PaymentVerificationService(new StubCoinWalletService(), new StubEntitlementService(), TimeProvider.System);
+        var account = Guid.NewGuid();
+        var purchase = await service.VerifyPurchaseAsync(new(account, "controlled_test", "arbitrary", "coins_999999", "fixture-isolation"));
+        Assert.False(purchase.IsVerified); Assert.Null(purchase.TransactionId);
+        var refund = await service.ProcessRefundAsync(new(account, "controlled_test", "arbitrary", "fixture-refund", "unverified"));
+        Assert.False(refund.IsReversed);
+    }
+
+    [Fact]
     public void CoinWallet_DebitBeyondBalance_FailsClosedWithoutBalanceMutation()
     {
         var wallet = CoinWallet.Create(Guid.NewGuid(), DateTimeOffset.UtcNow);
