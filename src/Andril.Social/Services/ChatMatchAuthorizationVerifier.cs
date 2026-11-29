@@ -1,6 +1,7 @@
 using System;
 using System.Threading;
 using System.Threading.Tasks;
+using Andril.Shared.Authentication;
 using Andril.Shared.Contracts;
 using Andril.Social.Interfaces;
 using Andril.Social.Matching;
@@ -14,10 +15,17 @@ namespace Andril.Social.Services;
 public sealed class ChatMatchAuthorizationVerifier : IChatMatchAuthorizationVerifier
 {
     private readonly ISocialRelationshipTransactionRepository _relationshipRepository;
+    private readonly ICurrentUser? _currentUser;
+    private readonly Func<CancellationToken, Task<Guid?>>? _currentProfileResolver;
 
-    public ChatMatchAuthorizationVerifier(ISocialRelationshipTransactionRepository relationshipRepository)
+    public ChatMatchAuthorizationVerifier(
+        ISocialRelationshipTransactionRepository relationshipRepository,
+        ICurrentUser? currentUser = null,
+        Func<CancellationToken, Task<Guid?>>? currentProfileResolver = null)
     {
         _relationshipRepository = relationshipRepository ?? throw new ArgumentNullException(nameof(relationshipRepository));
+        _currentUser = currentUser;
+        _currentProfileResolver = currentProfileResolver;
     }
 
     public async Task<bool> VerifyActiveMatchAsync(
@@ -32,6 +40,39 @@ public sealed class ChatMatchAuthorizationVerifier : IChatMatchAuthorizationVeri
             return false;
         }
 
+        // 1. Authenticated caller identity verification
+        if (_currentUser is not null)
+        {
+            if (!_currentUser.IsAuthenticated || !_currentUser.UserId.HasValue || _currentUser.UserId.Value == Guid.Empty)
+            {
+                return false;
+            }
+        }
+
+        // 2. Authoritative profile ownership verification
+        if (_currentProfileResolver is not null)
+        {
+            try
+            {
+                var authorizedProfileId = await _currentProfileResolver(cancellationToken);
+                if (authorizedProfileId is null || authorizedProfileId == Guid.Empty || authorizedProfileId.Value != initiatorProfileId)
+                {
+                    // Caller does not own the initiator profile or profile is inactive/mismatched
+                    return false;
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch (Exception)
+            {
+                // Fail closed on profile resolution or identity authority failure
+                return false;
+            }
+        }
+
+        // 3. Authoritative relationship and mutual match standing verification
         try
         {
             var pairKey = new SocialProfilePairKey(initiatorProfileId, recipientProfileId);
