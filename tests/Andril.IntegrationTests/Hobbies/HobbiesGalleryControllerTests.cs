@@ -26,6 +26,13 @@ public sealed class HobbiesGalleryControllerTests
     }
 
     [Fact]
+    public void Controller_HasNonControllerAttribute()
+    {
+        var isNonController = typeof(HobbiesGalleryController).IsDefined(typeof(NonControllerAttribute), inherit: false);
+        Assert.True(isNonController, "HobbiesGalleryController must be marked [NonController] to prevent premature runtime activation.");
+    }
+
+    [Fact]
     public void Constructor_WithNullService_ThrowsArgumentNullException()
     {
         Assert.Throws<ArgumentNullException>(() => new HobbiesGalleryController(null!));

@@ -13,6 +13,7 @@ namespace Andril.API.Controllers.Hobbies;
 [ApiController]
 [Route("api/v1/hobbies/gallery")]
 [Authorize]
+[NonController]
 public sealed class HobbiesGalleryController : ControllerBase
 {
     private readonly IGalleryService _galleryService;
