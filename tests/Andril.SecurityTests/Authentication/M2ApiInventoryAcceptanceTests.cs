@@ -34,6 +34,30 @@ public sealed class M2ApiInventoryAcceptanceTests
         || path.StartsWith("/api/v1/onboarding", StringComparison.Ordinal) || path.StartsWith("/api/v1/economy", StringComparison.Ordinal);
 
     [Fact]
+    public void Sec01CompositionTargetsPreserveExactAssemblyAccessibilityAndBinding()
+    {
+        Assert.Equal("Andril.API.Extensions.AccountOwnerLifecycleApi", typeof(AccountOwnerLifecycleApi).FullName);
+        Assert.Equal("Andril.API.Extensions.Phase04FinancialApi", typeof(Phase04FinancialApi).FullName);
+        var targets = new[]
+        {
+            (typeof(AccountOwnerLifecycleApi), nameof(AccountOwnerLifecycleApi.MapAccountOwnerLifecycle)),
+            (typeof(Phase04FinancialApi), nameof(Phase04FinancialApi.MapPhase04Finance))
+        };
+        foreach (var (type, name) in targets)
+        {
+            Assert.Same(typeof(AccountController).Assembly, type.Assembly);
+            Assert.True(type.IsNotPublic);
+            var method = Assert.Single(type.GetMethods(BindingFlags.Static | BindingFlags.NonPublic), m => m.Name == name);
+            Assert.Same(type, method.DeclaringType);
+            Assert.True(method.IsAssembly);
+            Assert.Equal(typeof(void), method.ReturnType);
+            Assert.Equal(typeof(IEndpointRouteBuilder), Assert.Single(method.GetParameters()).ParameterType);
+        }
+        // The independent literal route sets, count and authorization/schema assertions
+        // below remain unchanged; compile-time names do not supply their expectations.
+    }
+
+    [Fact]
     public async Task DefaultM2RuntimeAndOpenApiMatchAndDraftOperationsRemainAbsent()
     {
         using var auth = new AuthenticationFactory();
