@@ -12,6 +12,7 @@ internal static class MainApplicationWalletReadExtensions
         this IServiceCollection services, IConfiguration configuration)
     {
         services.AddWalletReadPersistence(configuration);
+        services.AddControlledQaFinancialAuthority(configuration);
         services.AddScoped(sp => new Phase04FinancialStore(
             sp.GetRequiredService<EconomyDbContext>(),
             sp.GetRequiredService<IPhase04FinancialAuthority>(),

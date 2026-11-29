@@ -130,7 +130,19 @@
     "Andril.IntegrationTests.Database.Phase04FinancialPostgresTests.FinancialJournalsDenyUnboundScopeAndRetainedDataDowngradeRollsBack",
     "Andril.IntegrationTests.Database.Phase04FinancialPostgresTests.SignedHttpUsesConfirmedAccountRejectsInjectionAndBindsPaymentToOwnedPurchase",
     "Andril.IntegrationTests.Database.Phase04FinancialPostgresTests.MixedConcurrentGiftsAndTransfersCannotOverspendOrCreatePartialEntries",
-    "Andril.IntegrationTests.Database.Phase04FinancialPostgresTests.Phase05SignedHttpPurchaseRecoveryHistoryAndModuleGiftRemainOwnedAndReplaySafe"
+    "Andril.IntegrationTests.Database.Phase04FinancialPostgresTests.Phase05SignedHttpPurchaseRecoveryHistoryAndModuleGiftRemainOwnedAndReplaySafe",
+    "Andril.IntegrationTests.Database.FinancialAuthorityPostgresTests.ActualMainProgramUsesLiveAdapterAndTwoOwnedPersistedBalancesWithoutMutations",
+    "Andril.IntegrationTests.Database.FinancialAuthorityPostgresTests.AllLocalAuthorityWritersWaitForReadFenceAndDenySubsequentRequests",
+    "Andril.IntegrationTests.Database.FinancialAuthorityPostgresTests.ConcurrentReadsRemainOwnedAndCancellationDoesNotChangeAssets",
+    "Andril.IntegrationTests.Database.FinancialAuthorityPostgresTests.CurrentProviderPolicyHandlesNoAdditionalLimitAndRejectsExpiredOrInconsistentEvidence",
+    "Andril.IntegrationTests.Database.FinancialAuthorityPostgresTests.DelayedDuplicatedAndOutOfOrderSessionEventsNeverResurrectRevocation",
+    "Andril.IntegrationTests.Database.FinancialAuthorityPostgresTests.MainHostRejectsInvalidSessionIdentityRestrictionsAndUnavailableSources",
+    "Andril.IntegrationTests.Database.FinancialAuthorityPostgresTests.MigrationChainsRestrictedRolesAndOwnedReadsPreserveExistingAssets",
+    "Andril.IntegrationTests.Database.FinancialAuthorityPostgresTests.MigrationDowngradeRetainsAuditedDataAndEmptyChainCanRoundTrip",
+    "Andril.IntegrationTests.Database.FinancialAuthorityPostgresTests.MissingAuthoritiesExpiredRecordsAndDatabaseFailureNeverFabricateBalances",
+    "Andril.IntegrationTests.Database.FinancialAuthorityPostgresTests.PrivilegedOrWriterCapableRuntimeConnectionsAreRejected",
+    "Andril.IntegrationTests.Database.FinancialAuthorityPostgresTests.ProviderRevocationCommittedDuringAwaitIsObservedBeforeResponseRelease",
+    "Andril.IntegrationTests.Database.FinancialAuthorityPostgresTests.WritersRequireSeparateCapabilitiesAndKeepAuditAtomic"
   ],
   "offlineOnlySkips": [
     "Andril.IntegrationTests.Communication.Calls.LiveKitSandboxTests.D12ActualSandboxRoomTokensInspectionAndCleanup",
