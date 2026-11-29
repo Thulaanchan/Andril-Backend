@@ -17,15 +17,18 @@ public sealed class ChatMatchAuthorizationVerifier : IChatMatchAuthorizationVeri
     private readonly ISocialRelationshipTransactionRepository _relationshipRepository;
     private readonly ICurrentUser? _currentUser;
     private readonly Func<CancellationToken, Task<Guid?>>? _currentProfileResolver;
+    private readonly Func<Guid, Guid, CancellationToken, Task<bool>>? _bidirectionalBlockChecker;
 
     public ChatMatchAuthorizationVerifier(
         ISocialRelationshipTransactionRepository relationshipRepository,
         ICurrentUser? currentUser = null,
-        Func<CancellationToken, Task<Guid?>>? currentProfileResolver = null)
+        Func<CancellationToken, Task<Guid?>>? currentProfileResolver = null,
+        Func<Guid, Guid, CancellationToken, Task<bool>>? bidirectionalBlockChecker = null)
     {
         _relationshipRepository = relationshipRepository ?? throw new ArgumentNullException(nameof(relationshipRepository));
         _currentUser = currentUser;
         _currentProfileResolver = currentProfileResolver;
+        _bidirectionalBlockChecker = bidirectionalBlockChecker;
     }
 
     public async Task<bool> VerifyActiveMatchAsync(
@@ -72,7 +75,29 @@ public sealed class ChatMatchAuthorizationVerifier : IChatMatchAuthorizationVeri
             }
         }
 
-        // 3. Authoritative relationship and mutual match standing verification
+        // 3. Bidirectional block check if explicit block checker is configured
+        if (_bidirectionalBlockChecker is not null)
+        {
+            try
+            {
+                var isBlocked = await _bidirectionalBlockChecker(initiatorProfileId, recipientProfileId, cancellationToken);
+                if (isBlocked)
+                {
+                    return false;
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch (Exception)
+            {
+                // Fail closed on block check failure
+                return false;
+            }
+        }
+
+        // 4. Authoritative relationship and mutual match standing verification
         try
         {
             var pairKey = new SocialProfilePairKey(initiatorProfileId, recipientProfileId);
