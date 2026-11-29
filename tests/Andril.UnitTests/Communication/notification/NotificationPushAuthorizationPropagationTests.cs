@@ -59,6 +59,8 @@ public sealed class NotificationPushAuthorizationPropagationTests
             notificationId,
             deviceRegistrationId);
 
+        Assert.Equal(2, access.Calls);
+        Assert.Equal(2, preferences.Calls);
         Assert.Equal(accountId, access.LastAccountId);
         Assert.Equal(module, access.LastModule);
         Assert.Equal(scope, repository.LastScope);
