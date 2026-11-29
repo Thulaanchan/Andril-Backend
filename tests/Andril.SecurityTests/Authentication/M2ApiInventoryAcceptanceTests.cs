@@ -78,9 +78,9 @@ public sealed class M2ApiInventoryAcceptanceTests
     {
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = "Testing" });
         builder.WebHost.UseTestServer(); builder.Logging.ClearProviders();
-        builder.Services.AddAuthorization(); Invoke("M2OpenApiServiceCollectionExtensions", "AddM2RuntimeOpenApi", builder.Services);
+        builder.Services.AddAuthorization(); builder.Services.AddM2RuntimeOpenApi();
         await using var app = builder.Build();
-        Invoke("AccountOwnerLifecycleApi", "MapAccountOwnerLifecycle", app); Invoke("Phase04FinancialApi", "MapPhase04Finance", app); app.MapOpenApi();
+        app.MapAccountOwnerLifecycle(); app.MapPhase04Finance(); app.MapOpenApi();
         await app.StartAsync(); using var client = app.GetTestClient();
         var json = await client.GetStringAsync("/openapi/v1.json"); using var document = JsonDocument.Parse(json);
         var paths = document.RootElement.GetProperty("paths");
@@ -121,7 +121,7 @@ public sealed class M2ApiInventoryAcceptanceTests
         }));
         // Deliberately no financial store/DB registration: these requests must stop before resolving it.
         await using var app = builder.Build(); app.UseAuthentication(); app.UseAuthorization();
-        Invoke("Phase04FinancialApi", "MapPhase04Finance", app); await app.StartAsync();
+        app.MapPhase04Finance(); await app.StartAsync();
         using var client = app.GetTestClient(); using var response = await client.GetAsync("/api/v1/economy/wallet");
         Assert.Equal(status, (int)response.StatusCode); Assert.Equal("no-store", response.Headers.CacheControl!.ToString());
         var body = await response.Content.ReadAsStringAsync();
@@ -142,10 +142,6 @@ public sealed class M2ApiInventoryAcceptanceTests
         protected override Task<AuthenticateResult> HandleAuthenticateAsync() => Task.FromResult(AuthenticateResult.Success(
             new AuthenticationTicket(new ClaimsPrincipal(new ClaimsIdentity([new Claim("sub", Guid.NewGuid().ToString())], Scheme.Name)), Scheme.Name)));
     }
-
-    private static void Invoke(string type, string method, object argument) =>
-        typeof(AccountController).Assembly.GetType("Andril.API.Extensions." + type)!
-            .GetMethod(method, BindingFlags.Static | BindingFlags.NonPublic)!.Invoke(null, [argument]);
 
     private static void Save(string name, string value)
     {
