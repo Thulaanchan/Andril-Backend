@@ -180,7 +180,21 @@ public sealed class LearningFoundationBoundaryTests
             typeof(ILearningPublicationRepository),typeof(LearningPublicationKind),typeof(LearningPublicationOutcome),typeof(LearningPublicationView),typeof(LearningPublicationResult),
             typeof(LearningDisclosureChange),typeof(LearningOfferPublicationChange),typeof(LearningPeopleDiscoveryService),typeof(LearningPeopleResult),typeof(LearningPeopleOutcome),typeof(LearningPersonCard),
             typeof(ILearningProjectImportRepository),typeof(LearningProjectImportApplicationService),typeof(ProjectImportReviewResult),
-            typeof(ProjectImportReview),typeof(ReviewedPortfolioProject),typeof(ProjectImportConfirmationResult),typeof(ProjectImportState) }.Contains(type);
+            typeof(ProjectImportReview),typeof(ReviewedPortfolioProject),typeof(ProjectImportConfirmationResult),typeof(ProjectImportState),
+            typeof(Andril.Learning.Interfaces.ILearningSetupSnapshotReader),typeof(Andril.Learning.Interfaces.LearningSetupReadResult),typeof(Andril.Learning.Interfaces.LearningSetupReadState),typeof(Andril.Learning.Interfaces.LearningSetupSnapshot),
+            typeof(Andril.Learning.Interfaces.LearningSetupSnapshot.Selection),typeof(Andril.Learning.Interfaces.LearningSetupSnapshot.Goal),typeof(LearningSkillSelectionKind),typeof(LearningSetupRevision) }.Contains(type);
+
+    [Theory] [InlineData(false)] [InlineData(true)]
+    public async Task PersistedSetupReadIsExplicitOwnerOnlyAndCannotActivateCatalogueOrMutations(bool enabled)
+    {
+        var config=new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string,string?>{
+            ["Learning:SetupRead:Enabled"]=enabled.ToString(),["Learning:SetupRead:RuntimeRole"]="metadata_setup_read"}).Build();
+        var services=ProductionServices(config);Assert.Equal(enabled?1:0,services.Count(s=>s.ServiceType==typeof(Andril.Learning.Interfaces.ILearningSetupSnapshotReader)));
+        Assert.DoesNotContain(services,s=>s.ServiceType==typeof(Andril.Learning.Interfaces.ILearningSetupRepository)||s.ServiceType==typeof(Andril.Learning.Interfaces.ILearningSkillCatalogueReader)||s.ServiceType==typeof(LearningHomeApplicationService));
+        var builder=WebApplication.CreateBuilder(new WebApplicationOptions{EnvironmentName="Production"});builder.Services.AddAuthorization();builder.Services.AddVerifiedLearningSetupRead(config);
+        await using var app=builder.Build();app.MapVerifiedLearningSetupRead();var endpoints=((IEndpointRouteBuilder)app).DataSources.SelectMany(s=>s.Endpoints).OfType<RouteEndpoint>().ToArray();Assert.Equal(enabled?1:0,endpoints.Length);
+        Assert.All(endpoints,e=>{Assert.Equal("/api/v1/learning/setup",e.RoutePattern.RawText);Assert.Equal(new[]{"GET"},e.Metadata.GetRequiredMetadata<HttpMethodMetadata>().HttpMethods);Assert.NotEmpty(e.Metadata.GetOrderedMetadata<IAuthorizeData>());Assert.Null(e.Metadata.GetMetadata<IAllowAnonymous>());});
+    }
 
     [Theory] [InlineData(false)] [InlineData(true)]
     public async Task PrivateImportCompositionRequiresExplicitOptInAndPreservesRealM2AndProtectedRoutes(bool enabled)

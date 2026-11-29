@@ -1,6 +1,6 @@
 # Learning API inventory — B6 P01
 
-Audited baseline: `a71dc05d46702a9214558612644451aba2f0a75e` (PR #653 merged and synchronized).
+P02 baseline: `82df609b92025ea70e861bbdb288f5bfb6ce7b68` (PR #654 merged and synchronized).
 This is the single M1 route inventory. It records implemented runtime composition, not
 deployment activation. All Learning runtime switches remain **off by default**.
 No hosted migrations, production grants or configuration changes are performed by startup.
@@ -18,16 +18,15 @@ Success/error codes are HTTP outcomes, not claims that dependencies are configur
 Authenticated ownership denial is 403 or opaque 404 as shown; failed/unresolved persistence
 returns sanitized 503, never an internal exception. No automatic mutation replay.
 
-**Flutter screen column:** requirement-based integration destinations only. This backend
-checkout contains no Flutter application or verified Dart screen identifiers. Flutter
-owners must bind these destinations to their actual screens; names below are not fabricated
-claims about shipped frontend classes. Dates use `yyyy-MM-dd`; existing enum wire values
+**Flutter screen column:** see the verified local Flutter source mapping below; screen
+destinations alone do not prove deployed client wiring. Dates use `yyyy-MM-dd`; existing enum wire values
 are integers. Existing `/api/learning` and `/api/v1/learning` paths are preserved.
 
 ## Runtime inventory
 
 | Method | Route | Request → response DTO / content | Authentication | Status / HTTP outcomes | Corresponding Flutter integration screen |
 |---|---|---|---|---|---|
+| GET | `/api/v1/learning/setup` | none → existing `LearningSetupResponse { revision,teachingSkills,learningSkills,goals:[{goalId,text}] }` | C owner; no catalogue or completion prerequisite | N P02 read only; 200/403/503 | `LearningOnboardingScreen` / `LearningProfileScreen`; matching `LearningRemoteDataSource.getLearningSetup` transport |
 | POST | `/api/learning/cvs` | `CreateCvRequest { template }` → `CvCreatedResponse { id }` | C owner | R; 200/400/403/503 | CV list / create |
 | GET | `/api/learning/cvs` | none → `CvListResponse { ids }` | C owner | R; 200/403/503 | CV list |
 | GET | `/api/learning/cvs/{id}` | path id → `CvEditResponse` | C owner | N; 200/400/403/404/503 | CV editor / reopen |
@@ -100,7 +99,6 @@ or ambiguous commit is 503; clients must not infer success or blindly replay wri
 
 | Method | Route | DTO | Authentication | Status / exact dependency | Flutter integration screen |
 |---|---|---|---|---|---|
-| GET | `/api/v1/learning/setup` | `LearningSetupResponse` | T | H: controlled host only | Initial Learning preferences |
 | PUT | `/api/v1/learning/setup/selections` | `LearningSelectionUpdateRequest`, `Idempotency-Key` → 204 | T | H: controlled host only | Teaching / learning skill selection |
 | POST | `/api/v1/learning/setup/goals` | `LearningGoalUpdateRequest`, `Idempotency-Key` → 204 | T | H: controlled host only | Personal goals |
 | PUT | `/api/v1/learning/setup/goals/{goalId}` | `LearningGoalUpdateRequest`, `Idempotency-Key` → 204 | T | H: controlled host only | Goal editor |
@@ -110,13 +108,68 @@ or ambiguous commit is 503; clients must not infer success or blindly replay wri
 | — | No cleanup endpoint/worker activation | Internal authenticated maintenance contracts only | denied | H: M2/M6/Product worker grant + retention/deletion eligibility including external stores | No client screen |
 | — | No XP award/configuration route | Server-only trusted earning authority/configuration | denied | H: unapproved events, amounts, caps and thresholds remain unconfigured | XP read screen only |
 
-Setup/Home are not wired to the isolated test repository: it explicitly rejects production
+Setup mutations/Home are not wired to the isolated test repository: it explicitly rejects production
 connections, and no production `ILearningSkillCatalogueReader` supplies an approved current
 catalogue/revision. A reviewed publisher/data source and M2-backed setup repository composition
 (including profile revision initialization, catalogue coordination and operation reconciliation)
 are required; M1 owns the adapter work once that authoritative catalogue input is established.
 No dummy catalogue, fake setup completion or permissive authority is installed by this audit.
+The P02 Setup **read** instead reuses the existing transactional persistence reader under
+the real M2 serializable callback. It returns only the current owner's persisted snapshot
+and durable revision, without changing stored selections, goals, revision or consent.
+Missing/uninitialized/inconsistent revisions return 503, never synthetic empty success.
+`Learning:SetupRead:Enabled` + `RuntimeRole` opt in explicitly; the deployment grant helper
+`LearningSetupReadRuntimePermissions` grants only SELECT on revisions/selections/goals
+and the existing owner lock/scope helpers. All three tables must retain FORCE RLS.
+No runtime catalogue, write permission or completion grant is installed.
 Other unresolved dependencies are preserved in `decisions/AND-M1-B5-P15-MENTORSHIP-REQUESTS.md`.
+
+## Verified Flutter source mapping (P02)
+
+Read-only source: `C:/Users/UT011663/Desktop/Andril_M1_UI_Preview/preview_app`,
+Git HEAD `1b7839cdcfcea12e55d3df2dd701ac4e40683711` at inspection. External evidence
+records inspected source hashes; the working files, rather than an assumed clean frontend
+checkout, are the mapping evidence. No Flutter files/configuration were edited or released.
+Paths below are relative to that checkout's `lib/features/learning/`.
+
+| Backend surface | Actual Flutter screen/widget | Verified client contract / remaining wiring |
+|---|---|---|
+| Setup read, selection and goal operations | `profile/screens/learning_onboarding_screen.dart` (`LearningOnboardingScreen`), `profile/screens/learning_profile_screen.dart` (`LearningProfileScreen`) | `profile/data/datasources/learning_remote_data_source.dart` uses `LearningEndpoint.setup/setupSelections/setupGoals` and existing versioned routes; `learning_setup_snapshot_dto.dart` parses revision/skill lists/goalId/text; `LearningSetupApiRepository` and `LearningDependencies.setupRepository` provide opt-in session-backed transport. Production mutation/Home authority remains held. Screen existence is not proof that every screen instance injects the remote repository. |
+| CV list/editor/template/preview/PDF | `cv_maker/presentation/screens/cv_editor_screen.dart`, `cv_template_selection_preview_screen.dart` | Actual editor still reports locally saved drafts and pending remote persistence; no verified `/api/learning/cvs` transport was found. Flutter owner must connect private edit DTOs and preview/PDF consent handling. |
+| Portfolio editor/template | `portfolio_maker/presentation/screens/portfolio_editor_screen.dart`, `portfolio_template_selection_preview_screen.dart` | Backend routes exist; source search found no generic `/api/learning/portfolios` remote transport. Preserve local flow until explicit adapter injection. |
+| Portfolio-to-CV import | `portfolio_maker/presentation/widgets/portfolio_cv_import_sheet.dart` (`PortfolioCvImportSheet`) | `data/services/learning_cv_import_api_adapter.dart` (`LearningCvImportRemoteDataSource`) uses exact review/confirm routes and explicit selection. Default `PortfolioCvImportService()` has no remote data source; actual deployment must inject it. No false mobile E2E completion claim. |
+| Learning Home / XP | `home/screens/learning_home_screen.dart` (`LearningHomeScreen`), `home/widgets/learning_progress_card.dart` | No verified backend Home/XP transport wiring in the inspected Learning API client allowlist. Home completion depends on authoritative catalogue; XP awards remain unconfigured. |
+| Exchanges | `skill_exchange/presentation/screens/skill_exchange_hub_screen.dart` | Backend `activities/SkillExchange`; no verified generic activity transport in current client allowlist. |
+| Pacts | `pacts/presentation/screens/learning_pacts_hub_screen.dart`, `learning_pact_progress_screen.dart` | Backend `activities/Pact`; remote integration remains frontend work. |
+| Growth / Mentorship | `growth_mentorship/presentation/screens/my_growth_dashboard_screen.dart`, `learning_mentorship_hub_screen.dart`, `request_mentorship_screen.dart`, `mentorship_agreement_screen.dart` | Backend GrowthSelfReport/MentorshipOffer/MentorshipRequest plus exact-offer publication; frontend transport must preserve current authority and expected revisions. |
+| Connections | `connections/presentation/screens/learning_connections_screen.dart` | Backend `activities/Connection`; remote wiring not verified. |
+| People / Classrooms | `discovery/presentation/screens/learning_partner_explorer_screen.dart`, `classrooms/presentation/screens/learning_classrooms_hub_screen.dart` | Actual screens exist; Classroom `group_contracts/learning_group_contract.dart` is a contract seam, not proof of live Learning discovery transport. |
+| Circles | `circles/presentation/screens/learning_circles_hub_screen.dart` | Backend remains unavailable without authoritative M5 binding/capability map; UI cannot infer grants. |
+
+No Diary screen-to-network implementation was verified in the inspected Learning source.
+Flutter screen code and backend HTTP tests were inspected/executed separately; no device
+or live-provider acceptance is claimed. Endpoint DTO compatibility is verified by real
+HTTP JSON acceptance and OpenAPI, while mobile transport injection remains explicit work.
+
+## Production configuration and migration readiness
+
+Offline, non-mutating check: `pwsh -NoProfile -File scripts/ci/test-learning-readiness.ps1 -ConfigurationPath <effective-json>`.
+Supply a redacted effective configuration file; it prints no tokens, connection strings or
+role names. It verifies explicit role requirements/dependent opt-ins, rejects unsupported
+Home/AI/Circle/cleanup/retention/award flags and checks migration source presence. It does
+**not** certify a deployed database, connect to production, enable flags or apply migrations.
+
+M2/M6 deployment gates: review generated SQL/backup/rollback first; apply Accounts before
+Learning and Diary; apply Learning private activities and publications before Peer V2;
+apply all context-specific migration histories, not only `LearningDbContext`; reapply each
+feature's narrow grant helper after migration reapplication. Verify role is non-owner,
+NOSUPERUSER/NOBYPASSRLS, FORCE RLS on all protected tables, revoked PUBLIC function grants,
+exact restricted runtime permissions and required owner helper provenance. The local
+disposable PostgreSQL acceptance proves fresh migrations and least privilege, not hosted
+readiness. P02 adds a model-neutral migration forcing RLS on the existing preference/revision
+tables. Exact DDL-owner policies preserve existing trusted provisioning/revision triggers;
+runtime roles remain non-owner and read-only. It creates no new data table or catalogue
+source. Live activation stays disabled.
 
 ## Swagger and source evidence
 

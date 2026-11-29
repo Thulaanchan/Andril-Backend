@@ -37,7 +37,7 @@ public sealed class ProjectImportContractTests
     public void ReviewScopeAndDurablePortfolioVersionMatchTheFrozenMigrationSnapshot()
     {
         using var db = Open(); Assert.False(db.Database.HasPendingModelChanges());
-        Assert.Equal("20261126140000_LearningProjectImport", db.Database.GetMigrations().Last());
+        Assert.Equal("20261129060000_LearningSetupReadForceRls", db.Database.GetMigrations().Last());
         var review = db.Model.GetEntityTypes().Single(x => x.ClrType.Name == "LearningProjectImportReviewRow");
         Assert.Equal(new[] { "OwnerLearningProfileId", "Module", "ReviewId" }, review.FindPrimaryKey()!.Properties.Select(x => x.Name));
         Assert.NotNull(review.FindProperty("SourceVersion")); Assert.NotNull(review.FindProperty("SourceFingerprint"));
