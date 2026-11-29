@@ -341,6 +341,7 @@ public sealed partial class SocialMatchingHttpPostgresTests
     {
         await using var f = await OpenAsync();
         var sender = await SeedAsync(f); var recipient = await SeedAsync(f);
+        var concurrentRecipient = await SeedAsync(f);
         await ReceivedGrants(f);
         using var host = new ReceivedEnabledHost(f);
         using var a = RepoProbeClient(host, sender); using var b = RepoProbeClient(host, recipient);
@@ -355,6 +356,17 @@ public sealed partial class SocialMatchingHttpPostgresTests
         await using var db = f.Database.Open();
         Assert.Equal(1, await db.Database.SqlQuery<int>($"SELECT count(*)::int AS \"Value\" FROM andril_social.social_interest_disclosures").SingleAsync());
         Assert.Equal((1L, 0L), await RelationshipCounts(f));
+        using var concurrentReader = RepoProbeClient(host, concurrentRecipient);
+        await SetPreferencesAsync(concurrentReader);
+        var acknowledgementDuringInterest = ActualAck(a);
+        var interestDuringAcknowledgement = RepoProbeLike(a, concurrentRecipient, evidence[0]);
+        await Task.WhenAll(acknowledgementDuringInterest, interestDuringAcknowledgement);
+        Assert.Equal(evidence[0], await acknowledgementDuringInterest);
+        await Expect(await interestDuringAcknowledgement, HttpStatusCode.OK);
+        Assert.Equal(sender.Profile, Assert.Single((await Json(await concurrentReader.GetAsync(ActualReceived)))
+            .GetProperty("items").EnumerateArray()).GetProperty("profileId").GetGuid());
+        Assert.Equal(2, await db.Database.SqlQuery<int>($"SELECT count(*)::int AS \"Value\" FROM andril_social.social_interest_disclosures").SingleAsync());
+        Assert.Equal((2L, 0L), await RelationshipCounts(f));
     }
 
     [LocalPostgresFact]
