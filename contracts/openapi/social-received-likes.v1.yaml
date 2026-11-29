@@ -1,0 +1,128 @@
+openapi: 3.0.3
+info:
+  title: ANDRIL Social Received Likes
+  version: 1.0.0
+  description: >-
+    Optional extension to social-matching.v1.yaml under decision
+    AND-M5-LEAD-RECEIVED-LIKES-20261129-01. Requires verified Social persistence,
+    EnableReceivedLikes, confirmed bearer identity and current eligible owned Social scope.
+    Free and Premium have equal access. Only genuinely new explicitly authorized positives
+    may be disclosed. Historical positives and negatives remain private. No chat or call authority.
+security:
+  - supabaseBearer: []
+paths:
+  /api/v1/social/relationships/disclosure-acknowledgements:
+    post:
+      operationId: acknowledgeSocialInterestDisclosure
+      description: >-
+        Explicitly acknowledge the current sender notice. Stable repeats in the same
+        current Social eligibility epoch return the same evidence. This operation alone
+        never authorizes an existing positive like for disclosure.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AcknowledgementRequest' }
+      responses:
+        '200':
+          description: Current owned acknowledgement with server-controlled timestamp.
+          headers:
+            Cache-Control:
+              schema: { type: string, enum: ['private, no-store'] }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Acknowledgement' }
+        '400': { $ref: '#/components/responses/InvalidRequest' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Denied' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /api/v1/social/relationships/received-likes:
+    get:
+      operationId: getSocialReceivedLikes
+      description: >-
+        Server resolves the recipient identity. Excludes historical or unauthorized likes,
+        negatives, previously passed profiles, active mutual connections, blocked,
+        restricted, inactive or ineligible profiles without revealing exclusion reasons.
+        Safety and eligibility changes invalidate stale authority. Ordering is likedAtUtc
+        descending then profileId descending. Cursors belong only to this list.
+      parameters:
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 50, default: 20 }
+        - name: cursor
+          in: query
+          description: Omit on the first page; pass nextCursor unchanged thereafter.
+          schema: { type: string, minLength: 34, maxLength: 34, pattern: '^[A-Za-z0-9_-]{34}$' }
+      responses:
+        '200':
+          description: Minimal authorized incoming positive cards, including a valid empty page.
+          headers:
+            Cache-Control:
+              schema: { type: string, enum: ['private, no-store'] }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ReceivedLikesPage' }
+        '400': { $ref: '#/components/responses/InvalidRequest' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Denied' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+components:
+  securitySchemes:
+    supabaseBearer: { type: http, scheme: bearer, bearerFormat: JWT }
+  schemas:
+    AcknowledgementRequest:
+      type: object
+      additionalProperties: false
+      required: [policyVersion, acknowledged]
+      properties:
+        policyVersion: { type: string, enum: [AND-M5-LEAD-RECEIVED-LIKES-20261129-01] }
+        acknowledged: { type: boolean, enum: [true] }
+    Acknowledgement:
+      type: object
+      additionalProperties: false
+      required: [acknowledgementId, policyVersion, acknowledgedAtUtc, notice]
+      properties:
+        acknowledgementId: { type: string, format: uuid }
+        policyVersion: { type: string, enum: [AND-M5-LEAD-RECEIVED-LIKES-20261129-01] }
+        acknowledgedAtUtc: { type: string, format: date-time, readOnly: true }
+        notice:
+          type: string
+          enum: ['Your new positive likes can be visible to their recipients when you explicitly authorize disclosure.']
+    ReceivedLike:
+      type: object
+      additionalProperties: false
+      required: [profileId, displayName, likedAtUtc]
+      properties:
+        profileId: { type: string, format: uuid }
+        displayName: { type: string }
+        likedAtUtc: { type: string, format: date-time }
+    ReceivedLikesPage:
+      type: object
+      additionalProperties: false
+      required: [items, nextCursor]
+      properties:
+        items: { type: array, maxItems: 50, items: { $ref: '#/components/schemas/ReceivedLike' } }
+        nextCursor: { type: string, nullable: true, minLength: 34, maxLength: 34 }
+    Problem:
+      type: object
+      properties:
+        title: { type: string }
+        status: { type: integer }
+  responses:
+    InvalidRequest:
+      description: Malformed pagination or missing, false, stale, foreign or invalid disclosure evidence.
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    Unauthenticated:
+      description: Confirmed bearer authentication is required.
+    Denied:
+      description: Owned eligible Social authority is denied; no peer exclusion reason is returned.
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    Unavailable:
+      description: Required authorization or persistence authority is unavailable; not an empty successful page.
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
