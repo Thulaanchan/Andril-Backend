@@ -17,7 +17,9 @@ namespace Andril.API.Controllers.Social;
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record SocialRecordInterestRequest(
     [property: JsonRequired] Guid TargetProfileId,
-    [property: JsonRequired] bool IsPositive);
+    [property: JsonRequired] bool IsPositive,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? DisclosureAcknowledgementId = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? DisclosurePolicyVersion = null);
 
 /// <summary>
 /// Privacy-safe response projected from a directional interest operation.
@@ -141,10 +143,23 @@ public sealed class SocialRelationshipsController : ControllerBase
 
         try
         {
-            var result = await _relationshipAccessService.RecordInterestAsync(
-                request.TargetProfileId,
-                request.IsPositive,
-                cancellationToken);
+            SocialRelationshipOperationResult result;
+            if (request.DisclosureAcknowledgementId.HasValue || request.DisclosurePolicyVersion is not null)
+            {
+                if (!request.IsPositive || !request.DisclosureAcknowledgementId.HasValue
+                    || string.IsNullOrWhiteSpace(request.DisclosurePolicyVersion))
+                    throw new ArgumentException("A positive action and current acknowledgement evidence are required.");
+                var disclosure = HttpContext.RequestServices.GetService<SocialReceivedLikesAccessService>()
+                    ?? throw new ArgumentException("Received Likes disclosure is not enabled.");
+                result = await disclosure.RecordPositiveAsync(request.TargetProfileId,
+                    request.DisclosureAcknowledgementId.Value, request.DisclosurePolicyVersion, cancellationToken);
+            }
+            else
+            {
+                // Legacy requests never infer acknowledgement or upgrade confidentiality.
+                result = await _relationshipAccessService.RecordInterestAsync(
+                    request.TargetProfileId, request.IsPositive, cancellationToken);
+            }
 
             var dto = new SocialRelationshipOperationResponseDto(
                 Success: result.Success,
