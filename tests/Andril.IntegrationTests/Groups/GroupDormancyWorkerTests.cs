@@ -4,6 +4,7 @@ using System.Threading.Tasks;
 using Andril.API.Integrations.Groups;
 using Andril.Groups.Entities;
 using Andril.Groups.Lifecycle;
+using Andril.Groups.Policies;
 using Microsoft.Extensions.Logging.Abstractions;
 using Xunit;
 
@@ -46,7 +47,7 @@ public sealed class GroupDormancyWorkerTests
         var logger = NullLogger<GroupDormancyWorker>.Instance;
         var worker = new GroupDormancyWorker(coordinator, logger, clock);
 
-        var scope = new GroupLifecycleScope(Guid.NewGuid(), new GroupModuleScope("social", (GroupKind)1));
+        var scope = new GroupLifecycleScope(Guid.NewGuid(), new GroupModuleScope("social", GroupKind.Zone));
         var snapshot = new GroupLifecycleSnapshot(scope, GroupLifecycleState.Active, 1);
 
         var result = worker.EvaluateGroup(snapshot, qualifyingMessages: 3);

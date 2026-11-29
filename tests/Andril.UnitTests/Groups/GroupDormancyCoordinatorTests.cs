@@ -1,6 +1,7 @@
 using System;
 using Andril.Groups.Entities;
 using Andril.Groups.Lifecycle;
+using Andril.Groups.Policies;
 using Xunit;
 
 namespace Andril.UnitTests.Groups;
@@ -18,7 +19,7 @@ public sealed class GroupDormancyCoordinatorTests
         DateTimeOffset? archivedAt = null,
         DateTimeOffset? recoveryExpiresAt = null)
     {
-        var scope = new GroupLifecycleScope(Guid.NewGuid(), new GroupModuleScope("social", (GroupKind)1));
+        var scope = new GroupLifecycleScope(Guid.NewGuid(), new GroupModuleScope("social", GroupKind.Zone));
         return new GroupLifecycleSnapshot(scope, state, 1, archivedAt, recoveryExpiresAt);
     }
 
