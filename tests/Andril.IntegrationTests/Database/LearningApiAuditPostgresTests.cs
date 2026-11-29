@@ -43,7 +43,7 @@ public sealed class LearningApiAuditPostgresTests
         }
         internal SharedGroupsHttpHost Host()=>new(Groups,learningPrivateCv:true,learningPortfolioRole:Groups.Role,learningImportRole:Role);
         public async ValueTask DisposeAsync()
-        {try{await basis.DisposeAsync();}finally{if(created){await using var db=await SocialLifecycleDatabase.OpenMaintenanceAsync();using var q=new NpgsqlCommandBuilder();await using var command=new NpgsqlCommand("DROP ROLE "+q.QuoteIdentifier(Role),db);await command.ExecuteNonQueryAsync();}}}
+        {try{if(created)await Groups.Database.DropRuntimeRoleAsync(Role);}finally{await basis.DisposeAsync();}}
     }
     [LocalPostgresFact]
     public async Task CvReopenAndTemplateSwitchPreserveSevenSectionsReviewedFieldsAndPrivateLegacyText()

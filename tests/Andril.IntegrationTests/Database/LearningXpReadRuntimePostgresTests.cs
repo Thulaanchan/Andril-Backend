@@ -46,8 +46,8 @@ public sealed class LearningXpReadRuntimePostgresTests
         }
         public async ValueTask DisposeAsync()
         {
-            try{await basis.DisposeAsync();}
-            finally{if(roleCreated){await using var db=await SocialLifecycleDatabase.OpenMaintenanceAsync();using var quote=new NpgsqlCommandBuilder();await using var command=new NpgsqlCommand("DROP ROLE "+quote.QuoteIdentifier(Role),db);await command.ExecuteNonQueryAsync();}}
+            try{if(roleCreated)await Groups.Database.DropRuntimeRoleAsync(Role);}
+            finally{await basis.DisposeAsync();}
         }
     }
     private static async Task Revoke(Fixture f,SharedGroupsDatabase.Actor actor)

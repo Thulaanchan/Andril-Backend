@@ -20,7 +20,7 @@ public static class LearningCvPersistence
         new IsolatedLearningCvRepository(new LearningOwnerDocumentTransaction(accounts, user, profiles, runtimeRole));
 }
 
-internal enum LearningPrivateDocument { Cv, Portfolio, Diary, OwnerActivities, XpRead, PeerActivities, Publications, ProjectImports, SetupRead }
+internal enum LearningPrivateDocument { Cv, Portfolio, Diary, OwnerActivities, XpRead, PeerActivities, Publications, ProjectImports, SetupRead, AiHistory }
 
 internal sealed class LearningOwnerDocumentTransaction(AccountsDbContext accounts, ICurrentUser user,
     IPrivateProfileService profiles, string runtimeRole, LearningPrivateDocument document = LearningPrivateDocument.Cv) : ILearningDocumentBoundary
@@ -42,6 +42,7 @@ internal sealed class LearningOwnerDocumentTransaction(AccountsDbContext account
             LearningPrivateDocument.Publications => "andril_learning.publications",
             LearningPrivateDocument.ProjectImports => "andril_learning.learning_project_import_reviews",
             LearningPrivateDocument.SetupRead => "andril_learning.learning_profile_revisions",
+            LearningPrivateDocument.AiHistory => "andril_ai.conversations",
             _ => throw new ArgumentOutOfRangeException(nameof(document))
         };
         if (!user.IsAuthenticated || user.UserId is not Guid subject || subject == Guid.Empty)
@@ -94,6 +95,14 @@ internal sealed class LearningOwnerDocumentTransaction(AccountsDbContext account
                                     to_regclass('andril_learning.learning_profile_revisions'),to_regclass('andril_learning.learning_skill_selections'),
                                     to_regclass('andril_learning.learning_personal_goals')) AND c.relrowsecurity AND c.relforcerowsecurity
                                     AND NOT pg_has_role(current_user,c.relowner,'MEMBER'))=3)
+                            AND (NOT {document==LearningPrivateDocument.AiHistory} OR
+                                (SELECT count(*) FROM pg_class c WHERE c.oid IN (
+                                    to_regclass('andril_ai.conversations'),to_regclass('andril_ai.messages'))
+                                    AND c.relrowsecurity AND c.relforcerowsecurity AND row_security_active(c.oid)
+                                    AND NOT pg_has_role(current_user,c.relowner,'MEMBER')
+                                    AND has_table_privilege(current_user,c.oid,'SELECT')
+                                    AND NOT has_any_column_privilege(current_user,c.oid,'INSERT,UPDATE,REFERENCES')
+                                    AND NOT has_table_privilege(current_user,c.oid,'DELETE,TRUNCATE,TRIGGER'))=2)
                             AND NOT EXISTS(SELECT FROM pg_proc p JOIN pg_roles o ON o.oid=p.proowner
                                 WHERE (p.oid IN (to_regprocedure('andril_learning.lock_cv_owner(uuid,uuid)'),
                                     to_regprocedure('andril_learning.lock_learning_owners(uuid,uuid,uuid)'),
