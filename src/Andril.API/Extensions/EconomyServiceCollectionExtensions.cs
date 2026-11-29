@@ -16,19 +16,26 @@ public static class EconomyServiceCollectionExtensions
 {
     public static IServiceCollection AddEconomy(this IServiceCollection services, IConfiguration configuration)
     {
-        services.TryAddSingleton(TimeProvider.System);
-
         // Virtual Gift Catalog
         services.AddSingleton<IVirtualGiftCatalog, ConfiguredVirtualGiftCatalog>();
         services.AddScoped<IVirtualGiftService, VirtualGiftService>();
 
         // Wallet & Ledger
-        services.AddScoped<IWalletAccountResolver, AccountBackedWalletAccountResolver>();
         services.AddScoped<ICoinWalletRepository, PostgresCoinWalletRepository>();
         services.AddScoped<ICoinWalletService, CoinWalletService>();
 
         // Exception Handling
         services.AddExceptionHandler<EconomyExceptionHandler>();
+
+        return services.AddWalletReadPersistence(configuration);
+    }
+
+    // Shared persistence/account binding only; no legacy wallet writer, gift,
+    // payment, entitlement or authoritative eligibility service is activated.
+    internal static IServiceCollection AddWalletReadPersistence(this IServiceCollection services, IConfiguration configuration)
+    {
+        services.TryAddSingleton(TimeProvider.System);
+        services.TryAddScoped<IWalletAccountResolver, AccountBackedWalletAccountResolver>();
 
         // Persistence DbContext (optional connection string fallback to main Accounts connection string if not explicitly set)
         services.AddDbContext<EconomyDbContext>(options =>

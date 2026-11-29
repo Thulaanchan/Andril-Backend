@@ -24,13 +24,29 @@ internal static class Phase04FinancialApi
     }
     internal static void MapPhase04Finance(this IEndpointRouteBuilder routes)
     {
-        var group = routes.MapGroup("/api/v1/economy").RequireAuthorization().WithTags("M2 finance opt-in")
+        var group = CreateFinancialGroup(routes);
+        MapWalletBalance(group);
+        MapRemainingFinance(group);
+    }
+
+    // Main startup can compose the existing balance handler without activating
+    // payment, settlement, coverage, billing or renewal operations.
+    internal static RouteHandlerBuilder MapPhase04WalletBalance(this IEndpointRouteBuilder routes) =>
+        MapWalletBalance(CreateFinancialGroup(routes));
+
+    private static RouteGroupBuilder CreateFinancialGroup(IEndpointRouteBuilder routes) =>
+        routes.MapGroup("/api/v1/economy").RequireAuthorization().WithTags("M2 finance opt-in")
             .ProducesProblem(400).ProducesProblem(401).ProducesProblem(403)
             .ProducesProblem(409).ProducesProblem(503);
+
+    private static RouteHandlerBuilder MapWalletBalance(RouteGroupBuilder group) =>
         group.MapGet("/wallet", (Func<HttpContext, Task<IResult>>)((HttpContext h) => Run(h, async (account, subject, store) =>
         {
             return await store.ReadWalletAsync(account, h.RequestAborted);
         }))).Produces<FinancialBalance>();
+
+    private static void MapRemainingFinance(RouteGroupBuilder group)
+    {
         group.MapGet("/wallet/history", (HttpContext h, int? limit, int? offset) => Run(h, async (account, subject, store) =>
             await store.ReadFinancialHistoryAsync(account, limit ?? 20, offset ?? 0, h.RequestAborted))).Produces<IReadOnlyList<CoinTransactionReceipt>>();
         foreach (var kind in Enum.GetValues<SettlementKind>())
