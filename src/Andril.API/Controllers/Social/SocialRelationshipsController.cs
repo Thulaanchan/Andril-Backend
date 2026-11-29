@@ -1,4 +1,6 @@
+using Andril.Social.Interfaces;
 using System;
+using System.Text.Json.Serialization;
 using System.Threading;
 using System.Threading.Tasks;
 using Andril.API.Authorization.Social;
@@ -12,9 +14,10 @@ namespace Andril.API.Controllers.Social;
 /// <summary>
 /// Request payload for recording caller directional dating interest toward a target candidate profile.
 /// </summary>
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record SocialRecordInterestRequest(
-    Guid TargetProfileId,
-    bool IsPositive);
+    [property: JsonRequired] Guid TargetProfileId,
+    [property: JsonRequired] bool IsPositive);
 
 /// <summary>
 /// Privacy-safe response projected from a directional interest operation.
@@ -42,6 +45,14 @@ public sealed record SocialRevocationResponseDto(
     bool Success,
     bool MatchRevoked);
 
+public sealed record SocialSentLike(Guid ProfileId, string DisplayName, DateTime LikedAtUtc);
+
+public sealed record SocialSentLikesPage(IReadOnlyList<SocialSentLike> Items, string? NextCursor);
+
+public sealed record SocialMutualConnection(Guid ProfileId, string DisplayName, Guid MatchId, DateTime MatchedAtUtc);
+
+public sealed record SocialMutualConnectionsPage(IReadOnlyList<SocialMutualConnection> Items, string? NextCursor);
+
 /// <summary>
 /// Controller for authorized Social dating relationship operations: interest recording,
 /// privacy-preserving status inspection, and mutual-match revocation (CF-20).
@@ -51,6 +62,8 @@ public sealed record SocialRevocationResponseDto(
 [ApiController]
 [Authorize]
 [NonController]
+[SocialMatchingErrors]
+[ProducesResponseType<ProblemDetails>(StatusCodes.Status503ServiceUnavailable)]
 [Route("api/v1/social/relationships")]
 public sealed class SocialRelationshipsController : ControllerBase
 {
@@ -61,12 +74,51 @@ public sealed class SocialRelationshipsController : ControllerBase
         _relationshipAccessService = relationshipAccessService ?? throw new ArgumentNullException(nameof(relationshipAccessService));
     }
 
+    [HttpGet("sent-likes")]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    [ProducesResponseType<SocialSentLikesPage>(StatusCodes.Status200OK)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status403Forbidden)]
+    public async Task<ActionResult<SocialSentLikesPage>> GetSentLikes([FromQuery] int? limit, [FromQuery] string? cursor,
+        [FromServices] SocialRelationshipListAccessService lists, CancellationToken cancellationToken)
+    {
+        var page = await lists.ListAsync(SocialRelationshipList.SentLikes, PageLimit(limit), PageCursor(cursor), cancellationToken);
+        return Ok(new SocialSentLikesPage(page.Items.Select(entry =>
+            new SocialSentLike(entry.PeerProfileId, entry.DisplayName, entry.RecordedAtUtc)).ToArray(), page.NextCursor));
+    }
+
+    [HttpGet("mutual-connections")]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    [ProducesResponseType<SocialMutualConnectionsPage>(StatusCodes.Status200OK)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status403Forbidden)]
+    public async Task<ActionResult<SocialMutualConnectionsPage>> GetMutualConnections([FromQuery] int? limit, [FromQuery] string? cursor,
+        [FromServices] SocialRelationshipListAccessService lists, CancellationToken cancellationToken)
+    {
+        var page = await lists.ListAsync(SocialRelationshipList.MutualConnections, PageLimit(limit), PageCursor(cursor), cancellationToken);
+        return Ok(new SocialMutualConnectionsPage(page.Items.Select(entry =>
+            new SocialMutualConnection(entry.PeerProfileId, entry.DisplayName,
+                entry.MatchId ?? throw new InvalidOperationException("Missing active match identifier."), entry.RecordedAtUtc)).ToArray(), page.NextCursor));
+    }
+
+    private int PageLimit(int? limit) =>
+        Request.Query.TryGetValue("limit", out var values) && (values.Count != 1 || limit is null)
+            ? throw new ArgumentException("Invalid page limit.")
+            : limit ?? ISocialRelationshipListRepository.DefaultPageSize;
+
+    private string? PageCursor(string? cursor) =>
+        Request.Query.TryGetValue("cursor", out var values) && (values.Count != 1 || cursor is null)
+            ? throw new ArgumentException("Invalid page cursor.")
+            : cursor;
+
     /// <summary>
     /// Records the authenticated caller's directional interest toward a target candidate.
     /// Conditionally establishes an atomic mutual match when reciprocal positive interest exists.
     /// Never reveals unreciprocated decisions.
     /// </summary>
-    [HttpPost("interest")]
+    [HttpPost("interest"), StrictSocialJson]
     [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
     [ProducesResponseType<SocialRelationshipOperationResponseDto>(StatusCodes.Status200OK)]
     [ProducesResponseType<ProblemDetails>(StatusCodes.Status400BadRequest)]
@@ -120,7 +172,7 @@ public sealed class SocialRelationshipsController : ControllerBase
                 Detail = "The relationship interest operation could not be completed with the provided parameters."
             });
         }
-        catch (InvalidOperationException)
+        catch (InvalidOperationException error) when (!SocialMatchingErrorsAttribute.IsDatabaseUnavailable(error))
         {
             return BadRequest(new ProblemDetails
             {
@@ -187,7 +239,7 @@ public sealed class SocialRelationshipsController : ControllerBase
                 Detail = "The relationship status operation could not be completed with the provided parameters."
             });
         }
-        catch (InvalidOperationException)
+        catch (InvalidOperationException error) when (!SocialMatchingErrorsAttribute.IsDatabaseUnavailable(error))
         {
             return BadRequest(new ProblemDetails
             {
@@ -253,7 +305,7 @@ public sealed class SocialRelationshipsController : ControllerBase
                 Detail = "The relationship revocation operation could not be completed with the provided parameters."
             });
         }
-        catch (InvalidOperationException)
+        catch (InvalidOperationException error) when (!SocialMatchingErrorsAttribute.IsDatabaseUnavailable(error))
         {
             return BadRequest(new ProblemDetails
             {
