@@ -49,7 +49,7 @@ public sealed class LearningModelPostgresTests
         const string identityInventory = "SELECT string_agg(tablename, ',' ORDER BY tablename) FROM pg_tables WHERE schemaname='andril_identity'";
         var before = await Scalar(connection, identityInventory);
         Assert.NotEmpty(before);
-        Assert.Equal(new[] { "20261125100000_LearningDurableRevisions", "20261126090000_LearningCvPersistence", "20261126110000_LearningPortfolioPersistence", "20261126140000_LearningProjectImport", "20261129060000_LearningSetupReadForceRls" }, db.Database.GetMigrations());
+        Assert.Equal(new[] { "20261125100000_LearningDurableRevisions", "20261126090000_LearningCvPersistence", "20261126110000_LearningPortfolioPersistence", "20261126140000_LearningProjectImport", "20261129060000_LearningSetupReadForceRls", "20261129121000_LearningMutationReceiptsForceRls" }, db.Database.GetMigrations());
         var ddl = db.Database.GenerateCreateScript();
         await using (var transaction = await connection.BeginTransactionAsync())
         {

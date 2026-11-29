@@ -15,7 +15,7 @@ public static class ControlledLearningSetupEndpoints
     public const string Root = "/api/v1/learning/setup";
 
     /// <summary>API-owned registration keeps OpenAPI source generation in the Web project.
-    /// Explicit controlled-host composition only; production Program remains unchanged.</summary>
+    /// Used by controlled hosts and explicit, default-off production Setup composition.</summary>
     public static IServiceCollection AddControlledLearningSetupOpenApi(this IServiceCollection services)
     {
         services.AddOpenApi(options =>
@@ -55,6 +55,12 @@ public static class ControlledLearningSetupEndpoints
         var group = app.MapGroup(Root).RequireAuthorization();
         group.MapGet("", Read).WithName("ControlledLearningSetupRead")
             .Produces<LearningSetupResponse>().ProducesProblem(403).ProducesProblem(503);
+        app.MapLearningSetupCommands();
+    }
+
+    internal static void MapLearningSetupCommands(this WebApplication app)
+    {
+        var group=app.MapGroup(Root).RequireAuthorization();
         group.MapPut("/selections", UpdateSelections).WithName("ControlledLearningSetupSelections")
             .Accepts<LearningSelectionUpdateRequest>("application/json").Produces(204).ProducesProblem(400).ProducesProblem(403).ProducesProblem(409).ProducesProblem(503);
         group.MapPost("/goals", CreateGoal).WithName("ControlledLearningSetupGoalCreate")
