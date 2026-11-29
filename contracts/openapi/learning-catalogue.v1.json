@@ -1,0 +1,492 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Learning catalogue, Setup commands and Home",
+    "version": "1.0.0",
+    "description": "Opt-in authenticated Learning catalogue reads. No production skill publication or administrator grant is implied."
+  },
+  "security": [
+    {
+      "supabaseBearer": []
+    }
+  ],
+  "paths": {
+    "/api/v1/learning/catalogue/skills": {
+      "get": {
+        "operationId": "LearningCatalogueSkillsV1",
+        "responses": {
+          "200": {
+            "description": "Current complete revision, approved active skills and their categories only. Cache-Control: no-store.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LearningCatalogueResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Current Learning ownership, eligibility or policy denied"
+          },
+          "503": {
+            "description": "No current publication or unavailable authority/storage"
+          }
+        }
+      }
+    },
+    "/api/learning/home": {
+      "get": {
+        "operationId": "LearningHomePersistedRead",
+        "responses": {
+          "200": {
+            "description": "Authorized persisted Home; no-store",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LearningHomeResult"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Denied or incomplete setup"
+          },
+          "503": {
+            "description": "Catalogue, storage or authority unavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/learning/setup/selections": {
+      "put": {
+        "operationId": "ControlledLearningSetupSelections",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "description": "Mutation intent only; no automatic replay"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LearningSelectionUpdateRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Known committed; no body"
+          },
+          "400": {
+            "description": "Malformed request or invalid selection/goal"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Current Learning authority denied"
+          },
+          "409": {
+            "description": "Stale revision, duplicate operation or commit unknown; do not replay"
+          },
+          "503": {
+            "description": "Catalogue, storage or authority unavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/learning/setup/goals": {
+      "post": {
+        "operationId": "ControlledLearningSetupGoalCreate",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "description": "Mutation intent only; no automatic replay"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LearningGoalUpdateRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Known committed; no body"
+          },
+          "400": {
+            "description": "Malformed request or invalid selection/goal"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Current Learning authority denied"
+          },
+          "409": {
+            "description": "Stale revision, duplicate operation or commit unknown; do not replay"
+          },
+          "503": {
+            "description": "Catalogue, storage or authority unavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/learning/setup/goals/{goalId}": {
+      "put": {
+        "operationId": "ControlledLearningSetupGoalEdit",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "description": "Mutation intent only; no automatic replay"
+          },
+          {
+            "name": "goalId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LearningGoalUpdateRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Known committed; no body"
+          },
+          "400": {
+            "description": "Malformed request or invalid selection/goal"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Current Learning authority denied"
+          },
+          "409": {
+            "description": "Stale revision, duplicate operation or commit unknown; do not replay"
+          },
+          "503": {
+            "description": "Catalogue, storage or authority unavailable"
+          }
+        }
+      },
+      "delete": {
+        "operationId": "ControlledLearningSetupGoalRemove",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "description": "Mutation intent only; no automatic replay"
+          },
+          {
+            "name": "goalId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LearningRevisionRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Known committed; no body"
+          },
+          "400": {
+            "description": "Malformed request or invalid selection/goal"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Current Learning authority denied"
+          },
+          "409": {
+            "description": "Stale revision, duplicate operation or commit unknown; do not replay"
+          },
+          "503": {
+            "description": "Catalogue, storage or authority unavailable"
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "supabaseBearer": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "JWT"
+      }
+    },
+    "schemas": {
+      "LearningCatalogueCategoryDto": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "categoryId",
+          "name"
+        ],
+        "properties": {
+          "categoryId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
+          }
+        }
+      },
+      "LearningCatalogueSkillDto": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "skillId",
+          "categoryId",
+          "name"
+        ],
+        "properties": {
+          "skillId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "categoryId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
+          }
+        }
+      },
+      "LearningCatalogueResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "revision",
+          "categories",
+          "skills"
+        ],
+        "properties": {
+          "revision": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "categories": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LearningCatalogueCategoryDto"
+            }
+          },
+          "skills": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LearningCatalogueSkillDto"
+            }
+          }
+        }
+      },
+      "LearningSelectionUpdateRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "expectedRevision",
+          "teachingSkills",
+          "learningSkills"
+        ],
+        "properties": {
+          "expectedRevision": {
+            "type": "string"
+          },
+          "teachingSkills": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          "learningSkills": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        }
+      },
+      "LearningGoalUpdateRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "expectedRevision",
+          "text"
+        ],
+        "properties": {
+          "expectedRevision": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          }
+        }
+      },
+      "LearningRevisionRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "expectedRevision"
+        ],
+        "properties": {
+          "expectedRevision": {
+            "type": "string"
+          }
+        }
+      },
+      "LearningHomeSkill": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "skillId",
+          "kind"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "skillId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "kind": {
+            "type": "integer",
+            "enum": [
+              1,
+              2
+            ]
+          }
+        }
+      },
+      "LearningHomeGoal": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "text"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "text": {
+            "type": "string"
+          }
+        }
+      },
+      "LearningHomeView": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "revision",
+          "skills",
+          "goals"
+        ],
+        "properties": {
+          "revision": {
+            "type": "string"
+          },
+          "skills": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LearningHomeSkill"
+            }
+          },
+          "goals": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LearningHomeGoal"
+            }
+          }
+        }
+      },
+      "LearningHomeResult": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "state",
+          "home"
+        ],
+        "properties": {
+          "state": {
+            "type": "integer",
+            "enum": [
+              1
+            ]
+          },
+          "home": {
+            "$ref": "#/components/schemas/LearningHomeView"
+          }
+        }
+      }
+    }
+  }
+}

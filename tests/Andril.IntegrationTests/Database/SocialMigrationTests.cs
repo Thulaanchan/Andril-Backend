@@ -23,6 +23,7 @@ public sealed class SocialMigrationTests
     private const string SocialPersonalityEvidenceMigrationName = "20261128022353_SocialPersonalityEvidence";
     private const string SocialContextualConsentMigrationName = "20261128023415_SocialContextualConsent";
     private const string SocialContextualConsentModuleEpochsMigrationName = "20261128025149_SocialContextualConsentModuleEpochs";
+    private const string ReceivedLikesDisclosureMigrationName = "20261129040000_ReceivedLikesDisclosure";
     private static readonly string[] ExpectedTables = ["social_questionnaire_answers", "social_questionnaire_responses"];
 
     [Fact]
@@ -31,7 +32,7 @@ public sealed class SocialMigrationTests
         using var context = new SocialDbContextFactory().CreateDbContext([]);
         var migrations = context.Database.GetMigrations().ToArray();
 
-        Assert.Equal(new[] { InitialMigrationName, LifecycleMigrationName, RelationshipMigrationName, PreferencesMigrationName, SafetyMigrationName, MatchingMigrationName, SocialInterestCatalogueMigrationName, SocialPersonalityEvidenceMigrationName, SocialContextualConsentMigrationName, SocialContextualConsentModuleEpochsMigrationName }, migrations);
+        Assert.Equal(new[] { InitialMigrationName, LifecycleMigrationName, RelationshipMigrationName, PreferencesMigrationName, SafetyMigrationName, MatchingMigrationName, SocialInterestCatalogueMigrationName, SocialPersonalityEvidenceMigrationName, SocialContextualConsentMigrationName, SocialContextualConsentModuleEpochsMigrationName, ReceivedLikesDisclosureMigrationName }, migrations);
         Assert.NotNull(context.GetService<IMigrationsAssembly>().ModelSnapshot);
         Assert.False(context.Database.HasPendingModelChanges());
     }
@@ -109,7 +110,7 @@ public sealed class SocialMigrationTests
         await context.Database.MigrateAsync();
 
         var applied = (await context.Database.GetAppliedMigrationsAsync()).ToArray();
-        Assert.Equal(new[] { InitialMigrationName, LifecycleMigrationName, RelationshipMigrationName, PreferencesMigrationName, SafetyMigrationName, MatchingMigrationName, SocialInterestCatalogueMigrationName, SocialPersonalityEvidenceMigrationName, SocialContextualConsentMigrationName, SocialContextualConsentModuleEpochsMigrationName }, applied);
+        Assert.Equal(new[] { InitialMigrationName, LifecycleMigrationName, RelationshipMigrationName, PreferencesMigrationName, SafetyMigrationName, MatchingMigrationName, SocialInterestCatalogueMigrationName, SocialPersonalityEvidenceMigrationName, SocialContextualConsentMigrationName, SocialContextualConsentModuleEpochsMigrationName, ReceivedLikesDisclosureMigrationName }, applied);
 
         // 2. Verify expected schema objects exist in andril_social without disposing EF Core-owned connection
         var conn = context.Database.GetDbConnection();
@@ -144,6 +145,10 @@ public sealed class SocialMigrationTests
             Assert.Contains("social_interest_catalogue", tables);
             Assert.Contains("social_interest_selection_state", tables);
             Assert.Contains("social_interest_selections", tables);
+            Assert.Contains("received_like_legacy_pairs", tables);
+            Assert.Contains("social_pass_history", tables);
+            Assert.Contains("social_disclosure_acknowledgements", tables);
+            Assert.Contains("social_interest_disclosures", tables);
         }
         finally
         {

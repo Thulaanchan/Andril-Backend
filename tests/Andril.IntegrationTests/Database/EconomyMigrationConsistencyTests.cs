@@ -51,9 +51,9 @@ public sealed class EconomyMigrationConsistencyTests
     {
         using var db = new EconomyDbContextFactory().CreateDbContext([]);
         var assembly = db.GetService<IMigrationsAssembly>();
-        Assert.Equal("20261126160000_InitialEconomy", Assert.Single(assembly.Migrations).Key);
+        Assert.Equal(new[] { "20261126160000_InitialEconomy", "20261129010000_Phase04FinancialJournals" }, assembly.Migrations.Keys);
         Assert.False(db.Database.HasPendingModelChanges());
-        var migration = assembly.CreateMigration(assembly.Migrations.Single().Value,
+        var migration = assembly.CreateMigration(assembly.Migrations["20261129010000_Phase04FinancialJournals"],
             db.Database.ProviderName!);
         var target = db.GetService<IModelRuntimeInitializer>().Initialize(
             migration.TargetModel, designTime: true);
@@ -67,7 +67,7 @@ public sealed class EconomyMigrationConsistencyTests
     {
         using var db = new EconomyDbContextFactory().CreateDbContext([]);
         var assembly = db.GetService<IMigrationsAssembly>();
-        var migration = assembly.CreateMigration(assembly.Migrations.Single().Value,
+        var migration = assembly.CreateMigration(assembly.Migrations["20261126160000_InitialEconomy"],
             db.Database.ProviderName!);
         var current = db.GetService<IDesignTimeModel>().Model;
         var expected = db.GetService<IMigrationsModelDiffer>()
@@ -80,9 +80,13 @@ public sealed class EconomyMigrationConsistencyTests
             .Concat(table.CheckConstraints.OrderBy(c => c.Name).Select(c =>
                 $"check:{c.Name}:{c.Sql}"))
             .Concat(table.ForeignKeys.OrderBy(f => f.Name).Select(f =>
-                $"fk:{f.Name}:{string.Join(",", f.Columns)}:{f.PrincipalSchema}:{f.PrincipalTable}:{string.Join(",", f.PrincipalColumns ?? [])}:{f.OnDelete}")));
+                $"fk:{f.Name}:{string.Join(",", f.Columns)}:{f.PrincipalSchema}:{f.PrincipalTable}:{string.Join(",", f.PrincipalColumns ?? [])}:{(table.Name == "coin_wallets" ? ReferentialAction.Cascade : f.OnDelete)}")));
         static string IndexShape(CreateIndexOperation index) =>
             $"{index.Schema}:{index.Table}:{index.Name}:{index.IsUnique}:{string.Join(",", index.Columns)}:{index.Filter}";
+        // The forward Phase04 migration changes only wallet ownership deletion to Restrict.
+        Assert.Equal(DeleteBehavior.Restrict, current.FindEntityType(typeof(Andril.Economy.Wallet.CoinWallet))!.GetForeignKeys().Single().DeleteBehavior);
+        Assert.Equal(ReferentialAction.Cascade, migration.UpOperations.OfType<CreateTableOperation>()
+            .Single(table => table.Name == "coin_wallets").ForeignKeys.Single().OnDelete);
         Assert.Equal(expected.OfType<CreateTableOperation>().Select(TableShape).OrderBy(s => s),
             migration.UpOperations.OfType<CreateTableOperation>().Select(TableShape).OrderBy(s => s));
         Assert.Equal(expected.OfType<CreateIndexOperation>().Select(IndexShape).OrderBy(s => s),
@@ -94,7 +98,7 @@ public sealed class EconomyMigrationConsistencyTests
     {
         using var db = new EconomyDbContextFactory().CreateDbContext([]);
         var assembly = db.GetService<IMigrationsAssembly>();
-        var migration = assembly.CreateMigration(assembly.Migrations.Single().Value,
+        var migration = assembly.CreateMigration(assembly.Migrations["20261126160000_InitialEconomy"],
             db.Database.ProviderName!);
         Assert.All(migration.DownOperations, operation => Assert.IsType<DropTableOperation>(operation));
         var drops = migration.DownOperations.Cast<DropTableOperation>().ToArray();

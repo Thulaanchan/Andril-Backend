@@ -50,8 +50,8 @@ public sealed class LearningOwnerActivitiesRuntimePostgresTests
         }
         public async ValueTask DisposeAsync()
         {
-            try{await basis.DisposeAsync();}
-            finally{if(roleCreated){await using var maintenance=await SocialLifecycleDatabase.OpenMaintenanceAsync();using var quoting=new NpgsqlCommandBuilder();await using var drop=new NpgsqlCommand("DROP ROLE "+quoting.QuoteIdentifier(Role),maintenance);await drop.ExecuteNonQueryAsync();}}
+            try{if(roleCreated)await Groups.Database.DropRuntimeRoleAsync(Role);}
+            finally{await basis.DisposeAsync();}
         }
     }
     private static CreateLearningActivityRequest Request()=>new(SkillIds:[Guid.NewGuid()]);

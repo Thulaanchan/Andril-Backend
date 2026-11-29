@@ -4,6 +4,10 @@ namespace Andril.API.Authentication;
 
 internal sealed record ConfirmedIdentityFeature(Guid Subject);
 
+// Explicitly composed routes outside the existing prefixes use the same
+// verifier, request quota and no-store boundary. HTTP callers cannot set metadata.
+internal sealed record ConfirmedIdentityRequired;
+
 public sealed class OnboardingIdentity(IHttpContextAccessor accessor) : IOnboardingIdentity
 {
     public bool IsConfirmedFor(Guid subject) => subject != Guid.Empty
@@ -12,6 +16,9 @@ public sealed class OnboardingIdentity(IHttpContextAccessor accessor) : IOnboard
 
 internal static class IdentityProtectedRoutes
 {
+    internal static bool Contains(HttpContext context) => Contains(context.Request.Path)
+        || context.GetEndpoint()?.Metadata.GetMetadata<ConfirmedIdentityRequired>() is not null;
+
     internal static bool IsOnboarding(PathString path) =>
         path.StartsWithSegments("/api/v1/onboarding", StringComparison.OrdinalIgnoreCase);
 
@@ -20,6 +27,7 @@ internal static class IdentityProtectedRoutes
         || path.StartsWithSegments("/api/v1/social", StringComparison.OrdinalIgnoreCase)
         || path.StartsWithSegments("/api/v1/groups", StringComparison.OrdinalIgnoreCase)
         || path.StartsWithSegments("/api/v1/learning", StringComparison.OrdinalIgnoreCase)
+        || path.StartsWithSegments("/api/v1/ai/learning", StringComparison.OrdinalIgnoreCase)
         || path.StartsWithSegments("/api/learning/classrooms", StringComparison.OrdinalIgnoreCase)
         || path.StartsWithSegments("/api/learning/cvs", StringComparison.OrdinalIgnoreCase)
         || path.StartsWithSegments("/api/learning/portfolios", StringComparison.OrdinalIgnoreCase)

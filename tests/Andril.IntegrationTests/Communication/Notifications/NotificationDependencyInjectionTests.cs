@@ -142,4 +142,24 @@ public sealed class NotificationDependencyInjectionTests
         Assert.NotNull(result);
         Assert.Empty(result);
     }
+
+    [Fact]
+    public void UsePostgresNotificationRepository_ReplacesDenyAllWithPostgresRepository()
+    {
+        var services = new ServiceCollection();
+        services.AddNotifications();
+        services.UsePostgresNotificationRepository();
+
+        var repository = Assert.Single(
+            services,
+            x => x.ServiceType == typeof(INotificationRepository));
+
+        Assert.Equal(
+            typeof(Andril.Persistence.Repositories.Communication.PostgresNotificationRepository),
+            repository.ImplementationType);
+
+        Assert.Equal(
+            ServiceLifetime.Scoped,
+            repository.Lifetime);
+    }
 }

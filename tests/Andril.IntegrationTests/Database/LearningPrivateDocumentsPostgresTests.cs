@@ -59,14 +59,10 @@ public sealed class LearningPrivateDocumentsPostgresTests
         }
         public async ValueTask DisposeAsync()
         {
-            try{await basis.DisposeAsync();}
+            try{foreach(var role in roles)await Groups.Database.DropRuntimeRoleAsync(role);}
             finally
             {
-                if(roles.Count>0)
-                {
-                    await using var maintenance=await SocialLifecycleDatabase.OpenMaintenanceAsync();using var quoting=new NpgsqlCommandBuilder();
-                    await using var command=new NpgsqlCommand("DROP ROLE "+string.Join(',',roles.Select(quoting.QuoteIdentifier)),maintenance);await command.ExecuteNonQueryAsync();
-                }
+                await basis.DisposeAsync();
             }
         }
     }

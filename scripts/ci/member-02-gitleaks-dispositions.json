@@ -152,5 +152,33 @@
     "classification": "synthetic-fixture",
     "evidence": "The marker is confined to the injected ArgumentException in the Group controller concealment regression, which asserts omission from response detail and JSON.",
     "decision": "AND-M5-M2-M6-FIX03-FINAL-AUTH-20261128"
+  },
+  {
+    "commit": "326f9ababf98ee007f227e941ff2bd0396480235",
+    "introducingCommit": "326f9ababf98ee007f227e941ff2bd0396480235",
+    "rule": "generic-api-key",
+    "path": "tests/Andril.SecurityTests/Authentication/M2ApiInventoryAcceptanceTests.cs",
+    "line": 83,
+    "endLine": 83,
+    "startColumn": 87,
+    "endColumn": 127,
+    "fingerprint": "326f9ababf98ee007f227e941ff2bd0396480235:tests/Andril.SecurityTests/Authentication/M2ApiInventoryAcceptanceTests.cs:generic-api-key:83",
+    "classification": "false-positive",
+    "evidence": "SEC01-E01 / D01",
+    "decision": "AND-M6-M2-PHASE05-SEC01-D01-D04-FINAL-ACCEPTANCE-20261129"
+  },
+  {
+    "commit": "326f9ababf98ee007f227e941ff2bd0396480235",
+    "introducingCommit": "326f9ababf98ee007f227e941ff2bd0396480235",
+    "rule": "generic-api-key",
+    "path": "tests/Andril.SecurityTests/Authentication/M2ApiInventoryAcceptanceTests.cs",
+    "line": 124,
+    "endLine": 124,
+    "startColumn": 18,
+    "endColumn": 58,
+    "fingerprint": "326f9ababf98ee007f227e941ff2bd0396480235:tests/Andril.SecurityTests/Authentication/M2ApiInventoryAcceptanceTests.cs:generic-api-key:124",
+    "classification": "false-positive",
+    "evidence": "SEC01-E02 / D02",
+    "decision": "AND-M6-M2-PHASE05-SEC01-D01-D04-FINAL-ACCEPTANCE-20261129"
   }
 ]

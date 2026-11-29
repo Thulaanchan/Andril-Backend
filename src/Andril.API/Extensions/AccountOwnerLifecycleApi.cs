@@ -27,7 +27,9 @@ internal static class AccountOwnerLifecycleApi
 
     internal static void MapAccountOwnerLifecycle(this IEndpointRouteBuilder routes)
     {
-        var group = routes.MapGroup("/api/v1/account/lifecycle").RequireAuthorization();
+        var group = routes.MapGroup("/api/v1/account/lifecycle").RequireAuthorization().WithTags("M2 account lifecycle opt-in")
+            .ProducesProblem(400).ProducesProblem(401).ProducesProblem(403)
+            .ProducesProblem(409).ProducesProblem(503);
         group.MapGet("", async (HttpContext context) =>
         {
             context.Response.Headers.CacheControl = "no-store";
@@ -39,7 +41,7 @@ internal static class AccountOwnerLifecycleApi
             }
             catch (Exception error) when (error is AccountOwnerLifecycleException or DbException or TimeoutException)
             { return Failure(error); }
-        });
+        }).Produces<AccountOwnerLifecycleResponse>();
         foreach (var operation in Enum.GetValues<AccountOwnerOperation>())
         {
             group.MapPost("/" + operation.ToString().ToLowerInvariant(), async (HttpContext context, AccountOwnerLifecycleRequest request) =>
@@ -53,7 +55,7 @@ internal static class AccountOwnerLifecycleApi
                 }
                 catch (Exception error) when (error is AccountOwnerLifecycleException or DbException or TimeoutException)
                 { return Failure(error); }
-            });
+            }).Produces<AccountOwnerLifecycleResponse>();
         }
     }
 
@@ -64,10 +66,7 @@ internal static class AccountOwnerLifecycleApi
             ? subject : throw new AccountOwnerLifecycleException(AccountOwnerLifecycleDenial.AuthenticationRequired);
     }
 
-    private static IResult Project(AccountOwnerLifecycleResult result) => Results.Ok(new
-    {
-        state = result.State.ToString().ToLowerInvariant(), revision = result.Revision, changedAtUtc = result.ChangedAtUtc
-    });
+    private static IResult Project(AccountOwnerLifecycleResult result) => Results.Ok(new AccountOwnerLifecycleResponse(result.State.ToString().ToLowerInvariant(), result.Revision, result.ChangedAtUtc));
 
     internal static IResult Failure(Exception error)
     {
@@ -106,3 +105,5 @@ internal sealed class ActiveAccountOwnerFilter : IEndpointFilter
         return await next(context);
     }
 }
+
+internal sealed record AccountOwnerLifecycleResponse(string State, long Revision, DateTimeOffset ChangedAtUtc);

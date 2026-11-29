@@ -60,7 +60,7 @@ public sealed class LearningPublicationsPostgresTests
                 return await db.Database.SqlQuery<Guid?>($"SELECT andril_learning.published_target_account({profile.ProfileId},{mentor.Profile},2,{offer},'fixture-terms-v1','fixture-privacy-v1') AS \"Value\"").SingleAsync();},CancellationToken.None);
         }
         public async ValueTask DisposeAsync()
-        {try{await basis.DisposeAsync();}finally{if(roleCreated){await using var db=await SocialLifecycleDatabase.OpenMaintenanceAsync();using var q=new NpgsqlCommandBuilder();await using var drop=new NpgsqlCommand("DROP ROLE "+q.QuoteIdentifier(Role),db);await drop.ExecuteNonQueryAsync();}}}
+        {try{if(roleCreated)await Groups.Database.DropRuntimeRoleAsync(Role);}finally{await basis.DisposeAsync();}}
     }
     [LocalPostgresFact]
     public async Task DiscoveryNeedsExplicitDisclosureAndCurrentSharedProfilePrivacy()

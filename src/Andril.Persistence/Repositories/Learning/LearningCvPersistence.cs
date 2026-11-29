@@ -20,7 +20,7 @@ public static class LearningCvPersistence
         new IsolatedLearningCvRepository(new LearningOwnerDocumentTransaction(accounts, user, profiles, runtimeRole));
 }
 
-internal enum LearningPrivateDocument { Cv, Portfolio, Diary, OwnerActivities, XpRead, PeerActivities, Publications, ProjectImports }
+internal enum LearningPrivateDocument { Cv, Portfolio, Diary, OwnerActivities, XpRead, PeerActivities, Publications, ProjectImports, SetupRead, AiHistory, Catalogue, Home, SetupWrite }
 
 internal sealed class LearningOwnerDocumentTransaction(AccountsDbContext accounts, ICurrentUser user,
     IPrivateProfileService profiles, string runtimeRole, LearningPrivateDocument document = LearningPrivateDocument.Cv) : ILearningDocumentBoundary
@@ -41,6 +41,11 @@ internal sealed class LearningOwnerDocumentTransaction(AccountsDbContext account
             LearningPrivateDocument.PeerActivities => "andril_learning.peer_activities",
             LearningPrivateDocument.Publications => "andril_learning.publications",
             LearningPrivateDocument.ProjectImports => "andril_learning.learning_project_import_reviews",
+            LearningPrivateDocument.SetupRead => "andril_learning.learning_profile_revisions",
+            LearningPrivateDocument.AiHistory => "andril_ai.conversations",
+            LearningPrivateDocument.Catalogue => "andril_learning.skill_catalogue_head",
+            LearningPrivateDocument.Home => "andril_learning.skill_catalogue_head",
+            LearningPrivateDocument.SetupWrite => "andril_learning.learning_profile_revisions",
             _ => throw new ArgumentOutOfRangeException(nameof(document))
         };
         if (!user.IsAuthenticated || user.UserId is not Guid subject || subject == Guid.Empty)
@@ -88,9 +93,38 @@ internal sealed class LearningOwnerDocumentTransaction(AccountsDbContext account
                                     to_regclass('andril_learning.learning_cvs'),to_regclass('andril_learning.learning_portfolios'),
                                     to_regclass('andril_learning.learning_project_import_reviews'),to_regclass('andril_learning.learning_project_import_origins'))
                                     AND c.relrowsecurity AND c.relforcerowsecurity AND NOT pg_has_role(current_user,c.relowner,'MEMBER'))=4)
+                            AND (NOT {document==LearningPrivateDocument.SetupRead || document==LearningPrivateDocument.Home || document==LearningPrivateDocument.SetupWrite} OR
+                                (SELECT count(*) FROM pg_class c WHERE c.oid IN (
+                                    to_regclass('andril_learning.learning_profile_revisions'),to_regclass('andril_learning.learning_skill_selections'),
+                                    to_regclass('andril_learning.learning_personal_goals')) AND c.relrowsecurity AND c.relforcerowsecurity
+                                    AND NOT pg_has_role(current_user,c.relowner,'MEMBER'))=3)
+                            AND (NOT {document==LearningPrivateDocument.SetupWrite} OR
+                                (SELECT relforcerowsecurity AND relrowsecurity AND row_security_active(oid)
+                                    AND NOT pg_has_role(current_user,relowner,'MEMBER')
+                                    AND has_table_privilege(current_user,oid,'SELECT') AND has_table_privilege(current_user,oid,'INSERT')
+                                    AND NOT has_any_column_privilege(current_user,oid,'UPDATE')
+                                    AND NOT has_table_privilege(current_user,oid,'DELETE,TRUNCATE,TRIGGER')
+                                 FROM pg_class WHERE oid=to_regclass('andril_learning.learning_mutation_receipts')))
+                            AND (NOT {document==LearningPrivateDocument.Catalogue || document==LearningPrivateDocument.Home || document==LearningPrivateDocument.SetupWrite} OR
+                                (SELECT count(*) FROM pg_class c WHERE c.oid IN (
+                                    to_regclass('andril_learning.skill_catalogue_head'),to_regclass('andril_learning.skill_catalogue_publications'),
+                                    to_regclass('andril_learning.skill_catalogue_categories'),to_regclass('andril_learning.skill_catalogue_skills'))
+                                    AND c.relrowsecurity AND c.relforcerowsecurity AND row_security_active(c.oid)
+                                    AND NOT pg_has_role(current_user,c.relowner,'MEMBER') AND has_table_privilege(current_user,c.oid,'SELECT')
+                                    AND NOT has_any_column_privilege(current_user,c.oid,'INSERT,UPDATE,REFERENCES')
+                                    AND NOT has_table_privilege(current_user,c.oid,'DELETE,TRUNCATE,TRIGGER'))=4)
+                            AND (NOT {document==LearningPrivateDocument.AiHistory} OR
+                                (SELECT count(*) FROM pg_class c WHERE c.oid IN (
+                                    to_regclass('andril_ai.conversations'),to_regclass('andril_ai.messages'))
+                                    AND c.relrowsecurity AND c.relforcerowsecurity AND row_security_active(c.oid)
+                                    AND NOT pg_has_role(current_user,c.relowner,'MEMBER')
+                                    AND has_table_privilege(current_user,c.oid,'SELECT')
+                                    AND NOT has_any_column_privilege(current_user,c.oid,'INSERT,UPDATE,REFERENCES')
+                                    AND NOT has_table_privilege(current_user,c.oid,'DELETE,TRUNCATE,TRIGGER'))=2)
                             AND NOT EXISTS(SELECT FROM pg_proc p JOIN pg_roles o ON o.oid=p.proowner
                                 WHERE (p.oid IN (to_regprocedure('andril_learning.lock_cv_owner(uuid,uuid)'),
                                     to_regprocedure('andril_learning.lock_learning_owners(uuid,uuid,uuid)'),
+                                    to_regprocedure('andril_learning.lock_current_catalogue()'),
                                     to_regprocedure('andril_learning.scope_visible(uuid,text)'))
                                     OR p.oid=CASE WHEN {document==LearningPrivateDocument.Diary}
                                         THEN to_regprocedure('andril_diary.scope_visible(uuid,text)') ELSE NULL END)

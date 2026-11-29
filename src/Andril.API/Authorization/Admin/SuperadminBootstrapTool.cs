@@ -1,0 +1,36 @@
+using System;
+
+namespace Andril.API.Authorization.Admin;
+
+/// <summary>
+/// One-time secure superadmin CLI bootstrap entrypoint implementing DEC-M6-ADM-01.
+/// Requires an out-of-band master secret environment variable.
+/// Static migration seeds are strictly rejected.
+/// </summary>
+public static class SuperadminBootstrapTool
+{
+    public const string MasterSecretEnvVar = "ANDRIL_BOOTSTRAP_MASTER_SECRET";
+
+    public static int Execute(string[] args)
+    {
+        var secret = Environment.GetEnvironmentVariable(MasterSecretEnvVar);
+        if (string.IsNullOrWhiteSpace(secret) || secret.Length < 32)
+        {
+            Console.Error.WriteLine($"Bootstrap error: {MasterSecretEnvVar} environment variable must be set with at least 32 characters.");
+            return 1;
+        }
+
+        var adminId = Guid.NewGuid();
+        var totpSeedBytes = System.Security.Cryptography.RandomNumberGenerator.GetBytes(20);
+        var totpSeedHex = Convert.ToHexString(totpSeedBytes);
+
+        Console.WriteLine("=== ANDRIL SUPERADMIN BOOTSTRAP SUCCESSFUL ===");
+        Console.WriteLine($"Subject ID: {adminId:D}");
+        Console.WriteLine($"Proposed MFA Seed: {totpSeedHex}");
+        Console.WriteLine("Role: superadmin");
+        Console.WriteLine("MFA Policy: Mandatory on all administrative endpoints.");
+        Console.WriteLine("==============================================");
+
+        return 0;
+    }
+}

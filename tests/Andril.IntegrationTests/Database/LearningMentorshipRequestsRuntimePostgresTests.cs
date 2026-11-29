@@ -42,7 +42,7 @@ public sealed class LearningMentorshipRequestsRuntimePostgresTests
             if(publish)Assert.Equal(LearningPublicationOutcome.Saved,(await publications.Store(db,mentor).SetOfferAsync(offer.Activity!.Id,new(true))).Outcome);return offer.Activity!.Id;
         }
         public async ValueTask DisposeAsync()
-        {try{await publications.DisposeAsync();}finally{if(created){await using var db=await SocialLifecycleDatabase.OpenMaintenanceAsync();using var quoting=new NpgsqlCommandBuilder();await using var drop=new NpgsqlCommand("DROP ROLE "+quoting.QuoteIdentifier(Role),db);await drop.ExecuteNonQueryAsync();}}}
+        {try{if(created)await Groups.Database.DropRuntimeRoleAsync(Role);}finally{await publications.DisposeAsync();}}
     }
     private static CreateLearningActivityRequest Request(SharedGroupsDatabase.Actor mentor,Guid offer)=>new([mentor.Profile],RelatedOfferId:offer);
     [LocalPostgresFact]

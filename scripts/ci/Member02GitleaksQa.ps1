@@ -8,7 +8,25 @@ function Test-QaPositiveInteger($Value) {
 }
 
 function Read-QaHistoryDispositions([string]$Path) {
-    $decision = 'AND-M5-M2-M6-FIX03-FINAL-AUTH-20261128'
+    # Exact complete-record authorization: FIX03's eleven unchanged records and
+    # SEC01 D01/D02 only. Canonical field order is $fields below, LF-separated UTF-8.
+    # SEC01 decision: AND-M6-M2-PHASE05-SEC01-D01-D04-FINAL-ACCEPTANCE-20261129.
+    # All metadata, including evidence, introducing commit and decision, is pinned.
+    $approvedRecordHashes = @{
+        '0d704324938e56a88527f137595b7b78d0057e0a:docs/M5_Frontend_API_Readiness_20261125.md:generic-api-key:47' = '59c2f3ff5abe79fb4378686d3502955eb24b0b3638d84380143e106eb7951780'
+        '2d9c419bfc816832c2ae30df2c7c62063ebbde11:docs/M5_Frontend_API_Readiness_20261125.md:generic-api-key:42' = '291c6a2b908b0ce18b129be8c33e51989c21f111882943ed93272619f4bcf8c0'
+        '915c27ad4c62a0b61f77f6ddbee09a7d4d56e5e9:docs/M5_Frontend_API_Readiness_20261125.md:generic-api-key:42' = '56ffbfef64d0c94da0936ffd525f67493660afd1d8f056640eea9df206a4345c'
+        'ffbce2a62ccc711c5d7aa133a19dc892e2654479:docs/M5_Frontend_API_Readiness_20261125.md:generic-api-key:42' = '3440c611980c7667e0b36fdea400016aa4a96a15706e0caaca8116a0c8f06935'
+        '028f4222e89c2a98332e7641f9d296eefc5809c7:tests/Andril.SecurityTests/AI/AiEndpointSecurityTests.cs:generic-api-key:617' = '5d08b7bb46e5ec1c09f99b258eaa08b49742399f567db6262d1343a0c1402e5e'
+        '469da2150612877a3dbf577413e4b9f368f818dc:tests/Andril.SecurityTests/AI/AiEndpointSecurityTests.cs:generic-api-key:617' = '352bfe49e7af8e917c09d0fb960ecf44a4fb61c9d5aa9da519e7f9026e81fbfe'
+        '4fb1f389ce8858c44224d87d01ed5a69de21e8b0:tests/Andril.SecurityTests/AI/AiEndpointSecurityTests.cs:generic-api-key:617' = '85591c886994e01db8ea078b3d0010dc8adf7de3c62ca61d1a3b3fbdcf011b95'
+        '58218ac21c5435373e3fa3971324ca30ce0782da:tests/Andril.SecurityTests/AI/AiEndpointSecurityTests.cs:generic-api-key:617' = '2733dd147f494de62440a912fc1471721bc38e26ecdee6f8ba9f7367f1c95c15'
+        'b19a793750047f0ed3cbfac3522417fdd3a302b5:tests/Andril.SecurityTests/AI/AiEndpointSecurityTests.cs:generic-api-key:617' = '9cb5032372b234b91af0385e81d5fc1069c9c8a8cd0bcebaf00a4c0cdf64dd87'
+        '3acfb7b230d244eb46bb83360a3b509adcb703a8:tests/Andril.SecurityTests/Groups/GroupMembershipControllerTests.cs:generic-api-key:487' = 'd9f1c7d02a154b19987ea32fc0a32296263db384e195b83a4421c7a7b051ea45'
+        'a21f9256500b73fd1eea74ccf8af0792830cde52:tests/Andril.SecurityTests/Groups/GroupMembershipControllerTests.cs:generic-api-key:487' = '0e08c1d6afacb5d658a1079ec4a90b3416e8fd0554d580b42146524c72fbbc26'
+        '326f9ababf98ee007f227e941ff2bd0396480235:tests/Andril.SecurityTests/Authentication/M2ApiInventoryAcceptanceTests.cs:generic-api-key:83' = '98a62d288199c9b2cb1fede9e0966fad528dda1e0de56eda6402d3c4501a8fb4'
+        '326f9ababf98ee007f227e941ff2bd0396480235:tests/Andril.SecurityTests/Authentication/M2ApiInventoryAcceptanceTests.cs:generic-api-key:124' = '21201c272d9bccd2be789b8e162dbed4c09284e20e8644ffc85388459c996713'
+    }
     $records = Get-Content -LiteralPath $Path -Raw | ConvertFrom-Json -AsHashtable -NoEnumerate
     if ($records -isnot [array] -or $records.Count -eq 0) { throw 'Invalid historical disposition manifest.' }
     $entries = [Collections.Generic.Dictionary[string, object]]::new([StringComparer]::Ordinal)
@@ -30,7 +48,9 @@ function Read-QaHistoryDispositions([string]$Path) {
             $record.fingerprint -cne ('{0}:{1}:{2}:{3}' -f $record.commit, $record.path, $record.rule, $record.line) -or
             $record.classification -isnot [string] -or $record.classification -cnotin 'synthetic-fixture', 'false-positive' -or
             $record.evidence -isnot [string] -or [string]::IsNullOrWhiteSpace($record.evidence) -or
-            $record.decision -isnot [string] -or $record.decision -cne $decision -or
+            $record.decision -isnot [string] -or
+            !$approvedRecordHashes.ContainsKey($record.fingerprint) -or
+            (Get-QaSha256 (($fields | ForEach-Object { [string]$record[$_] }) -join "`n")) -cne $approvedRecordHashes[$record.fingerprint] -or
             !$entries.TryAdd($record.fingerprint, $record)) {
             throw 'Invalid or duplicate historical disposition.'
         }
