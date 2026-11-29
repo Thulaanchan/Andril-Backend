@@ -67,8 +67,24 @@ public sealed class GroupDormancyCoordinator
                 return new GroupDormancyEvaluationResult(GroupDormancyAction.None, "Active and satisfies message activity threshold.");
 
             case GroupLifecycleState.Archived:
+                // Hardening: missing or contradictory timestamps must fail closed and never authorize deletion
+                if (!snapshot.RecoveryExpiresAtUtc.HasValue && !snapshot.ArchivedAtUtc.HasValue)
+                {
+                    return new GroupDormancyEvaluationResult(
+                        GroupDormancyAction.None,
+                        "Missing lifecycle timestamps for archived group; fail-closed.");
+                }
+
+                if (snapshot.RecoveryExpiresAtUtc.HasValue && snapshot.ArchivedAtUtc.HasValue &&
+                    snapshot.RecoveryExpiresAtUtc.Value < snapshot.ArchivedAtUtc.Value)
+                {
+                    return new GroupDormancyEvaluationResult(
+                        GroupDormancyAction.None,
+                        "Contradictory lifecycle timestamps (recovery expires before archival); fail-closed.");
+                }
+
                 var recoveryExpiry = snapshot.RecoveryExpiresAtUtc
-                    ?? (snapshot.ArchivedAtUtc.HasValue ? snapshot.ArchivedAtUtc.Value.Add(RecoveryPeriod) : now);
+                    ?? snapshot.ArchivedAtUtc!.Value.Add(RecoveryPeriod);
 
                 if (now >= recoveryExpiry)
                 {
