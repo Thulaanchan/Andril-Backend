@@ -9,9 +9,10 @@ namespace Andril.API.Authentication;
 // Reads an explicitly provisioned owner-authoritative projection. This does not
 // create hosted functions, grant auth-table access, infer policy from a timestamp,
 // or pretend Supabase exposes an introspection API that it does not provide.
-internal sealed class PostgresProviderCurrentSessionReader(IConfiguration configuration) : IProviderCurrentSessionReader
+internal sealed class PostgresProviderCurrentSessionReader(IConfiguration configuration,
+    Microsoft.AspNetCore.Hosting.IWebHostEnvironment environment) : IProviderCurrentSessionReader
 {
-    internal static bool IsConfigured(IConfiguration configuration)
+    internal static bool IsConfigured(IConfiguration configuration, bool isDevelopment = false)
     {
         try
         {
@@ -22,7 +23,7 @@ internal sealed class PostgresProviderCurrentSessionReader(IConfiguration config
             if (string.IsNullOrWhiteSpace(source) || projection is null
                 || !Regex.IsMatch(projection,@"\A[a-z_][a-z0-9_]*\.[a-z_][a-z0-9_]*\z",RegexOptions.CultureInvariant)
                 || projection.Split('.').Any(part=>part.Length>63)
-                || !auth.TryGetIssuer(out var expected) || issuer!=expected) return false;
+                || !auth.TryGetIssuer(out var expected, isDevelopment) || issuer!=expected) return false;
             var settings = new NpgsqlConnectionStringBuilder(source);
             return !string.IsNullOrWhiteSpace(settings.Host) && !string.IsNullOrWhiteSpace(settings.Database)
                 && !string.IsNullOrWhiteSpace(settings.Username)
@@ -40,7 +41,7 @@ internal sealed class PostgresProviderCurrentSessionReader(IConfiguration config
 
     private async Task<ProviderCurrentSession> ReadCoreAsync(Guid subject, Guid session, CancellationToken token)
     {
-        if (!IsConfigured(configuration)) throw new FinancialContractException("provider_session_contract");
+        if (!IsConfigured(configuration, environment.IsDevelopment())) throw new FinancialContractException("provider_session_contract");
         var settings = new NpgsqlConnectionStringBuilder(configuration.GetConnectionString("FinancialSessionAuthority"))
         { IncludeErrorDetail=false, PersistSecurityInfo=false };
         var parts=configuration["FinancialAuthority:ProviderSessionProjection"]!.Split('.');

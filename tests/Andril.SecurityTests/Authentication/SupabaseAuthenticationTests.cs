@@ -258,6 +258,27 @@ public sealed class SupabaseAuthenticationTests
     }
 
     [Fact]
+    public void LoopbackSupabaseIssuer_RequiresExplicitDevelopmentOptInAndExactPort()
+    {
+        var options = new SupabaseAuthOptions
+        {
+            ProjectUrl = "http://127.0.0.1:15431", SigningAlgorithm = "ES256",
+            Audience = "authenticated", AllowLoopbackQaIssuer = true
+        };
+        Assert.False(options.TryGetIssuer(out _));
+        Assert.False(options.TryGetIssuer(out _, isDevelopment: false));
+        Assert.True(options.TryGetIssuer(out var issuer, isDevelopment: true));
+        Assert.Equal("http://127.0.0.1:15431", issuer);
+        options.ProjectUrl = "http://127.0.0.1:15432";
+        Assert.False(options.TryGetIssuer(out _, isDevelopment: true));
+        options.ProjectUrl = "http://localhost:15431";
+        Assert.False(options.TryGetIssuer(out _, isDevelopment: true));
+        options.ProjectUrl = "http://127.0.0.1:15431";
+        options.SigningAlgorithm = "RS256";
+        Assert.False(options.TryGetIssuer(out _, isDevelopment: true));
+    }
+
+    [Fact]
     public async Task JwksFailure_RejectsToken()
     {
         using var factory = new AuthenticationFactory(unavailableKeys: true);

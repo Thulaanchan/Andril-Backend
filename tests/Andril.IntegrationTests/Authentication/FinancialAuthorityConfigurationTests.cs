@@ -63,7 +63,8 @@ public sealed class FinancialAuthorityConfigurationTests
         if(scenario=="invalid-toggle")settings["FinancialAuthority:ControlledQaWalletRead"]="not-a-boolean";
         if(scenario=="missing-provider")settings.Remove("ConnectionStrings:FinancialSessionAuthority");
         if(scenario=="remote-wallet")settings["ConnectionStrings:AndrilAccounts"]="Host=remote.example.invalid;Database=fixture;Username=fixture";
-        var services=new ServiceCollection();services.AddControlledQaFinancialAuthority(new ConfigurationBuilder().AddInMemoryCollection(settings).Build());
+        var services=new ServiceCollection();services.AddControlledQaFinancialAuthority(
+            new ConfigurationBuilder().AddInMemoryCollection(settings).Build(),isDevelopment:scenario=="explicit-qa");
         Assert.Equal(expected,services.Any(s=>s.ServiceType==typeof(IPhase04FinancialAuthority)));
     }
 
