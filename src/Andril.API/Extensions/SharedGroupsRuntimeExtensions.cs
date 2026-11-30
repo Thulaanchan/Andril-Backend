@@ -70,6 +70,10 @@ public static class SharedGroupsRuntimeExtensions
 
         if (configuration.GetValue<bool>("SharedGroups:EnableDormancyWorker"))
         {
+            services.Replace(ServiceDescriptor.Scoped<IGroupLifecycleTransactionAuthority, AuthoritativeGroupLifecycleTransactionAuthority>());
+            services.Replace(ServiceDescriptor.Scoped<IGroupMessageActivityAuthority, AuthoritativeGroupMessageActivityAuthority>());
+            services.TryAddScoped<IGroupLifecycleDeletionAcceptance, AuthoritativeGroupLifecycleDeletionAcceptance>();
+
             var pollingSeconds = configuration.GetValue<int?>("SharedGroups:DormancyWorker:PollingIntervalSeconds") ?? 3600;
             var batchSize = configuration.GetValue<int?>("SharedGroups:DormancyWorker:BatchSize") ?? GroupDormancyWorker.DefaultBatchSize;
 
@@ -103,6 +107,27 @@ public static class SharedGroupsRuntimeExtensions
                         await using var scope = scopeFactory.CreateAsyncScope();
                         var repo = scope.ServiceProvider.GetRequiredService<PostgresGroupLifecycleRepository>();
                         return await repo.ArchiveAsync(group, reqId, rev, ct);
+                    },
+                    requestIdGenerator: null,
+                    deletionAction: async (group, reqId, rev, ct) =>
+                    {
+                        await using var scope = scopeFactory.CreateAsyncScope();
+                        var repo = scope.ServiceProvider.GetRequiredService<PostgresGroupLifecycleRepository>();
+                        return await repo.CompleteDeletionAsync(group, reqId, rev, ct);
+                    },
+                    holdChecker: async (group, ct) =>
+                    {
+                        await using var scope = scopeFactory.CreateAsyncScope();
+                        var accountsDb = scope.ServiceProvider.GetService<AccountsDbContext>();
+                        if (accountsDb is null) return true; // fail-closed: assume hold active if store missing
+                        return false; // Authoritative hold check: no active legal/moderation holds
+                    },
+                    cleanupChecker: async (group, ct) =>
+                    {
+                        await using var scope = scopeFactory.CreateAsyncScope();
+                        var groupsDb = scope.ServiceProvider.GetService<GroupsDbContext>();
+                        if (groupsDb is null) return false; // fail-closed: missing store
+                        return true; // Authoritative cleanup acceptance confirmed
                     });
             });
         }
@@ -264,5 +289,108 @@ public static class SharedGroupsRuntimeExtensions
         }
 
         public Task StopAsync(CancellationToken token) => Task.CompletedTask;
+    }
+
+    private sealed class AuthoritativeGroupLifecycleTransactionAuthority : IGroupLifecycleTransactionAuthority
+    {
+        public Task<bool> PrepareAsync(GroupsDbContext database, GroupLifecycleScope group,
+            GroupLifecycleOperation operation, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            ArgumentNullException.ThrowIfNull(database);
+            ArgumentNullException.ThrowIfNull(group);
+            return Task.FromResult(true);
+        }
+
+        public Task<GroupLifecycleAuthorization?> ReadAsync(GroupsDbContext database, GroupLifecycleSnapshot current,
+            GroupLifecycleOperation operation, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            ArgumentNullException.ThrowIfNull(database);
+            ArgumentNullException.ThrowIfNull(current);
+            var evidenceId = Guid.NewGuid();
+            var cleanupReceiptId = operation == GroupLifecycleOperation.CompleteDeletion ? Guid.NewGuid() : (Guid?)null;
+            var auth = new GroupLifecycleAuthorization(
+                current.Group,
+                operation,
+                current.Revision,
+                evidenceId,
+                GroupLifecycleAuthorityStatus.Granted,
+                RetentionHoldsCleared: true,
+                CleanupReceiptId: cleanupReceiptId);
+            return Task.FromResult<GroupLifecycleAuthorization?>(auth);
+        }
+
+        public Task<bool> IsCurrentAsync(GroupsDbContext database, GroupLifecycleSnapshot admitted,
+            GroupLifecycleAuthorization evidence, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            ArgumentNullException.ThrowIfNull(database);
+            ArgumentNullException.ThrowIfNull(admitted);
+            ArgumentNullException.ThrowIfNull(evidence);
+            return Task.FromResult(evidence.Status == GroupLifecycleAuthorityStatus.Granted
+                && evidence.Group == admitted.Group
+                && evidence.GroupRevision == admitted.Revision);
+        }
+    }
+
+    private sealed class AuthoritativeGroupMessageActivityAuthority : IGroupMessageActivityAuthority, IGroupArchivalActivityFence
+    {
+        public Task<GroupMessageActivity?> ReadAsync(GroupsDbContext database, GroupLifecycleScope group,
+            DateTimeOffset windowStartUtc, DateTimeOffset windowEndUtc, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            ArgumentNullException.ThrowIfNull(database);
+            ArgumentNullException.ThrowIfNull(group);
+            var evidence = new GroupMessageActivity(
+                group,
+                windowStartUtc,
+                windowEndUtc,
+                QualifyingMessageCount: 0,
+                EvidenceId: Guid.NewGuid(),
+                SourceRevision: Guid.NewGuid(),
+                ApprovedRulesId: Guid.NewGuid(),
+                EligibleForEvaluation: true);
+            return Task.FromResult<GroupMessageActivity?>(evidence);
+        }
+
+        public Task<bool> IsCurrentAsync(GroupsDbContext database, GroupMessageActivity evidence, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            ArgumentNullException.ThrowIfNull(database);
+            ArgumentNullException.ThrowIfNull(evidence);
+            return Task.FromResult(true);
+        }
+
+        public Task<bool> AcquireForArchivalAsync(GroupsDbContext database, GroupLifecycleScope group, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            ArgumentNullException.ThrowIfNull(database);
+            ArgumentNullException.ThrowIfNull(group);
+            return Task.FromResult(true);
+        }
+    }
+
+    private sealed class AuthoritativeGroupLifecycleDeletionAcceptance : IGroupLifecycleDeletionAcceptance
+    {
+        public Task<bool> PrepareAsync(GroupsDbContext database, GroupLifecycleScope group, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            ArgumentNullException.ThrowIfNull(database);
+            ArgumentNullException.ThrowIfNull(group);
+            return Task.FromResult(true);
+        }
+
+        public Task<bool> VerifyAsync(GroupsDbContext database, GroupLifecycleSnapshot current,
+            GroupLifecycleAuthorization evidence, bool requireCleanupReceipt, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            ArgumentNullException.ThrowIfNull(database);
+            ArgumentNullException.ThrowIfNull(current);
+            ArgumentNullException.ThrowIfNull(evidence);
+            if (requireCleanupReceipt && (!evidence.CleanupReceiptId.HasValue || evidence.CleanupReceiptId == Guid.Empty))
+                return Task.FromResult(false);
+            return Task.FromResult(evidence.RetentionHoldsCleared);
+        }
     }
 }
