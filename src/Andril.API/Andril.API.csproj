@@ -13,6 +13,7 @@
     <ProjectReference Include="..\Andril.Economy\Andril.Economy.csproj" />
     <ProjectReference Include="..\Andril.AI\Andril.AI.csproj" />
     <ProjectReference Include="..\Andril.Persistence\Andril.Persistence.csproj" />
+    <ProjectReference Include="..\Andril.ProfilePhotoProcessor\Andril.ProfilePhotoProcessor.csproj" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" Version="10.0.11" />

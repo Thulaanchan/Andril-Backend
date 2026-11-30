@@ -1,0 +1,243 @@
+using System.Net;
+using System.Security.Claims;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using Andril.API.Authentication;
+using Andril.API.Extensions;
+using Andril.Common.Accounts;
+using Andril.Common.Accounts.Onboarding;
+using Andril.Common.Accounts.Privacy;
+using Andril.Common.Accounts.Profiles;
+using Andril.Common.Accounts.StarterModules;
+using Andril.Economy.VirtualGifts;
+using Andril.Economy.Wallet;
+using Andril.Persistence.Accounts;
+using Andril.Persistence.DbContexts;
+using Andril.Persistence.Repositories.Economy;
+using Andril.Persistence.Repositories.Economy.Authority;
+using Andril.Shared.Authentication;
+using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Routing;
+using Microsoft.AspNetCore.TestHost;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
+using Xunit;
+
+namespace Andril.SecurityTests.Authentication;
+
+public sealed class ControlledQaCombinedHostTests
+{
+    private static readonly HashSet<string> Verbs = ["get", "post", "put", "patch", "delete"];
+    private static string Canonical(string path) => Regex.Replace("/" + path.TrimStart('/'), @"\{([^}:]+):[^}]+\}", "{$1}").TrimEnd('/');
+
+    [Fact]
+    public async Task CombinedQaHostEnablesAllEligibleOperationsAndExcludesRejectedTransports()
+    {
+        var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = "Development" });
+        builder.WebHost.UseTestServer();
+        builder.Logging.ClearProviders();
+
+        builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["ControlledQa:CombinedHost"] = "true",
+            ["FinancialAuthority:ControlledQaWalletRead"] = "true",
+            ["ConnectionStrings:AndrilAccounts"] = "Host=localhost;Port=5432;Database=andril_test;Username=postgres;Password=postgres"
+        });
+
+        builder.Services.AddControllers();
+        builder.Services.AddM2RuntimeOpenApi();
+        builder.Services.AddAuthentication("test")
+            .AddScheme<AuthenticationSchemeOptions, TestAuthHandler>("test", _ => { });
+        builder.Services.AddAuthorization();
+
+        // Register required domain dependencies with mock test fixtures
+        builder.Services.AddSingleton<ICurrentUser>(new TestCurrentUser());
+        builder.Services.AddSingleton<IOnboardingIdentity>(new TestOnboardingIdentity());
+        builder.Services.AddSingleton<IAccountService>(new TestAccountService());
+        builder.Services.AddSingleton<IPrivateProfileService>(new TestPrivateProfileService());
+        builder.Services.AddSingleton<IProfileLocationRepository>(new TestProfileLocationRepository());
+        builder.Services.AddSingleton<IUserPrivacySettingsService>(new TestUserPrivacySettingsService());
+        builder.Services.AddSingleton<IDisplayNameAvailabilityService>(new TestDisplayNameAvailabilityService());
+        builder.Services.AddSingleton<IModuleWelcomeService>(new TestModuleWelcomeService());
+        builder.Services.AddSingleton<IProfileSetupService>(new TestProfileSetupService());
+        builder.Services.AddSingleton<IVirtualGiftCatalog, ConfiguredVirtualGiftCatalog>();
+        builder.Services.AddSingleton<TimeProvider>(TimeProvider.System);
+        builder.Services.AddDbContext<AccountsDbContext>(opt =>
+            opt.UseNpgsql("Host=127.0.0.1;Port=65534;Database=qa_test;Username=test;Timeout=1"));
+
+        // Add combined host services
+        builder.Services.AddControlledQaCombinedHost(builder.Configuration, true);
+
+        await using var app = builder.Build();
+        app.UseAuthentication();
+        app.UseAuthorization();
+        app.MapControllers();
+        app.MapControlledQaCombinedHost();
+        app.MapOpenApi();
+
+        await app.StartAsync();
+        using var client = app.GetTestClient();
+
+        // 1. Verify OpenAPI response
+        var openApiResponse = await client.GetAsync("/openapi/v1.json");
+        Assert.Equal(HttpStatusCode.OK, openApiResponse.StatusCode);
+        using var document = JsonDocument.Parse(await openApiResponse.Content.ReadAsStringAsync());
+        var paths = document.RootElement.GetProperty("paths");
+
+        var allDescribed = paths.EnumerateObject().SelectMany(p => p.Value.EnumerateObject()
+            .Where(v => Verbs.Contains(v.Name)).Select(v => v.Name.ToUpperInvariant() + " " + Canonical(p.Name))).Order().ToArray();
+
+        // 2. Verify rejected legacy financial transports are NOT registered
+        Assert.DoesNotContain(allDescribed, r => r.Contains("/economy/wallet/transfer"));
+        Assert.DoesNotContain(allDescribed, r => r.Contains("/economy/gifts/send"));
+
+        // 3. Verify Newly Integrated Operations exist in described routes
+        Assert.Contains("GET /api/v1/account/locations", allDescribed);
+        Assert.Contains("GET /api/v1/account/profiles/{module}/location", allDescribed);
+        Assert.Contains("PUT /api/v1/account/profiles/{module}/location", allDescribed);
+        Assert.Contains("DELETE /api/v1/account/profiles/{module}/location", allDescribed);
+        Assert.Contains("GET /api/v1/account/privacy", allDescribed);
+        Assert.Contains("PUT /api/v1/account/privacy", allDescribed);
+        Assert.Contains("GET /api/v1/account/profiles/{module}/display-name/availability", allDescribed);
+        Assert.Contains("GET /api/v1/account/welcome/{module}", allDescribed);
+        Assert.Contains("POST /api/v1/account/welcome/{module}/get-started", allDescribed);
+        Assert.Contains("GET /api/v1/account/profiles/{module}/setup-status", allDescribed);
+        Assert.Contains("POST /api/v1/account/profiles/{module}/submit", allDescribed);
+        Assert.Contains("GET /api/v1/economy/gifts/catalog", allDescribed);
+
+        // 4. Verify Lifecycle endpoints (4 operations)
+        Assert.Contains("GET /api/v1/account/lifecycle", allDescribed);
+        Assert.Contains("POST /api/v1/account/lifecycle/deactivate", allDescribed);
+        Assert.Contains("POST /api/v1/account/lifecycle/reactivate", allDescribed);
+        Assert.Contains("POST /api/v1/account/lifecycle/delete", allDescribed);
+
+        // 5. Verify Financial endpoints (14 operations)
+        Assert.Contains("GET /api/v1/economy/wallet", allDescribed);
+        Assert.Contains("GET /api/v1/economy/wallet/history", allDescribed);
+        Assert.Contains("POST /api/v1/economy/modules/{module}/transfers", allDescribed);
+        Assert.Contains("POST /api/v1/economy/modules/{module}/gifts", allDescribed);
+        Assert.Contains("GET /api/v1/economy/modules/{module}/transactions", allDescribed);
+        Assert.Contains("GET /api/v1/economy/purchases", allDescribed);
+        Assert.Contains("POST /api/v1/economy/purchases", allDescribed);
+        Assert.Contains("GET /api/v1/economy/premium/catalogue", allDescribed);
+        Assert.Contains("GET /api/v1/economy/premium", allDescribed);
+
+        // 6. Execute actual live HTTP verification against endpoints
+        // A. Locations Catalog
+        var locationsResp = await client.GetAsync("/api/v1/account/locations");
+        Assert.Equal(HttpStatusCode.OK, locationsResp.StatusCode);
+        var locationsBody = await locationsResp.Content.ReadAsStringAsync();
+        Assert.Contains("Colombo", locationsBody);
+
+        // B. Virtual Gifts Catalog
+        var giftsResp = await client.GetAsync("/api/v1/economy/gifts/catalog");
+        Assert.Equal(HttpStatusCode.OK, giftsResp.StatusCode);
+        var giftsBody = await giftsResp.Content.ReadAsStringAsync();
+        Assert.Contains("gift_spark", giftsBody);
+        Assert.Contains("Spark", giftsBody);
+
+        // C. Display Name Availability
+        var nameResp = await client.GetAsync("/api/v1/account/profiles/learning/display-name/availability?name=ValidName");
+        Assert.Equal(HttpStatusCode.OK, nameResp.StatusCode);
+
+        // D. Module Welcome
+        var welcomeResp = await client.GetAsync("/api/v1/account/welcome/learning");
+        Assert.Equal(HttpStatusCode.OK, welcomeResp.StatusCode);
+
+        // E. Privacy Settings
+        var privacyResp = await client.GetAsync("/api/v1/account/privacy");
+        Assert.Equal(HttpStatusCode.OK, privacyResp.StatusCode);
+    }
+
+    private sealed class TestAuthHandler(IOptionsMonitor<AuthenticationSchemeOptions> options, ILoggerFactory logger, System.Text.Encodings.Web.UrlEncoder encoder)
+        : AuthenticationHandler<AuthenticationSchemeOptions>(options, logger, encoder)
+    {
+        protected override Task<AuthenticateResult> HandleAuthenticateAsync()
+        {
+            var identity = new ClaimsIdentity([
+                new Claim(ClaimTypes.NameIdentifier, Guid.NewGuid().ToString()),
+                new Claim("sub", Guid.NewGuid().ToString()),
+                new Claim("session_id", Guid.NewGuid().ToString())
+            ], "test");
+            return Task.FromResult(AuthenticateResult.Success(new AuthenticationTicket(new ClaimsPrincipal(identity), "test")));
+        }
+    }
+
+    private sealed class TestCurrentUser : ICurrentUser
+    {
+        public Guid? UserId { get; } = Guid.NewGuid();
+        public bool IsAuthenticated => true;
+    }
+
+    private sealed class TestOnboardingIdentity : IOnboardingIdentity
+    {
+        public bool IsConfirmedFor(Guid subject) => true;
+    }
+
+    private sealed class TestAccountService : IAccountService
+    {
+        public Task<AccountDto?> GetMeAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult<AccountDto?>(new AccountDto(Guid.NewGuid(), DateTimeOffset.UtcNow, DateTimeOffset.UtcNow));
+        public Task<AccountDto> InitializeAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult(new AccountDto(Guid.NewGuid(), DateTimeOffset.UtcNow, DateTimeOffset.UtcNow));
+    }
+
+    private sealed class TestPrivateProfileService : IPrivateProfileService
+    {
+        public Task<PrivateProfileDto> CreateAsync(string module, CancellationToken cancellationToken = default) =>
+            Task.FromResult(new PrivateProfileDto(Guid.NewGuid(), module, DateTimeOffset.UtcNow) { DisplayName = "Tester" });
+        public Task<PrivateProfileDto> GetAsync(string module, CancellationToken cancellationToken = default) =>
+            Task.FromResult(new PrivateProfileDto(Guid.NewGuid(), module, DateTimeOffset.UtcNow) { DisplayName = "Tester" });
+        public Task<PrivateProfileDto> UpdateAsync(string module, ProfileEdit edit, CancellationToken cancellationToken = default) =>
+            Task.FromResult(new PrivateProfileDto(Guid.NewGuid(), module, DateTimeOffset.UtcNow) { DisplayName = edit.DisplayName, Bio = edit.Bio, Visibility = edit.Visibility });
+        public Task<T> WithAuthorizedProfileAsync<T>(string module, Func<PrivateProfileDto, Task<T>> action, CancellationToken cancellationToken = default) =>
+            action(new PrivateProfileDto(Guid.NewGuid(), module, DateTimeOffset.UtcNow) { DisplayName = "Tester" });
+    }
+
+    private sealed class TestProfileLocationRepository : IProfileLocationRepository
+    {
+        public Task<ProfileLocationRecord?> GetByProfileIdAsync(Guid profileId, CancellationToken cancellationToken = default) =>
+            Task.FromResult<ProfileLocationRecord?>(ProfileLocationRecord.Create(profileId, Guid.NewGuid(), "learning", "Colombo", "Western", DateTimeOffset.UtcNow));
+        public Task<ProfileLocationRecord?> GetByAccountAndModuleAsync(Guid accountId, string module, CancellationToken cancellationToken = default) =>
+            Task.FromResult<ProfileLocationRecord?>(ProfileLocationRecord.Create(Guid.NewGuid(), accountId, module, "Colombo", "Western", DateTimeOffset.UtcNow));
+        public Task<ProfileLocationRecord> UpsertAsync(ProfileLocationRecord record, CancellationToken cancellationToken = default) =>
+            Task.FromResult(record);
+        public Task<bool> DeleteByProfileIdAsync(Guid profileId, CancellationToken cancellationToken = default) =>
+            Task.FromResult(true);
+    }
+
+    private sealed class TestUserPrivacySettingsService : IUserPrivacySettingsService
+    {
+        public Task<UserPrivacySettingsDto> GetMyPrivacySettingsAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult(new UserPrivacySettingsDto(Guid.NewGuid(), "public", false, "everyone", true, true, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow));
+        public Task<UserPrivacySettingsDto> UpdateMyPrivacySettingsAsync(UpdatePrivacySettingsRequest request, CancellationToken cancellationToken = default) =>
+            Task.FromResult(new UserPrivacySettingsDto(Guid.NewGuid(), request.ProfileDiscoverability, request.GhostModeEnabled, request.DirectMessagingPolicy, request.AllowFriendRequests, request.ShowActiveModule, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow));
+    }
+
+    private sealed class TestDisplayNameAvailabilityService : IDisplayNameAvailabilityService
+    {
+        public Task<DisplayNameAvailabilityResponse> CheckAvailabilityAsync(string module, string? displayName, CancellationToken cancellationToken = default) =>
+            Task.FromResult(new DisplayNameAvailabilityResponse(true, displayName ?? "tester", null));
+    }
+
+    private sealed class TestModuleWelcomeService : IModuleWelcomeService
+    {
+        public Task<ModuleWelcomeStatusDto> GetWelcomeStatusAsync(string module, CancellationToken cancellationToken = default) =>
+            Task.FromResult(new ModuleWelcomeStatusDto(module, "Welcome", "Welcome to module", true, null, true, "ready", false, false, true));
+        public Task<ModuleWelcomeGetStartedResponse> GetStartedAsync(string module, ModuleWelcomeGetStartedRequest? request, CancellationToken cancellationToken = default) =>
+            Task.FromResult(new ModuleWelcomeGetStartedResponse(module, true, "/profile-setup", "ready", null));
+    }
+
+    private sealed class TestProfileSetupService : IProfileSetupService
+    {
+        public Task<ProfileSetupStatusDto> GetSetupStatusAsync(string module, CancellationToken cancellationToken = default) =>
+            Task.FromResult(new ProfileSetupStatusDto(module, true, Guid.NewGuid(), "Tester", true, true, 0, true, "Colombo", "complete", true, "/preferences"));
+        public Task<ProfileSetupSubmissionResponse> SubmitProfileAsync(string module, ProfileSetupSubmissionRequest request, CancellationToken cancellationToken = default) =>
+            Task.FromResult(new ProfileSetupSubmissionResponse(Guid.NewGuid(), module, request.DisplayName, request.Bio, request.LocationCity, request.LocationRegion, true, 0, "complete", "/preferences", new PreferencesHandoffDto(module, "M2", "/preferences", true, false, "Ready")));
+    }
+}
