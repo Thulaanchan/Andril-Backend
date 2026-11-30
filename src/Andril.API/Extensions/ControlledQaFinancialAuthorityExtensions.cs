@@ -19,6 +19,11 @@ internal static class ControlledQaFinancialAuthorityExtensions
         {
             services.AddScoped<IProviderCurrentSessionReader,PostgresProviderCurrentSessionReader>();
             services.AddScoped<IWalletAccountResolver,ReadonlyFinancialAccountResolver>();
+            services.AddScoped<IApprovedFinancialCatalogue,ApprovedFinancialCatalogue>();
+            services.AddScoped<IApprovedUpgradeBilling,ApprovedImmediateUpgradeBilling>();
+            services.AddScoped<IApprovedRenewalEvidence,ApprovedRenewalEvidence>();
+            services.AddScoped<IPhase04PaymentAdapter>(_ => new DevelopmentMockPaymentAdapter(isDevelopment));
+            services.AddScoped<LiveFinancialAuthority>();
             services.AddScoped<IPhase04FinancialAuthority,LiveWalletReadAuthority>();
         }
         return services;

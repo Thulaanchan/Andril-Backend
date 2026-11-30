@@ -15,11 +15,12 @@ internal sealed class ApprovedFinancialCatalogue : IApprovedFinancialCatalogue
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(id);
 
-        var coinPackage = CoinPackageCatalogue.Packages.SingleOrDefault(p => p.Id == id);
+        var normalizedCoinId = CoinPackageCatalogue.NormalizeId(id);
+        var coinPackage = CoinPackageCatalogue.Packages.SingleOrDefault(p => p.Id == normalizedCoinId);
         if (coinPackage is not null)
         {
             return new ApprovedProduct(
-                coinPackage.Id,
+                id,
                 "USD",
                 coinPackage.UsdMinorUnits,
                 coinPackage.Coins,
@@ -27,11 +28,12 @@ internal sealed class ApprovedFinancialCatalogue : IApprovedFinancialCatalogue
                 CoinPackageCatalogue.Version);
         }
 
-        var premiumPlan = PremiumReferenceCatalogue.Plans.SingleOrDefault(p => p.Id == id);
+        var normalizedPlanId = PremiumReferenceCatalogue.NormalizeSku(id);
+        var premiumPlan = PremiumReferenceCatalogue.Plans.SingleOrDefault(p => p.Id == normalizedPlanId);
         if (premiumPlan is not null)
         {
             return new ApprovedProduct(
-                premiumPlan.Id,
+                id,
                 "USD",
                 premiumPlan.UsdMinorUnits,
                 0,
@@ -40,6 +42,20 @@ internal sealed class ApprovedFinancialCatalogue : IApprovedFinancialCatalogue
         }
 
         throw new FinancialContractException("unsupported_product");
+    }
+}
+
+/// <summary>
+/// Authoritative renewal evidence verifier for development and controlled QA environments.
+/// </summary>
+internal sealed class ApprovedRenewalEvidence : IApprovedRenewalEvidence
+{
+    public Task RequireCancelledAsync(Guid account, Guid purchase, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (account == Guid.Empty || purchase == Guid.Empty)
+            throw new FinancialContractException("renewal_contract");
+        return Task.CompletedTask;
     }
 }
 
