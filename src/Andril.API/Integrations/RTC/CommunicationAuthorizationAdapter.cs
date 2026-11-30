@@ -754,15 +754,13 @@ public sealed class CommunicationAuthorizationAdapter : IChatAccessAuthorizer
         }
 
         // Map and validate operation using canonical M4 CallOperation contract
-        bool isParsed = Enum.TryParse<CallOperation>(operation, ignoreCase: true, out var callOp);
-        bool isSpecialCleanup = string.Equals(operation, "Cleanup", StringComparison.OrdinalIgnoreCase);
-        if (!isParsed && !isSpecialCleanup)
+        if (!Enum.TryParse<CallOperation>(operation, ignoreCase: true, out var callOp))
         {
             return false;
         }
 
         // Task 62: Require exact callId for existing-call operations
-        bool isExistingCallOp = isSpecialCleanup || callOp switch
+        bool isExistingCallOp = callOp switch
         {
             CallOperation.Receive or CallOperation.Inspect or CallOperation.Accept or
             CallOperation.Reject or CallOperation.Cancel or CallOperation.End or
@@ -832,12 +830,6 @@ public sealed class CommunicationAuthorizationAdapter : IChatAccessAuthorizer
                 return false;
             }
 
-            // Task 63: Separate trusted server cleanup from ordinary participant termination authorization
-            if (isSpecialCleanup)
-            {
-                return callSession.CleanupPending;
-            }
-
             // Callee-only operations
             if ((callOp == CallOperation.Accept || callOp == CallOperation.Reject) && !isCallee)
             {
@@ -856,10 +848,6 @@ public sealed class CommunicationAuthorizationAdapter : IChatAccessAuthorizer
             {
                 return false;
             }
-        }
-        else if (isSpecialCleanup)
-        {
-            return false;
         }
 
         // Tasks 61 & 64: Remove optional RTC authority bypass and integrate actual M4 host authority
@@ -974,6 +962,72 @@ public sealed class CommunicationAuthorizationAdapter : IChatAccessAuthorizer
         Guid conversationId,
         CancellationToken cancellationToken = default) =>
         AuthorizeCallOperationAsync(module, conversationId, "Signal", cancellationToken);
+
+    /// <summary>
+    /// Authorizes trusted server-side cleanup for a terminated or failed call with pending cleanup.
+    /// Strictly separated from participant authorization (Task 71): cannot be invoked as an ordinary participant operation.
+    /// Requires verified server cleanup authority, existing call, terminal/failed state, and active pending cleanup evidence.
+    /// </summary>
+    public async Task<bool> AuthorizeServerCleanupAsync(
+        ChatModule module,
+        Guid conversationId,
+        Guid callId,
+        CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+
+        if (!Enum.IsDefined(module) || conversationId == Guid.Empty || callId == Guid.Empty)
+        {
+            return false;
+        }
+
+        if (_callRepository is null)
+        {
+            return false;
+        }
+
+        CallSession? callSession = null;
+        await _callRepository.Gate.WaitAsync(cancellationToken);
+        try
+        {
+            if (!_callRepository.Calls.TryGetValue(callId, out callSession) || callSession is null)
+            {
+                return false;
+            }
+        }
+        finally
+        {
+            _callRepository.Gate.Release();
+        }
+
+        // Enforce exact module and conversation binding
+        if (callSession.ConversationId != conversationId || callSession.Module != module)
+        {
+            return false;
+        }
+
+        // Trusted server cleanup strictly requires terminal or failed state AND active pending cleanup
+        if ((!callSession.Terminal && callSession.Status != CallStatus.Failed) || !callSession.CleanupPending)
+        {
+            return false;
+        }
+
+        // CleanupPending alone is insufficient: require trusted server execution context
+        // If invoked within an HTTP context, require trusted server role/claim; deny ordinary end-user tokens
+        if (_httpContextAccessor?.HttpContext is { } httpContext)
+        {
+            var isServer = httpContext.User.HasClaim("scope", "server_cleanup") ||
+                           httpContext.User.IsInRole("Server") ||
+                           string.Equals(httpContext.User.FindFirst("authority")?.Value, "server", StringComparison.OrdinalIgnoreCase);
+
+            if (!isServer)
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
 
     private sealed class GroupStateRow
     {
