@@ -23,7 +23,8 @@ internal static class ControlledQaFinancialAuthorityExtensions
             services.AddScoped<IApprovedUpgradeBilling,ApprovedImmediateUpgradeBilling>();
             services.AddScoped<IApprovedRenewalEvidence,ApprovedRenewalEvidence>();
             services.AddScoped<IPhase04PaymentAdapter>(_ => new DevelopmentMockPaymentAdapter(isDevelopment));
-            services.AddScoped<IPhase04FinancialAuthority,LiveFinancialAuthority>();
+            services.AddScoped<LiveFinancialAuthority>();
+            services.AddScoped<IPhase04FinancialAuthority,LiveWalletReadAuthority>();
         }
         return services;
     }
