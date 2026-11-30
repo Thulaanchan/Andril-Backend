@@ -44,6 +44,7 @@ public sealed class CommunicationAuthorizationAdapter : IChatAccessAuthorizer
     private readonly IHttpContextAccessor? _httpContextAccessor;
     private readonly DevelopmentCallRepository? _callRepository;
     private readonly ICallDevelopmentAuthority? _callAuthority;
+    private readonly IServerExecutionAuthority? _serverAuthority;
 
     public CommunicationAuthorizationAdapter(
         ICurrentUser currentUser,
@@ -53,7 +54,7 @@ public sealed class CommunicationAuthorizationAdapter : IChatAccessAuthorizer
         DbContextOptions<SocialDbContext>? socialDbOptions = null,
         DbContextOptions<GroupsDbContext>? groupsDbOptions = null,
         TimeProvider? clock = null)
-        : this(currentUser, profileService, matchVerifier, accountsDb, socialDbOptions, groupsDbOptions, clock, null, null, null, null)
+        : this(currentUser, profileService, matchVerifier, accountsDb, socialDbOptions, groupsDbOptions, clock, null, null, null, null, null)
     {
     }
 
@@ -68,7 +69,8 @@ public sealed class CommunicationAuthorizationAdapter : IChatAccessAuthorizer
         IProviderCurrentSessionReader? sessionReader,
         IHttpContextAccessor? httpContextAccessor,
         DevelopmentCallRepository? callRepository = null,
-        ICallDevelopmentAuthority? callAuthority = null)
+        ICallDevelopmentAuthority? callAuthority = null,
+        IServerExecutionAuthority? serverAuthority = null)
     {
         _currentUser = currentUser ?? throw new ArgumentNullException(nameof(currentUser));
         _profileService = profileService ?? throw new ArgumentNullException(nameof(profileService));
@@ -81,6 +83,7 @@ public sealed class CommunicationAuthorizationAdapter : IChatAccessAuthorizer
         _httpContextAccessor = httpContextAccessor;
         _callRepository = callRepository;
         _callAuthority = callAuthority;
+        _serverAuthority = serverAuthority;
     }
 
     /// <inheritdoc />
@@ -967,11 +970,13 @@ public sealed class CommunicationAuthorizationAdapter : IChatAccessAuthorizer
     /// Authorizes trusted server-side cleanup for a terminated or failed call with pending cleanup.
     /// Strictly separated from participant authorization (Task 71): cannot be invoked as an ordinary participant operation.
     /// Requires verified server cleanup authority, existing call, terminal/failed state, and active pending cleanup evidence.
+    /// Missing, unauthenticated, or untrusted server evidence strictly denies. Missing HTTP context never establishes authority.
     /// </summary>
     public async Task<bool> AuthorizeServerCleanupAsync(
         ChatModule module,
         Guid conversationId,
         Guid callId,
+        IServerExecutionAuthority? serverAuthority = null,
         CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -1012,21 +1017,31 @@ public sealed class CommunicationAuthorizationAdapter : IChatAccessAuthorizer
             return false;
         }
 
-        // CleanupPending alone is insufficient: require trusted server execution context
-        // If invoked within an HTTP context, require trusted server role/claim; deny ordinary end-user tokens
+        // CleanupPending alone is insufficient: require genuine verified server execution authority
+        // If a verified server execution authority is provided, invoke it
+        var effectiveAuthority = serverAuthority ?? _serverAuthority;
+        if (effectiveAuthority is not null)
+        {
+            return await effectiveAuthority.VerifyServerExecutionAuthorityAsync(module, conversationId, callId, cancellationToken);
+        }
+
+        // If invoked within an HTTP context, require authenticated caller with trusted server role/claim; deny ordinary end-user tokens
         if (_httpContextAccessor?.HttpContext is { } httpContext)
         {
+            if (httpContext.User?.Identity?.IsAuthenticated != true)
+            {
+                return false;
+            }
+
             var isServer = httpContext.User.HasClaim("scope", "server_cleanup") ||
                            httpContext.User.IsInRole("Server") ||
                            string.Equals(httpContext.User.FindFirst("authority")?.Value, "server", StringComparison.OrdinalIgnoreCase);
 
-            if (!isServer)
-            {
-                return false;
-            }
+            return isServer;
         }
 
-        return true;
+        // Missing HTTP context must NEVER establish trusted server authority; missing server evidence must deny
+        return false;
     }
 
     private sealed class GroupStateRow
@@ -1065,6 +1080,7 @@ public static class CommunicationAuthorizationServiceCollectionExtensions
             var httpContextAccessor = provider.GetService<IHttpContextAccessor>();
             var callRepository = provider.GetService<DevelopmentCallRepository>();
             var callAuthority = provider.GetService<ICallDevelopmentAuthority>();
+            var serverAuthority = provider.GetService<IServerExecutionAuthority>();
 
             return new CommunicationAuthorizationAdapter(
                 currentUser,
@@ -1077,8 +1093,21 @@ public static class CommunicationAuthorizationServiceCollectionExtensions
                 sessionReader,
                 httpContextAccessor,
                 callRepository,
-                callAuthority);
+                callAuthority,
+                serverAuthority);
         });
         return services;
     }
+}
+
+/// <summary>
+/// Authoritative contract for validating server execution credentials during background or system-level tasks.
+/// </summary>
+public interface IServerExecutionAuthority
+{
+    Task<bool> VerifyServerExecutionAuthorityAsync(
+        ChatModule module,
+        Guid conversationId,
+        Guid callId,
+        CancellationToken cancellationToken = default);
 }
