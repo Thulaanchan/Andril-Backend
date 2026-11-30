@@ -26,17 +26,20 @@ public sealed class SocialContextualRecommendationGenerator : IAiContextualRecom
     private readonly DbContextOptions<SocialDbContext> _socialOptions;
     private readonly IAiResponseProvider _responseProvider;
     private readonly IAiConversationRepository? _conversationRepository;
+    private readonly IAiContextualConsentRepository? _consentRepository;
 
     public SocialContextualRecommendationGenerator(
         DbContextOptions<AccountsDbContext> accountsOptions,
         DbContextOptions<SocialDbContext> socialOptions,
         IAiResponseProvider responseProvider,
-        IAiConversationRepository? conversationRepository = null)
+        IAiConversationRepository? conversationRepository = null,
+        IAiContextualConsentRepository? consentRepository = null)
     {
         _accountsOptions = accountsOptions ?? throw new ArgumentNullException(nameof(accountsOptions));
         _socialOptions = socialOptions ?? throw new ArgumentNullException(nameof(socialOptions));
         _responseProvider = responseProvider ?? throw new ArgumentNullException(nameof(responseProvider));
         _conversationRepository = conversationRepository;
+        _consentRepository = consentRepository;
     }
 
     public async Task<string> GenerateRecommendationAsync(
@@ -240,6 +243,16 @@ public sealed class SocialContextualRecommendationGenerator : IAiContextualRecom
                     throw new UnauthorizedAccessException("Relationship safety clearance failed for the selected conversation context.");
                 }
 
+                var partnerReciprocalSafety = await socialDb.Database.SqlQuery<string>($"""
+                    SELECT decision AS "Value"
+                    FROM andril_social.social_safety_decision({resolvedPartnerId}, {actor.ModuleProfileId})
+                    """).SingleOrDefaultAsync(cancellationToken);
+
+                if (string.IsNullOrWhiteSpace(partnerReciprocalSafety) || !string.Equals(partnerReciprocalSafety, "allowed", StringComparison.OrdinalIgnoreCase))
+                {
+                    throw new UnauthorizedAccessException("Reciprocal relationship safety clearance failed for the selected conversation context.");
+                }
+
                 var recentMessages = await _conversationRepository.ReadRecentMessagesAsync(actor, conversationId.Value, limit: 3, cancellationToken);
                 if (recentMessages is not null && recentMessages.Count > 0)
                 {
@@ -303,7 +316,7 @@ public sealed class SocialContextualRecommendationGenerator : IAiContextualRecom
                 throw new UnauthorizedAccessException("Account standing changed during generation; result withheld.");
             }
 
-            // Revalidate relationship standing if conversation scoped
+            // Revalidate relationship standing, blocks, and reciprocal safety if conversation scoped
             if (conversationId is not null && partnerProfileId is not null)
             {
                 var matchStillActive = await socialDb.Database.SqlQuery<bool>($"""
@@ -317,6 +330,39 @@ public sealed class SocialContextualRecommendationGenerator : IAiContextualRecom
                 if (!matchStillActive)
                 {
                     throw new UnauthorizedAccessException("Conversation relationship was terminated during generation; result withheld.");
+                }
+
+                var isBlockedPost = await socialDb.Database.SqlQuery<bool>($"""
+                    SELECT EXISTS (
+                        SELECT 1 FROM andril_social.social_profile_blocks
+                        WHERE (blocker_profile_id = {actor.ModuleProfileId} AND blocked_profile_id = {partnerProfileId.Value})
+                           OR (blocker_profile_id = {partnerProfileId.Value} AND blocked_profile_id = {actor.ModuleProfileId})
+                    ) AS "Value"
+                    """).SingleAsync(cancellationToken);
+
+                if (isBlockedPost)
+                {
+                    throw new UnauthorizedAccessException("Conversation participants entered an active block relationship during generation; result withheld.");
+                }
+
+                var postPartnerSafety = await socialDb.Database.SqlQuery<string>($"""
+                    SELECT decision AS "Value"
+                    FROM andril_social.social_safety_decision({actor.ModuleProfileId}, {partnerProfileId.Value})
+                    """).SingleOrDefaultAsync(cancellationToken);
+
+                if (string.IsNullOrWhiteSpace(postPartnerSafety) || !string.Equals(postPartnerSafety, "allowed", StringComparison.OrdinalIgnoreCase))
+                {
+                    throw new UnauthorizedAccessException("Relationship safety standing changed during generation; result withheld.");
+                }
+
+                var postPartnerReciprocalSafety = await socialDb.Database.SqlQuery<string>($"""
+                    SELECT decision AS "Value"
+                    FROM andril_social.social_safety_decision({partnerProfileId.Value}, {actor.ModuleProfileId})
+                    """).SingleOrDefaultAsync(cancellationToken);
+
+                if (string.IsNullOrWhiteSpace(postPartnerReciprocalSafety) || !string.Equals(postPartnerReciprocalSafety, "allowed", StringComparison.OrdinalIgnoreCase))
+                {
+                    throw new UnauthorizedAccessException("Reciprocal relationship safety standing changed during generation; result withheld.");
                 }
             }
 
