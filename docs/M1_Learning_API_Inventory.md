@@ -413,3 +413,27 @@ Consolidated owner request (existing approvals are accepted):
 
 The B6-P18 continuation clearance explicitly retains these operational holds while authorizing
 independent API/publication implementation. No hosted migration or production activation occurs.
+
+## B6-P19 verified frontend handover
+
+PR #730 is merged as `1089d44fc527c2b4f4dac0aed952ddfce251c807`; both build-and-test checks
+and Social PostgreSQL passed. Gallery was skipped. This confirms delivery of the gated
+publication API, not administrator activation or production catalogue approval.
+
+| Consumer | Ready contract | Remaining production gate |
+|---|---|---|
+| Learning Setup / Preferences | Owner Setup GET and the existing revision-aware selection and goal commands; versioned OpenAPI and generated Dart models listed in B6-P14. | Reviewed target configuration/grants and Product-approved current catalogue for skill selection. Missing publication remains 503. |
+| Learning Home | Existing `/api/learning/home` private projection; authoritative persisted selection/goal completion and current catalogue fence. | Eligible Learning selection plus valid goal under current authority; no fabricated completion or feed. |
+| Private AI history | Three owner-scoped GET contracts in B6-P07; implementation and CI delivery verified. | Explicit current policy/consent authority and restricted-role activation; history availability does not authorize generation. |
+| Controlled AI UI integration | Acknowledgement/revocation, exactly two read-only tools and existing-conversation submission contracts in B6-P06. | Synthetic-provider acceptance only until actual policy, admission and transport authority arrive. No enabled new-conversation/live-dispatch contract. |
+| Administrator review tooling | Gated publication POST and `/openapi/v1.json` contract in B6-P18. | Exact M6 permission/MFA/revocation and Product-approved complete payload; not an ordinary Flutter owner operation. |
+
+The frontend may integrate these verified transport contracts with the existing authenticated
+session and safe unavailable/conflict handling. This handover does not claim screen injection,
+device E2E acceptance, deployed availability or permission to activate held endpoints.
+
+The single current owner request is [M1 operational bindings](learning/M1_Operational_Owner_Request.md).
+The [Product review packet](learning/catalogue-product-review.json) is finalized for review but
+contains no proposed skill/category content; Product must supply or identify the actual proposal.
+Earlier dependency rows remain historical context; this request consolidates the outstanding
+concrete deliverables without reopening approved implementation decisions.
