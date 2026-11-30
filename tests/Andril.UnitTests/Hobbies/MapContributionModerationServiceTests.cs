@@ -18,6 +18,24 @@ public sealed class MapContributionModerationServiceTests
     }
 
     [Fact]
+    public async Task InspectPendingEvidence_WithholdsInspectedEvidenceWhenReviewAuthorityIsRevoked()
+    {
+        var fixture = new Fixture
+        {
+            Evidence = new(Guid.NewGuid(), "private", "version", new string('A', 64)),
+            RevokeOnInspection = true
+        };
+        var service = fixture.Service;
+
+        Assert.Null(await service.InspectPendingEvidenceAsync(fixture.Item.Scope));
+        Assert.Equal(1, fixture.Inspections);
+        Assert.Null(await service.InspectPendingEvidenceAsync(fixture.Item.Scope));
+        Assert.Equal(1, fixture.Reads);
+        Assert.Equal(1, fixture.Inspections);
+        Assert.Null(fixture.Request);
+    }
+
+    [Fact]
     public async Task ApprovalRequiresEvidenceAndRechecksAuthorization()
     {
         var fixture = new Fixture();
