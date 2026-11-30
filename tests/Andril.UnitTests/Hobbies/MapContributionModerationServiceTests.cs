@@ -36,6 +36,47 @@ public sealed class MapContributionModerationServiceTests
     }
 
     [Fact]
+    public async Task OverlappingInspections_OnlyTheReadCompletedBeforeRevocationReturnsEvidence()
+    {
+        var media = new VerifiedMapMedia(Guid.NewGuid(), "private", "version", new string('B', 64));
+        var pending = new TaskCompletionSource<VerifiedMapMedia?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var fixture = new Fixture { Evidence = media, PendingInspection = pending.Task };
+        var service = fixture.Service;
+        var scope = fixture.Item.Scope;
+
+        var inFlight = service.InspectPendingEvidenceAsync(scope);
+        Assert.Equal(1, fixture.Inspections);
+        Assert.False(inFlight.IsCompleted);
+
+        fixture.PendingInspection = null;
+        var alreadyReturned = await service.InspectPendingEvidenceAsync(scope);
+        Assert.Equal(media, alreadyReturned);
+
+        fixture.Authorized = false;
+        pending.SetResult(media);
+        Assert.Null(await inFlight);
+        Assert.Null(await service.InspectPendingEvidenceAsync(scope));
+        Assert.Equal(2, fixture.Reads);
+        Assert.Equal(2, fixture.Inspections);
+        Assert.Null(fixture.Request);
+    }
+
+    [Fact]
+    public async Task ForeignItemAndUnavailableMedia_BothWithholdEvidence()
+    {
+        var fixture = new Fixture { ReturnForeignItem = true };
+        var service = fixture.Service;
+
+        Assert.Null(await service.InspectPendingEvidenceAsync(fixture.Item.Scope));
+        Assert.Equal(0, fixture.Inspections);
+
+        fixture.ReturnForeignItem = false;
+        Assert.Null(await service.InspectPendingEvidenceAsync(fixture.Item.Scope));
+        Assert.Equal(1, fixture.Inspections);
+        Assert.Null(fixture.Request);
+    }
+
+    [Fact]
     public async Task ApprovalRequiresEvidenceAndRechecksAuthorization()
     {
         var fixture = new Fixture();
@@ -87,6 +128,7 @@ public sealed class MapContributionModerationServiceTests
         internal int Reads { get; private set; }
         internal int Inspections { get; private set; }
         internal VerifiedMapMedia? Evidence { get; set; }
+        internal Task<VerifiedMapMedia?>? PendingInspection { get; set; }
         internal VerifiedMapMedia? WrittenEvidence { get; private set; }
         internal MapContributionReviewRequest? Request { get; private set; }
         internal MapModerationOutcome Outcome { get; set; } = MapModerationOutcome.Applied;
@@ -112,7 +154,7 @@ public sealed class MapContributionModerationServiceTests
             Inspections++;
             if (RevokeOnInspection)
                 Authorized = false;
-            return Task.FromResult(Evidence);
+            return PendingInspection ?? Task.FromResult(Evidence);
         }
 
         public Task<MapModerationOutcome> DecideAsync(MapModerationScope scope, MapContributionReviewRequest request,
