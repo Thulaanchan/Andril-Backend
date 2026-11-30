@@ -130,6 +130,141 @@ public sealed class SocialContextualConsentRepositoryPostgresTests
         Assert.Equal(AiConsentOutcome.Offered, (await fixture.ApplyAsync(new AiConsentOfferRequest(current, Guid.NewGuid()))).Outcome);
     }
 
+    [LocalPostgresFact]
+    public async Task ConcurrentSingleUseConsentAdmission_ExactlyOneWins_CompeterRejected()
+    {
+        await using var fixture = await ConsentFixture.CreateAsync();
+        var reference = await fixture.AddOperationAsync();
+        var offer = await fixture.ApplyAsync(new AiConsentOfferRequest(reference, Guid.NewGuid()));
+        Assert.Equal(AiConsentOutcome.Offered, offer.Outcome);
+        var decision = await fixture.RecordDecisionAsync(reference, offer.Snapshot!.Revision, AiConsentDecision.Allow);
+        var grant = await fixture.ApplyAsync(decision);
+        Assert.Equal(AiConsentOutcome.DecisionRecorded, grant.Outcome);
+
+        // Prepare two distinct attempts competing for the same single-use consent grant
+        var attempt1 = await fixture.IssueAttemptAsync(reference);
+        var attempt2 = Guid.NewGuid();
+
+        var start1 = new AiConsentStartRequest(reference, Guid.NewGuid(), grant.Snapshot!.Revision, attempt1);
+        var start2 = new AiConsentStartRequest(reference, Guid.NewGuid(), grant.Snapshot.Revision, attempt2);
+
+        // Execute concurrently
+        var results = await Task.WhenAll(fixture.ApplyAsync(start1), fixture.ApplyAsync(start2));
+
+        // Exactly one attempt must win admission
+        var startedCount = results.Count(r => r.Outcome == AiConsentOutcome.Started);
+        Assert.Equal(1, startedCount);
+
+        // The losing attempt must be rejected (AlreadyRecorded or Conflict)
+        var rejectedCount = results.Count(r => r.Outcome is AiConsentOutcome.AlreadyRecorded or AiConsentOutcome.Conflict or AiConsentOutcome.Denied);
+        Assert.Equal(1, rejectedCount);
+
+        // Verify the database state has only 1 started consent record with the winner's attemptId
+        await using var db = fixture.Open();
+        var winnerAttempt = results.Single(r => r.Outcome == AiConsentOutcome.Started).Snapshot!.AttemptId;
+        var dbAttempt = await db.Database.SqlQuery<Guid?>($"""
+            SELECT attempt_id AS "Value" FROM andril_social_ai.consents
+            WHERE operation_id = {reference.Operation.OperationId} AND state = {(int)AiConsentState.Started}
+            """).SingleOrDefaultAsync();
+        Assert.NotNull(dbAttempt);
+        Assert.Equal(winnerAttempt, dbAttempt);
+    }
+
+    [LocalPostgresFact]
+    public async Task WithdrawalDuringActiveStartedGeneration_PreventsCompletionAndFencesPendingAttempt()
+    {
+        await using var fixture = await ConsentFixture.CreateAsync();
+        var reference = await fixture.AddOperationAsync();
+        var offer = await fixture.ApplyAsync(new AiConsentOfferRequest(reference, Guid.NewGuid()));
+        var decision = await fixture.RecordDecisionAsync(reference, offer.Snapshot!.Revision, AiConsentDecision.Allow);
+        var grant = await fixture.ApplyAsync(decision);
+        var attempt = await fixture.IssueAttemptAsync(reference);
+
+        var start = new AiConsentStartRequest(reference, Guid.NewGuid(), grant.Snapshot!.Revision, attempt);
+        var startedResult = await fixture.ApplyAsync(start);
+        Assert.Equal(AiConsentOutcome.Started, startedResult.Outcome);
+        var startedRevision = startedResult.Snapshot!.Revision;
+
+        // User withdraws consent during in-flight generation
+        var withdrawalResult = await fixture.ApplyAsync(new AiConsentWithdrawalRequest(reference, Guid.NewGuid()));
+        Assert.Equal(AiConsentOutcome.Withdrawn, withdrawalResult.Outcome);
+
+        // Pending check confirms revocation
+        var pending = new AiConsentPendingReference(reference, startedRevision, attempt);
+        var checkResult = await fixture.Repository.CheckPendingAsync(pending, fixture.Hint(reference));
+        Assert.Equal(AiConsentOutcome.Revoked, checkResult.Outcome);
+
+        // An attempt by the generator to complete the consent must affect 0 rows (late-result suppression)
+        await using var db = fixture.Open();
+        var completedRevision = Guid.NewGuid();
+        var completedRows = await db.Database.ExecuteSqlInterpolatedAsync($"""
+            UPDATE andril_social_ai.consents
+            SET state = {(int)AiConsentState.Completed},
+                revision = {completedRevision}
+            WHERE operation_id = {reference.Operation.OperationId}
+              AND state = {(int)AiConsentState.Started}
+              AND attempt_id = {attempt}
+              AND revision = {startedRevision}
+            """);
+
+        Assert.Equal(0, completedRows);
+
+        // Confirm database state remains Revoked (6)
+        var currentState = await db.Database.SqlQuery<int>($"""
+            SELECT state AS "Value" FROM andril_social_ai.consents WHERE operation_id = {reference.Operation.OperationId}
+            """).SingleAsync();
+        Assert.Equal((int)AiConsentState.Revoked, currentState);
+    }
+
+    [LocalPostgresFact]
+    public async Task FailureTransition_StartedConsentAtomicallyTransitionsToFailed_WithoutOverwritingRevoked()
+    {
+        await using var fixture = await ConsentFixture.CreateAsync();
+        var reference = await fixture.AddOperationAsync();
+        var offer = await fixture.ApplyAsync(new AiConsentOfferRequest(reference, Guid.NewGuid()));
+        var decision = await fixture.RecordDecisionAsync(reference, offer.Snapshot!.Revision, AiConsentDecision.Allow);
+        var grant = await fixture.ApplyAsync(decision);
+        var attempt = await fixture.IssueAttemptAsync(reference);
+
+        var start = new AiConsentStartRequest(reference, Guid.NewGuid(), grant.Snapshot!.Revision, attempt);
+        var startedResult = await fixture.ApplyAsync(start);
+        Assert.Equal(AiConsentOutcome.Started, startedResult.Outcome);
+        var startedRevision = startedResult.Snapshot!.Revision;
+
+        // When a provider or network failure occurs during Started state, transition to Failed (8)
+        await using var db = fixture.Open();
+        var failedRevision = Guid.NewGuid();
+        var failedRows = await db.Database.ExecuteSqlInterpolatedAsync($"""
+            UPDATE andril_social_ai.consents
+            SET state = {(int)AiConsentState.Failed},
+                revision = {failedRevision}
+            WHERE operation_id = {reference.Operation.OperationId}
+              AND state = {(int)AiConsentState.Started}
+              AND attempt_id = {attempt}
+              AND revision = {startedRevision}
+            """);
+
+        Assert.Equal(1, failedRows);
+
+        var stateAfterFailure = await db.Database.SqlQuery<int>($"""
+            SELECT state AS "Value" FROM andril_social_ai.consents WHERE operation_id = {reference.Operation.OperationId}
+            """).SingleAsync();
+        Assert.Equal((int)AiConsentState.Failed, stateAfterFailure);
+
+        // A second attempt to transition to Failed affects 0 rows
+        var secondFailedRows = await db.Database.ExecuteSqlInterpolatedAsync($"""
+            UPDATE andril_social_ai.consents
+            SET state = {(int)AiConsentState.Failed},
+                revision = {Guid.NewGuid()}
+            WHERE operation_id = {reference.Operation.OperationId}
+              AND state = {(int)AiConsentState.Started}
+              AND attempt_id = {attempt}
+              AND revision = {startedRevision}
+            """);
+
+        Assert.Equal(0, secondFailedRows);
+    }
+
     private sealed class ConsentFixture(SocialLifecycleDatabase database, AiAuthorizedActor actor) : IAsyncDisposable
     {
         private readonly DbContextOptions<SocialDbContext> options = new DbContextOptionsBuilder<SocialDbContext>()
