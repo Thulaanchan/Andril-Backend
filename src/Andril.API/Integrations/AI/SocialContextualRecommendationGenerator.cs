@@ -117,7 +117,12 @@ public sealed class SocialContextualRecommendationGenerator : IAiContextualRecom
 
         // Require explicit valid consent using canonical state, purpose version, and scope
         var consent = await socialDb.Database.SqlQuery<ConsentRecordRow>($"""
-            SELECT operation_id AS "OperationId", revision AS "Revision", granted_at_utc AS "GrantedAtUtc"
+            SELECT operation_id AS "OperationId",
+                   conversation_id AS "ConversationId",
+                   revision AS "Revision",
+                   granted_at_utc AS "GrantedAtUtc",
+                   session_epoch AS "SessionEpoch",
+                   module_epoch AS "ModuleEpoch"
             FROM andril_social_ai.consents
             WHERE account_id = {actor.UserId}
               AND profile_id = {actor.ModuleProfileId}
@@ -160,6 +165,25 @@ public sealed class SocialContextualRecommendationGenerator : IAiContextualRecom
         if (rowsAdmitted != 1)
         {
             throw new UnauthorizedAccessException("Concurrent consent admission or revision mismatch.");
+        }
+
+        // Verify active continuation under canonical consent repository if provided
+        if (_consentRepository is not null)
+        {
+            var opRef = new AiOperationReference(actor, consent.ConversationId, consent.OperationId);
+            var initialLifecycle = await _consentRepository.ReadLifecycleAsync(opRef, cancellationToken);
+            if (initialLifecycle is null)
+            {
+                throw new UnauthorizedAccessException("Contextual AI consent lifecycle verification failed.");
+            }
+
+            var consentRef = new AiConsentReference(opRef, purpose, consent.SessionEpoch, consent.ModuleEpoch);
+            var pendingRef = new AiConsentPendingReference(consentRef, startedRevision, attemptId);
+            var initialCheck = await _consentRepository.CheckPendingAsync(pendingRef, initialLifecycle, cancellationToken);
+            if (initialCheck.Outcome != AiConsentOutcome.ContinuationVerified)
+            {
+                throw new UnauthorizedAccessException("Contextual AI consent continuation could not be verified.");
+            }
         }
 
         try
@@ -289,19 +313,39 @@ public sealed class SocialContextualRecommendationGenerator : IAiContextualRecom
 
             // 6. Post-Generation Revalidation and Late-Result Suppression
             // Revalidate durable consent was not withdrawn, revoked, or invalidated during generation
-            var consentStillValid = await socialDb.Database.SqlQuery<bool>($"""
-                SELECT EXISTS (
-                    SELECT 1 FROM andril_social_ai.consents
-                    WHERE operation_id = {consent.OperationId}
-                      AND state = {(int)AiConsentState.Started}
-                      AND attempt_id = {attemptId}
-                      AND revision = {startedRevision}
-                ) AS "Value"
-                """).SingleAsync(cancellationToken);
-
-            if (!consentStillValid)
+            if (_consentRepository is not null)
             {
-                throw new UnauthorizedAccessException("Contextual AI consent was revoked or invalidated during generation; result withheld.");
+                var opRef = new AiOperationReference(actor, consent.ConversationId, consent.OperationId);
+                var lifecycle = await _consentRepository.ReadLifecycleAsync(opRef, cancellationToken);
+                if (lifecycle is null)
+                {
+                    throw new UnauthorizedAccessException("Contextual AI consent lifecycle verification failed; result withheld.");
+                }
+
+                var consentRef = new AiConsentReference(opRef, purpose, consent.SessionEpoch, consent.ModuleEpoch);
+                var pendingRef = new AiConsentPendingReference(consentRef, startedRevision, attemptId);
+                var checkResult = await _consentRepository.CheckPendingAsync(pendingRef, lifecycle, cancellationToken);
+                if (checkResult.Outcome != AiConsentOutcome.ContinuationVerified)
+                {
+                    throw new UnauthorizedAccessException("Contextual AI consent was revoked or invalidated during generation; result withheld.");
+                }
+            }
+            else
+            {
+                var consentStillValid = await socialDb.Database.SqlQuery<bool>($"""
+                    SELECT EXISTS (
+                        SELECT 1 FROM andril_social_ai.consents
+                        WHERE operation_id = {consent.OperationId}
+                          AND state = {(int)AiConsentState.Started}
+                          AND attempt_id = {attemptId}
+                          AND revision = {startedRevision}
+                    ) AS "Value"
+                    """).SingleAsync(cancellationToken);
+
+                if (!consentStillValid)
+                {
+                    throw new UnauthorizedAccessException("Contextual AI consent was revoked or invalidated during generation; result withheld.");
+                }
             }
 
             // Revalidate account standing post-generation
@@ -431,7 +475,10 @@ public sealed class SocialContextualRecommendationGenerator : IAiContextualRecom
     private sealed class ConsentRecordRow
     {
         public Guid OperationId { get; init; }
+        public Guid ConversationId { get; init; }
         public Guid Revision { get; init; }
         public DateTimeOffset? GrantedAtUtc { get; init; }
+        public Guid SessionEpoch { get; init; }
+        public Guid ModuleEpoch { get; init; }
     }
 }
