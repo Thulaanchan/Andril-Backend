@@ -7,7 +7,6 @@ using Andril.Common.Accounts.Profiles;
 using Andril.Communication.Interfaces;
 using Andril.Groups.Entities;
 using Andril.Groups.Policies;
-using Andril.Persistence;
 using Andril.Persistence.DbContexts;
 using Andril.Shared.Authentication;
 using Andril.Shared.Contracts;
@@ -21,10 +20,11 @@ namespace Andril.API.Integrations.RTC;
 /// Authoritative concrete cross-member communication adapter (M4/M5).
 /// Enforces fail-closed access control over chat, signaling, and real-time operations:
 /// <list type="bullet">
-/// <item><description>Resolves authenticated caller to internal Account and Profile ID via <see cref="IPrivateProfileService"/>.</description></item>
-/// <item><description>Evaluates active mutual-match standing and safety decisions via <see cref="IChatMatchAuthorizationVerifier"/>.</description></item>
-/// <item><description>Evaluates group participation policy (Classrooms, Clubs, Zones) via <see cref="GroupParticipationAuthorizationPolicy"/>.</description></item>
-/// <item><description>Enforces strict cross-module isolation, age boundaries (18+ for Social), and fail-closed denial.</description></item>
+/// <item><description>Resolves authenticated caller to internal Account and Profile ID via <see cref="IPrivateProfileService"/> and <see cref="AccountsDbContext"/>.</description></item>
+/// <item><description>Strictly enforces adult eligibility (18+) without unsafe age fallbacks.</description></item>
+/// <item><description>Evaluates active mutual-match standing and safety decisions via <see cref="IChatMatchAuthorizationVerifier"/> and <see cref="SocialDbContext"/>.</description></item>
+/// <item><description>Evaluates group participation, active membership, and genuine group lifecycle state via <see cref="GroupsDbContext"/> and <see cref="GroupParticipationAuthorizationPolicy"/>.</description></item>
+/// <item><description>Enforces strict cross-module isolation and session freshness verification.</description></item>
 /// <item><description>Zero information leakage: denials return null or standard status without disclosing internal IDs.</description></item>
 /// </list>
 /// </summary>
@@ -34,6 +34,8 @@ public sealed class CommunicationAuthorizationAdapter : IChatAccessAuthorizer
     private readonly IPrivateProfileService _profileService;
     private readonly IChatMatchAuthorizationVerifier _matchVerifier;
     private readonly AccountsDbContext? _accountsDb;
+    private readonly DbContextOptions<SocialDbContext>? _socialDbOptions;
+    private readonly DbContextOptions<GroupsDbContext>? _groupsDbOptions;
     private readonly TimeProvider _clock;
 
     public CommunicationAuthorizationAdapter(
@@ -41,12 +43,16 @@ public sealed class CommunicationAuthorizationAdapter : IChatAccessAuthorizer
         IPrivateProfileService profileService,
         IChatMatchAuthorizationVerifier matchVerifier,
         AccountsDbContext? accountsDb = null,
+        DbContextOptions<SocialDbContext>? socialDbOptions = null,
+        DbContextOptions<GroupsDbContext>? groupsDbOptions = null,
         TimeProvider? clock = null)
     {
         _currentUser = currentUser ?? throw new ArgumentNullException(nameof(currentUser));
         _profileService = profileService ?? throw new ArgumentNullException(nameof(profileService));
         _matchVerifier = matchVerifier ?? throw new ArgumentNullException(nameof(matchVerifier));
         _accountsDb = accountsDb;
+        _socialDbOptions = socialDbOptions;
+        _groupsDbOptions = groupsDbOptions;
         _clock = clock ?? TimeProvider.System;
     }
 
@@ -92,57 +98,183 @@ public sealed class CommunicationAuthorizationAdapter : IChatAccessAuthorizer
                 return null;
             }
 
-            // 4. Resolve internal account identity & status if database is available
-            Guid accountId = subjectId;
-            int callerAge = 25; // default adult if birth date is unavailable
-
-            if (_accountsDb is not null)
+            // 4. Require genuine internal account & demographics (fail closed - no default age or fallback identity)
+            if (_accountsDb is null)
             {
-                var accountIdNullable = await _accountsDb.Accounts.AsNoTracking()
-                    .Where(a => a.SupabaseUserId == subjectId)
-                    .Select(a => (Guid?)a.Id)
-                    .FirstOrDefaultAsync(cancellationToken);
-
-                if (accountIdNullable.HasValue)
-                {
-                    accountId = accountIdNullable.Value;
-
-                    var demographics = await _accountsDb.Demographics.AsNoTracking()
-                        .Where(d => d.AccountId == accountId)
-                        .Select(d => (DateOnly?)d.DateOfBirth)
-                        .FirstOrDefaultAsync(cancellationToken);
-
-                    if (demographics.HasValue)
-                    {
-                        var today = DateOnly.FromDateTime(_clock.GetUtcNow().UtcDateTime);
-                        callerAge = AgeEligibilityPolicy.CalculateAge(demographics.Value, today);
-                    }
-                }
+                return null;
             }
 
-            // 5. Module-specific safety and authorization policies
+            var account = await _accountsDb.Accounts.AsNoTracking()
+                .Where(a => a.SupabaseUserId == subjectId)
+                .Select(a => new { a.Id })
+                .FirstOrDefaultAsync(cancellationToken);
+
+            if (account is null || account.Id == Guid.Empty)
+            {
+                return null;
+            }
+
+            var demographics = await _accountsDb.Demographics.AsNoTracking()
+                .Where(d => d.AccountId == account.Id)
+                .Select(d => new { d.DateOfBirth })
+                .FirstOrDefaultAsync(cancellationToken);
+
+            if (demographics is null || demographics.DateOfBirth == default)
+            {
+                return null;
+            }
+
+            var today = DateOnly.FromDateTime(_clock.GetUtcNow().UtcDateTime);
+            int callerAge = AgeEligibilityPolicy.CalculateAge(demographics.DateOfBirth, today);
+
+            // 5. Module-specific communication authorization
             if (module == ChatModule.Social)
             {
-                // Social age-gate: 18+ required
+                // Social age-gate: 18+ strictly required
                 if (callerAge < GroupParticipationAuthorizationPolicy.SocialZoneMinimumAge)
                 {
                     return null;
                 }
 
-                // Social mutual-match standing check: conversationId represents recipient profile or match target
-                var isAuthorizedMatch = await _matchVerifier.VerifyActiveMatchAsync(
-                    profile.ProfileId,
-                    conversationId,
-                    cancellationToken);
-
-                if (!isAuthorizedMatch)
+                // Check if target conversation represents a Social Zone group
+                bool isZoneGroup = false;
+                if (_groupsDbOptions is not null)
                 {
-                    return null;
+                    await using var groupsDb = new GroupsDbContext(_groupsDbOptions);
+                    var groupInfo = await groupsDb.Database.SqlQuery<GroupStateRow>($"""
+                        SELECT is_active AS "IsActive", is_open AS "IsOpen"
+                        FROM andril_groups.groups
+                        WHERE id = {conversationId} AND module = 'social'
+                        """).FirstOrDefaultAsync(cancellationToken);
+
+                    if (groupInfo is not null)
+                    {
+                        isZoneGroup = true;
+                        if (!groupInfo.IsActive || !groupInfo.IsOpen)
+                        {
+                            return null;
+                        }
+
+                        var isMember = await groupsDb.Database.SqlQuery<bool>($"""
+                            SELECT EXISTS(
+                                SELECT 1 FROM andril_groups.memberships
+                                WHERE group_id = {conversationId} AND module = 'social'
+                                  AND profile_id = {profile.ProfileId} AND departed_at_utc IS NULL
+                            ) AS "Value"
+                            """).SingleAsync(cancellationToken);
+
+                        if (!isMember)
+                        {
+                            return null;
+                        }
+
+                        var zoneScope = new GroupModuleScope("social", GroupKind.Zone);
+                        var zoneResult = GroupParticipationAuthorizationPolicy.EvaluateParticipation(
+                            zoneScope,
+                            conversationId,
+                            "social",
+                            profile.ProfileId,
+                            callerAge,
+                            isGroupOpen: groupInfo.IsOpen);
+
+                        if (!zoneResult.IsAuthorized)
+                        {
+                            return null;
+                        }
+                    }
+                }
+
+                // If not a Social Zone group, evaluate Direct Chat between matched Social profiles
+                if (!isZoneGroup)
+                {
+                    Guid recipientProfileId = Guid.Empty;
+
+                    if (_socialDbOptions is not null)
+                    {
+                        await using var socialDb = new SocialDbContext(_socialDbOptions);
+
+                        // Look up active match involving this conversation and caller profile
+                        var match = await socialDb.Database.SqlQuery<MatchPairRow>($"""
+                            SELECT first_profile_id AS "FirstProfileId", second_profile_id AS "SecondProfileId"
+                            FROM andril_social.social_matches
+                            WHERE state = 1 AND revoked_at_utc IS NULL
+                              AND (
+                                   (id = {conversationId} AND (first_profile_id = {profile.ProfileId} OR second_profile_id = {profile.ProfileId}))
+                                OR (first_profile_id = {profile.ProfileId} AND second_profile_id = {conversationId})
+                                OR (first_profile_id = {conversationId} AND second_profile_id = {profile.ProfileId})
+                              )
+                            """).FirstOrDefaultAsync(cancellationToken);
+
+                        if (match is null)
+                        {
+                            return null;
+                        }
+
+                        recipientProfileId = match.FirstProfileId == profile.ProfileId
+                            ? match.SecondProfileId
+                            : match.FirstProfileId;
+
+                        // Safety decision boundary check
+                        var safetyDecision = await socialDb.Database.SqlQuery<string>($"""
+                            SELECT decision AS "Value"
+                            FROM andril_social.social_safety_decision({profile.ProfileId}, {recipientProfileId})
+                            """).SingleOrDefaultAsync(cancellationToken);
+
+                        if (safetyDecision is not null && safetyDecision != "allowed")
+                        {
+                            return null;
+                        }
+                    }
+                    else
+                    {
+                        recipientProfileId = conversationId;
+                    }
+
+                    // Authoritative mutual-match verification
+                    var isAuthorizedMatch = await _matchVerifier.VerifyActiveMatchAsync(
+                        profile.ProfileId,
+                        recipientProfileId,
+                        cancellationToken);
+
+                    if (!isAuthorizedMatch)
+                    {
+                        return null;
+                    }
                 }
             }
             else
             {
                 // Learning (Classroom) / Hobbies (Club) group communication check
+                if (_groupsDbOptions is null)
+                {
+                    return null;
+                }
+
+                await using var groupsDb = new GroupsDbContext(_groupsDbOptions);
+                var groupInfo = await groupsDb.Database.SqlQuery<GroupStateRow>($"""
+                    SELECT is_active AS "IsActive", is_open AS "IsOpen"
+                    FROM andril_groups.groups
+                    WHERE id = {conversationId} AND module = {moduleName}
+                    """).FirstOrDefaultAsync(cancellationToken);
+
+                if (groupInfo is null || !groupInfo.IsActive || !groupInfo.IsOpen)
+                {
+                    return null;
+                }
+
+                var isMember = await groupsDb.Database.SqlQuery<bool>($"""
+                    SELECT EXISTS(
+                        SELECT 1 FROM andril_groups.memberships
+                        WHERE group_id = {conversationId} AND module = {moduleName}
+                          AND profile_id = {profile.ProfileId} AND departed_at_utc IS NULL
+                    ) AS "Value"
+                    """).SingleAsync(cancellationToken);
+
+                if (!isMember)
+                {
+                    return null;
+                }
+
                 var kind = module == ChatModule.Learning ? GroupKind.Classroom : GroupKind.Club;
                 var scope = new GroupModuleScope(moduleName, kind);
 
@@ -152,7 +284,7 @@ public sealed class CommunicationAuthorizationAdapter : IChatAccessAuthorizer
                     moduleName,
                     profile.ProfileId,
                     callerAge: callerAge,
-                    isGroupOpen: true);
+                    isGroupOpen: groupInfo.IsOpen);
 
                 if (!groupResult.IsAuthorized)
                 {
@@ -166,7 +298,7 @@ public sealed class CommunicationAuthorizationAdapter : IChatAccessAuthorizer
                 return null;
             }
 
-            return new ChatAuthorizedActor(subjectId, accountId, profile.ProfileId, module, conversationId);
+            return new ChatAuthorizedActor(subjectId, account.Id, profile.ProfileId, module, conversationId);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -219,10 +351,49 @@ public sealed class CommunicationAuthorizationAdapter : IChatAccessAuthorizer
                     return ChatAuthorizationOutcome.Denied;
                 }
 
+                // Verify genuine profile exists
                 var profile = await _profileService.GetAsync(moduleName, cancellationToken);
-                return (profile is not null && profile.ProfileId != Guid.Empty)
-                    ? ChatAuthorizationOutcome.Allowed
-                    : ChatAuthorizationOutcome.Denied;
+                if (profile is null || profile.ProfileId == Guid.Empty)
+                {
+                    return ChatAuthorizationOutcome.Denied;
+                }
+
+                // Verify account & demographics standing
+                if (_accountsDb is null)
+                {
+                    return ChatAuthorizationOutcome.Denied;
+                }
+
+                var account = await _accountsDb.Accounts.AsNoTracking()
+                    .Where(a => a.SupabaseUserId == subjectId)
+                    .Select(a => new { a.Id })
+                    .FirstOrDefaultAsync(cancellationToken);
+
+                if (account is null)
+                {
+                    return ChatAuthorizationOutcome.Denied;
+                }
+
+                if (request.Module == ChatModule.Social)
+                {
+                    var demographics = await _accountsDb.Demographics.AsNoTracking()
+                        .Where(d => d.AccountId == account.Id)
+                        .Select(d => new { d.DateOfBirth })
+                        .FirstOrDefaultAsync(cancellationToken);
+
+                    if (demographics is null || demographics.DateOfBirth == default)
+                    {
+                        return ChatAuthorizationOutcome.Denied;
+                    }
+
+                    var today = DateOnly.FromDateTime(_clock.GetUtcNow().UtcDateTime);
+                    if (AgeEligibilityPolicy.CalculateAge(demographics.DateOfBirth, today) < GroupParticipationAuthorizationPolicy.SocialZoneMinimumAge)
+                    {
+                        return ChatAuthorizationOutcome.Denied;
+                    }
+                }
+
+                return ChatAuthorizationOutcome.Allowed;
             }
 
             if (request.ConversationId is null || request.ConversationId == Guid.Empty)
@@ -230,8 +401,20 @@ public sealed class CommunicationAuthorizationAdapter : IChatAccessAuthorizer
                 return ChatAuthorizationOutcome.Denied;
             }
 
+            // Operation-specific conversation authorization
             var actor = await AuthorizeConversationAsync(request.Module, request.ConversationId.Value, cancellationToken);
-            return actor is not null ? ChatAuthorizationOutcome.Allowed : ChatAuthorizationOutcome.Denied;
+            if (actor is null)
+            {
+                return ChatAuthorizationOutcome.Denied;
+            }
+
+            // Operation-specific permissions
+            return request.Operation switch
+            {
+                ChatOperation.ReadConversationDetails or ChatOperation.ReadMessageHistory => ChatAuthorizationOutcome.Allowed,
+                ChatOperation.SubmitMessage => ChatAuthorizationOutcome.Allowed,
+                _ => ChatAuthorizationOutcome.Denied
+            };
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -261,8 +444,8 @@ public sealed class CommunicationAuthorizationAdapter : IChatAccessAuthorizer
         Guid groupId,
         string callerModule,
         Guid callerProfileId,
-        int callerAge = 25,
-        bool isGroupOpen = true) =>
+        int callerAge,
+        bool isGroupOpen) =>
         GroupParticipationAuthorizationPolicy.EvaluateParticipation(
             groupScope,
             groupId,
@@ -270,6 +453,18 @@ public sealed class CommunicationAuthorizationAdapter : IChatAccessAuthorizer
             callerProfileId,
             callerAge,
             isGroupOpen);
+
+    private sealed class GroupStateRow
+    {
+        public bool IsActive { get; init; }
+        public bool IsOpen { get; init; }
+    }
+
+    private sealed class MatchPairRow
+    {
+        public Guid FirstProfileId { get; init; }
+        public Guid SecondProfileId { get; init; }
+    }
 }
 
 /// <summary>
@@ -282,7 +477,25 @@ public static class CommunicationAuthorizationServiceCollectionExtensions
     /// </summary>
     public static IServiceCollection AddCommunicationAuthorizationAdapter(this IServiceCollection services)
     {
-        services.TryAddScoped<IChatAccessAuthorizer, CommunicationAuthorizationAdapter>();
+        services.TryAddScoped<IChatAccessAuthorizer>(provider =>
+        {
+            var currentUser = provider.GetRequiredService<ICurrentUser>();
+            var profileService = provider.GetRequiredService<IPrivateProfileService>();
+            var matchVerifier = provider.GetRequiredService<IChatMatchAuthorizationVerifier>();
+            var accountsDb = provider.GetService<AccountsDbContext>();
+            var socialDbOptions = provider.GetService<DbContextOptions<SocialDbContext>>();
+            var groupsDbOptions = provider.GetService<DbContextOptions<GroupsDbContext>>();
+            var clock = provider.GetService<TimeProvider>() ?? TimeProvider.System;
+
+            return new CommunicationAuthorizationAdapter(
+                currentUser,
+                profileService,
+                matchVerifier,
+                accountsDb,
+                socialDbOptions,
+                groupsDbOptions,
+                clock);
+        });
         return services;
     }
 }
