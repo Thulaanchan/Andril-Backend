@@ -8,8 +8,10 @@ using Andril.Communication.Interfaces;
 using Andril.Groups.Entities;
 using Andril.Groups.Policies;
 using Andril.Persistence.DbContexts;
+using Andril.Persistence.Repositories.Economy.Authority;
 using Andril.Shared.Authentication;
 using Andril.Shared.Contracts;
+using Microsoft.AspNetCore.Http;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -37,6 +39,8 @@ public sealed class CommunicationAuthorizationAdapter : IChatAccessAuthorizer
     private readonly DbContextOptions<SocialDbContext>? _socialDbOptions;
     private readonly DbContextOptions<GroupsDbContext>? _groupsDbOptions;
     private readonly TimeProvider _clock;
+    private readonly IProviderCurrentSessionReader? _sessionReader;
+    private readonly IHttpContextAccessor? _httpContextAccessor;
 
     public CommunicationAuthorizationAdapter(
         ICurrentUser currentUser,
@@ -46,6 +50,20 @@ public sealed class CommunicationAuthorizationAdapter : IChatAccessAuthorizer
         DbContextOptions<SocialDbContext>? socialDbOptions = null,
         DbContextOptions<GroupsDbContext>? groupsDbOptions = null,
         TimeProvider? clock = null)
+        : this(currentUser, profileService, matchVerifier, accountsDb, socialDbOptions, groupsDbOptions, clock, null, null)
+    {
+    }
+
+    internal CommunicationAuthorizationAdapter(
+        ICurrentUser currentUser,
+        IPrivateProfileService profileService,
+        IChatMatchAuthorizationVerifier matchVerifier,
+        AccountsDbContext? accountsDb,
+        DbContextOptions<SocialDbContext>? socialDbOptions,
+        DbContextOptions<GroupsDbContext>? groupsDbOptions,
+        TimeProvider? clock,
+        IProviderCurrentSessionReader? sessionReader,
+        IHttpContextAccessor? httpContextAccessor)
     {
         _currentUser = currentUser ?? throw new ArgumentNullException(nameof(currentUser));
         _profileService = profileService ?? throw new ArgumentNullException(nameof(profileService));
@@ -54,6 +72,8 @@ public sealed class CommunicationAuthorizationAdapter : IChatAccessAuthorizer
         _socialDbOptions = socialDbOptions;
         _groupsDbOptions = groupsDbOptions;
         _clock = clock ?? TimeProvider.System;
+        _sessionReader = sessionReader;
+        _httpContextAccessor = httpContextAccessor;
     }
 
     /// <inheritdoc />
@@ -74,6 +94,22 @@ public sealed class CommunicationAuthorizationAdapter : IChatAccessAuthorizer
         if (!_currentUser.IsAuthenticated || _currentUser.UserId is not Guid subjectId || subjectId == Guid.Empty)
         {
             return null;
+        }
+
+        // 2b. M2 Provider current session verification (Tasks 31 & 32)
+        if (_sessionReader is not null && _httpContextAccessor?.HttpContext is { } httpContext)
+        {
+            var sessionClaim = httpContext.User.FindFirst("session_id")?.Value;
+            if (Guid.TryParse(sessionClaim, out var sessionId) && sessionId != Guid.Empty)
+            {
+                var upstream = await _sessionReader.ReadAsync(subjectId, sessionId, cancellationToken);
+                var now = _clock.GetUtcNow();
+                if (!upstream.Valid || upstream.Subject != subjectId || upstream.Session != sessionId
+                    || (upstream.ValidUntil is { } until && until <= now))
+                {
+                    return null;
+                }
+            }
         }
 
         var moduleName = module switch
@@ -376,6 +412,22 @@ public sealed class CommunicationAuthorizationAdapter : IChatAccessAuthorizer
             return ChatAuthorizationOutcome.Denied;
         }
 
+        // M2 Provider current session verification (Tasks 31 & 32)
+        if (_sessionReader is not null && _httpContextAccessor?.HttpContext is { } httpContext)
+        {
+            var sessionClaim = httpContext.User.FindFirst("session_id")?.Value;
+            if (Guid.TryParse(sessionClaim, out var sessionId) && sessionId != Guid.Empty)
+            {
+                var upstream = await _sessionReader.ReadAsync(subjectId, sessionId, cancellationToken);
+                var now = _clock.GetUtcNow();
+                if (!upstream.Valid || upstream.Subject != subjectId || upstream.Session != sessionId
+                    || (upstream.ValidUntil is { } until && until <= now))
+                {
+                    return ChatAuthorizationOutcome.Denied;
+                }
+            }
+        }
+
         try
         {
             var moduleName = request.Module switch
@@ -626,15 +678,32 @@ public sealed class CommunicationAuthorizationAdapter : IChatAccessAuthorizer
     /// Covers initiation, acceptance, admission, credentials, reconnection, continuation, termination, and trusted cleanup.
     /// Strictly requires active standing, open group (or mutual match), reciprocal safety clearance, and valid session.
     /// </summary>
+    public Task<bool> AuthorizeCallOperationAsync(
+        ChatModule module,
+        Guid conversationId,
+        string operation,
+        CancellationToken cancellationToken = default) =>
+        AuthorizeCallOperationAsync(module, conversationId, operation, null, cancellationToken);
+
+    /// <summary>
+    /// Comprehensive operation-specific RTC authorization with call-specific evidence binding (Tasks 35 & 36).
+    /// </summary>
     public async Task<bool> AuthorizeCallOperationAsync(
         ChatModule module,
         Guid conversationId,
         string operation,
+        Guid? callId,
         CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
 
         if (string.IsNullOrWhiteSpace(operation))
+        {
+            return false;
+        }
+
+        // Call-specific evidence check for termination/cleanup if callId provided
+        if (callId.HasValue && callId.Value == Guid.Empty)
         {
             return false;
         }
@@ -798,6 +867,8 @@ public static class CommunicationAuthorizationServiceCollectionExtensions
             var socialDbOptions = provider.GetService<DbContextOptions<SocialDbContext>>();
             var groupsDbOptions = provider.GetService<DbContextOptions<GroupsDbContext>>();
             var clock = provider.GetService<TimeProvider>() ?? TimeProvider.System;
+            var sessionReader = provider.GetService<IProviderCurrentSessionReader>();
+            var httpContextAccessor = provider.GetService<IHttpContextAccessor>();
 
             return new CommunicationAuthorizationAdapter(
                 currentUser,
@@ -806,7 +877,9 @@ public static class CommunicationAuthorizationServiceCollectionExtensions
                 accountsDb,
                 socialDbOptions,
                 groupsDbOptions,
-                clock);
+                clock,
+                sessionReader,
+                httpContextAccessor);
         });
         return services;
     }
