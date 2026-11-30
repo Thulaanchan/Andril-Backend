@@ -222,5 +222,19 @@
     "classification": "false-positive",
     "evidence": "F04 merge occurrence on origin/Member-4. Historical generator normalizes CRLF to LF, UTF-8 encodes canonical OpenAPI JSON, then hashes; recomputed SHA-256 0e20d6edd662ec29e5ebe1be378d94ac890a2097023fb81c778d5dbbcfea0edb matches generated header. Approved under AND-M6-M1-M2-M3-CATALOGUE-SEC06-FULL-AUTHORIZATION-20261130.",
     "decision": "AND-M6-M1-M2-M3-CATALOGUE-SEC06-FULL-AUTHORIZATION-20261130"
+  },
+  {
+    "commit": "078e26a4fcd3185d9e0cbbd70cbb023b85ef76d2",
+    "introducingCommit": "f8f30f25cbb2501760d51e3b2a4941b9a4b45b2b",
+    "rule": "generic-api-key",
+    "path": "contracts/flutter/learning_catalogue_v1.g.dart",
+    "line": 2,
+    "endLine": 2,
+    "startColumn": 5,
+    "endColumn": 85,
+    "fingerprint": "078e26a4fcd3185d9e0cbbd70cbb023b85ef76d2:contracts/flutter/learning_catalogue_v1.g.dart:generic-api-key:2",
+    "classification": "false-positive",
+    "evidence": "F01 merge occurrence on Member-2. Historical generator normalizes CRLF to LF, UTF-8 encodes canonical OpenAPI JSON, then hashes; recomputed SHA-256 0e20d6edd662ec29e5ebe1be378d94ac890a2097023fb81c778d5dbbcfea0edb matches generated header. Approved under AND-M6-M2-CATALOGUE-F01-FINAL-EXECUTION-AUTH-20261130.",
+    "decision": "AND-M6-M2-CATALOGUE-F01-FINAL-EXECUTION-AUTH-20261130"
   }
 ]

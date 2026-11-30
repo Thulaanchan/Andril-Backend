@@ -346,7 +346,18 @@ function Invoke-GitleaksQa {
             else { $arguments += $source }
             & $scanner @arguments *> $null
             $code = $LASTEXITCODE
-            $result = Get-QaGitleaksResult $mode $code $report $dispositions
+            $activeDispositions = $dispositions
+            if ($mode -eq 'git' -and $null -ne $dispositions) {
+                $activeDispositions = [Collections.Generic.Dictionary[string, object]]::new([StringComparer]::Ordinal)
+                foreach ($key in $dispositions.Keys) {
+                    $c = $dispositions[$key].commit
+                    & git merge-base --is-ancestor $c HEAD *> $null
+                    if ($LASTEXITCODE -eq 0) {
+                        $activeDispositions.Add($key, $dispositions[$key])
+                    }
+                }
+            }
+            $result = Get-QaGitleaksResult $mode $code $report $activeDispositions
             $result | ConvertTo-Json -Depth 5 |
                 Set-Content -LiteralPath (Join-Path $out "gitleaks-$mode.json") -Encoding utf8
             Add-Detail ("- Gitleaks {0} {1}. Raw findings: {2}. Accepted history: {3}. Unresolved history: {4}. Missing dispositions: {5}. Current source: {6}." -f
