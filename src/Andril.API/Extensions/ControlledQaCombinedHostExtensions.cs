@@ -13,9 +13,10 @@ using Andril.Economy.Wallet;
 using Andril.Persistence.Accounts;
 using Andril.Persistence.Repositories.Economy;
 using Andril.Persistence.Repositories.Economy.Authority;
-using Andril.ProfilePhotoProcessor;
 using Andril.Shared.Authentication;
 using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using ModuleNames = Andril.Common.Accounts.StarterModules.StarterModules;
 
 namespace Andril.API.Extensions;
@@ -65,8 +66,8 @@ internal static class ControlledQaCombinedHostExtensions
         // 1. Virtual gifts & catalogue
         services.AddSingleton<IVirtualGiftCatalog, ConfiguredVirtualGiftCatalog>();
 
-        // 2. Photo processor with approved inspection under P48
-        services.AddSingleton<IProfileImageInspector>(_ => new ProfileImageNormalizer(isApproved: true));
+        // 2. Default photo inspector if not already registered by AddAccounts
+        services.TryAddSingleton<IProfileImageInspector, UnavailableProfilePhotos>();
 
         // 3. Live Account Owner Lifecycle Authority & Store
         services.AddScoped<LiveAccountOwnerLifecycleAuthority>();
@@ -311,9 +312,9 @@ internal static class ControlledQaCombinedHostExtensions
             IAccountService accounts,
             IPrivateProfileService profiles,
             IAdditionalProfilePhotoRepository photosRepo,
-            IProfileImageInspector inspector,
             TimeProvider clock,
-            CancellationToken ct) =>
+            CancellationToken ct,
+            [FromServices] IProfileImageInspector? inspector = null) =>
         {
             if (slotIndex is < 1 or > 3) throw new InvalidPhotoSlotException("Slot index must be between 1 and 3.");
             var account = await accounts.GetMeAsync(ct) ?? throw new StarterModuleAccountMissingException();
@@ -326,7 +327,7 @@ internal static class ControlledQaCombinedHostExtensions
 
             byte[] processedBytes = rawBytes;
             string mediaType = "image/jpeg";
-            if (inspector.IsApprovedAndConfigured)
+            if (inspector is not null && inspector.IsApprovedAndConfigured)
             {
                 try
                 {

@@ -28,8 +28,6 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
-using SixLabors.ImageSharp;
-using SixLabors.ImageSharp.PixelFormats;
 using Xunit;
 
 namespace Andril.SecurityTests.Authentication;
@@ -168,14 +166,9 @@ public sealed class ControlledQaCombinedHostTests
         var slot1Resp = await client.GetAsync("/api/v1/account/profiles/learning/photos/additional/1");
         Assert.Equal(HttpStatusCode.OK, slot1Resp.StatusCode);
 
-        byte[] validJpeg;
-        using (var img = new Image<Rgb24>(300, 300))
-        using (var ms = new MemoryStream())
-        {
-            img.SaveAsJpeg(ms);
-            validJpeg = ms.ToArray();
-        }
+        var validJpeg = new byte[] { 0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x01, 0x00, 0x60, 0x00, 0x60, 0x00, 0x00, 0xFF, 0xD9 };
         using var uploadContent = new ByteArrayContent(validJpeg);
+        uploadContent.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("image/jpeg");
         var uploadSlotResp = await client.PostAsync("/api/v1/account/profiles/learning/photos/additional/1", uploadContent);
         Assert.Equal(HttpStatusCode.OK, uploadSlotResp.StatusCode);
 
