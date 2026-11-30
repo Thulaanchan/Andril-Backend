@@ -831,6 +831,115 @@ public sealed class CallDevelopmentTests
         Assert.False(await adapter.AuthorizeServerCleanupAsync(f.Module, Guid.Empty, callId));
     }
 
+    [Fact]
+    public async Task CommunicationAuthorizationAdapter_AuthorizeServerCleanupAsync_MissingHttpContext_StrictlyReturnsFalse()
+    {
+        using var f = await CallDevelopmentFixture.CreateAsync(ChatModule.Social);
+        var callId = await f.ConnectingAsync();
+        await f.Calls.EndCallAsync(f.A, f.Module, callId);
+        f.Repository.Calls[callId] = f.Repository.Calls[callId] with { CleanupPending = true };
+
+        // Missing HTTP context must NEVER establish trusted server authority
+        var adapter = new CommunicationAuthorizationAdapter(
+            new TestCurrentUser(f.A),
+            new TestProfileService(),
+            new TestMatchVerifier(),
+            accountsDb: null,
+            socialDbOptions: null,
+            groupsDbOptions: null,
+            clock: f.Chat.Time,
+            sessionReader: null,
+            httpContextAccessor: null,
+            callRepository: f.Repository,
+            callAuthority: f.Grants);
+
+        var authorized = await adapter.AuthorizeServerCleanupAsync(f.Module, Conversation, callId);
+        Assert.False(authorized);
+    }
+
+    [Fact]
+    public async Task CommunicationAuthorizationAdapter_AuthorizeServerCleanupAsync_UnauthenticatedHttpContext_ReturnsFalse()
+    {
+        using var f = await CallDevelopmentFixture.CreateAsync(ChatModule.Social);
+        var callId = await f.ConnectingAsync();
+        await f.Calls.EndCallAsync(f.A, f.Module, callId);
+        f.Repository.Calls[callId] = f.Repository.Calls[callId] with { CleanupPending = true };
+
+        // Unauthenticated HTTP context must deny
+        var unauthContext = new DefaultHttpContext();
+        unauthContext.User = new ClaimsPrincipal(new ClaimsIdentity()); // IsAuthenticated = false
+
+        var adapter = new CommunicationAuthorizationAdapter(
+            new TestCurrentUser(f.A),
+            new TestProfileService(),
+            new TestMatchVerifier(),
+            accountsDb: null,
+            socialDbOptions: null,
+            groupsDbOptions: null,
+            clock: f.Chat.Time,
+            sessionReader: null,
+            httpContextAccessor: new TestHttpContextAccessor(unauthContext),
+            callRepository: f.Repository,
+            callAuthority: f.Grants);
+
+        var authorized = await adapter.AuthorizeServerCleanupAsync(f.Module, Conversation, callId);
+        Assert.False(authorized);
+    }
+
+    [Fact]
+    public async Task CommunicationAuthorizationAdapter_AuthorizeServerCleanupAsync_BackgroundServerAuthority_ReturnsTrue()
+    {
+        using var f = await CallDevelopmentFixture.CreateAsync(ChatModule.Social);
+        var callId = await f.ConnectingAsync();
+        await f.Calls.EndCallAsync(f.A, f.Module, callId);
+        f.Repository.Calls[callId] = f.Repository.Calls[callId] with { CleanupPending = true };
+
+        var serverAuth = new TestServerExecutionAuthority(isAuthorized: true);
+        var adapter = new CommunicationAuthorizationAdapter(
+            new TestCurrentUser(f.A),
+            new TestProfileService(),
+            new TestMatchVerifier(),
+            accountsDb: null,
+            socialDbOptions: null,
+            groupsDbOptions: null,
+            clock: f.Chat.Time,
+            sessionReader: null,
+            httpContextAccessor: null,
+            callRepository: f.Repository,
+            callAuthority: f.Grants,
+            serverAuthority: serverAuth);
+
+        var authorized = await adapter.AuthorizeServerCleanupAsync(f.Module, Conversation, callId);
+        Assert.True(authorized);
+    }
+
+    [Fact]
+    public async Task CommunicationAuthorizationAdapter_AuthorizeServerCleanupAsync_BackgroundServerAuthority_FailsClosed()
+    {
+        using var f = await CallDevelopmentFixture.CreateAsync(ChatModule.Social);
+        var callId = await f.ConnectingAsync();
+        await f.Calls.EndCallAsync(f.A, f.Module, callId);
+        f.Repository.Calls[callId] = f.Repository.Calls[callId] with { CleanupPending = true };
+
+        var serverAuth = new TestServerExecutionAuthority(isAuthorized: false);
+        var adapter = new CommunicationAuthorizationAdapter(
+            new TestCurrentUser(f.A),
+            new TestProfileService(),
+            new TestMatchVerifier(),
+            accountsDb: null,
+            socialDbOptions: null,
+            groupsDbOptions: null,
+            clock: f.Chat.Time,
+            sessionReader: null,
+            httpContextAccessor: null,
+            callRepository: f.Repository,
+            callAuthority: f.Grants,
+            serverAuthority: serverAuth);
+
+        var authorized = await adapter.AuthorizeServerCleanupAsync(f.Module, Conversation, callId);
+        Assert.False(authorized);
+    }
+
     [Theory]
     [InlineData("Cleanup")]
     [InlineData("InvalidOp")]
@@ -858,6 +967,13 @@ public sealed class CallDevelopmentTests
     }
 
     #endregion
+
+    private sealed class TestServerExecutionAuthority(bool isAuthorized = true) : IServerExecutionAuthority
+    {
+        public bool IsAuthorized { get; set; } = isAuthorized;
+        public Task<bool> VerifyServerExecutionAuthorityAsync(ChatModule module, Guid conversationId, Guid callId, CancellationToken cancellationToken = default) =>
+            Task.FromResult(IsAuthorized);
+    }
 
     private sealed class TestCurrentUser(Guid? userId = null, bool isAuthenticated = true) : ICurrentUser
     {
