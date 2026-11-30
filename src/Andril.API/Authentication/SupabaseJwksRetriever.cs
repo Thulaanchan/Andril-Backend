@@ -5,13 +5,13 @@ using Microsoft.IdentityModel.Tokens;
 namespace Andril.API.Authentication;
 
 /// <summary>Supabase publishes JWKS directly, not an OIDC discovery document here.</summary>
-public sealed class SupabaseJwksRetriever(string issuer, string algorithm)
+public sealed class SupabaseJwksRetriever(string issuer, string algorithm, bool loopbackQa = false)
     : IConfigurationRetriever<OpenIdConnectConfiguration>
 {
     public async Task<OpenIdConnectConfiguration> GetConfigurationAsync(
         string address, IDocumentRetriever retriever, CancellationToken cancel)
     {
-        if (address != issuer + "/.well-known/jwks.json")
+        if (address != SupabaseAuthOptions.AuthEndpoint(issuer, "/.well-known/jwks.json", loopbackQa))
             throw new InvalidOperationException("Unexpected authentication key endpoint.");
 
         var document = await retriever.GetDocumentAsync(address, cancel);
