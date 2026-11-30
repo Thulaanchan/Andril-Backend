@@ -139,14 +139,14 @@ public sealed class CommunicationAuthorizationAdapter : IChatAccessAuthorizer
                 return null;
             }
 
-            // Verify M2 module lifecycle is not inactive
+            // Verify canonical M2 module lifecycle semantics (must be explicitly 'active')
             var moduleLifecycle = await _accountsDb.Database.SqlQuery<string>($"""
                 SELECT state AS "Value"
                 FROM andril_identity.account_module_lifecycles
                 WHERE account_id = {account.Id} AND module = {moduleName}
                 """).FirstOrDefaultAsync(cancellationToken);
 
-            if (string.Equals(moduleLifecycle, "inactive", StringComparison.OrdinalIgnoreCase))
+            if (string.IsNullOrWhiteSpace(moduleLifecycle) || !string.Equals(moduleLifecycle, "active", StringComparison.OrdinalIgnoreCase))
             {
                 return null;
             }
@@ -446,14 +446,14 @@ public sealed class CommunicationAuthorizationAdapter : IChatAccessAuthorizer
                     return ChatAuthorizationOutcome.Denied;
                 }
 
-                // Verify M2 module lifecycle is not inactive
+                // Verify canonical M2 module lifecycle semantics (must be explicitly 'active')
                 var moduleLifecycle = await _accountsDb.Database.SqlQuery<string>($"""
                     SELECT state AS "Value"
                     FROM andril_identity.account_module_lifecycles
                     WHERE account_id = {account.Id} AND module = {moduleName}
                     """).FirstOrDefaultAsync(cancellationToken);
 
-                if (string.Equals(moduleLifecycle, "inactive", StringComparison.OrdinalIgnoreCase))
+                if (string.IsNullOrWhiteSpace(moduleLifecycle) || !string.Equals(moduleLifecycle, "active", StringComparison.OrdinalIgnoreCase))
                 {
                     return ChatAuthorizationOutcome.Denied;
                 }
@@ -658,10 +658,10 @@ public sealed class CommunicationAuthorizationAdapter : IChatAccessAuthorizer
             return true;
         }
 
-        // Initiation, acceptance, admission, credentials, reconnection, continuation, signal
+        // Initiation, acceptance, admission, credentials, reconnection, continuation, signal, receive, inspect
         bool isPositiveRtc = operation switch
         {
-            "Initiate" or "Accept" or "Admission" or "Credentials" or "Reconnect" or "Continue" or "Signal" or "Connect" => true,
+            "Initiate" or "Receive" or "Inspect" or "Accept" or "Admission" or "Credentials" or "Reconnect" or "Continue" or "Signal" or "Connect" => true,
             _ => false
         };
 
