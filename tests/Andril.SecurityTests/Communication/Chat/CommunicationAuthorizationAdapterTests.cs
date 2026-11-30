@@ -586,6 +586,84 @@ public sealed class CommunicationAuthorizationAdapterTests
 
     #endregion
 
+    #region 8. Session Authority Fail-Closed Tests (Task 55)
+
+    [Fact]
+    public async Task AuthorizeConversationAsync_MissingSessionReader_FailsClosedReturnsNull()
+    {
+        var sut = CreateSut();
+        var result = await sut.AuthorizeConversationAsync(ChatModule.Learning, Guid.NewGuid());
+        Assert.Null(result);
+    }
+
+    [Fact]
+    public async Task AuthorizeAsync_MissingSessionReader_FailsClosedReturnsDenied()
+    {
+        var sut = CreateSut();
+        var request = new ChatAuthorizationRequest(ChatOperation.SubmitMessage, ChatModule.Learning, Guid.NewGuid());
+        var result = await sut.AuthorizeAsync(request);
+        Assert.Equal(ChatAuthorizationOutcome.Denied, result);
+    }
+
+    [Fact]
+    public async Task AuthorizeCallOperationAsync_MissingSessionReader_FailsClosedReturnsFalse()
+    {
+        var sut = CreateSut();
+        var result = await sut.AuthorizeCallOperationAsync(ChatModule.Learning, Guid.NewGuid(), "Signal");
+        Assert.False(result);
+    }
+
+    #endregion
+
+    #region 9. Call-Specific Evidence & Host Authorization Fail-Closed Tests (Task 56)
+
+    [Fact]
+    public async Task AuthorizeCallOperationAsync_NullCallRepository_WithCallId_ReturnsFalse()
+    {
+        var sut = CreateSut();
+        var result = await sut.AuthorizeCallOperationAsync(ChatModule.Learning, Guid.NewGuid(), "Signal", Guid.NewGuid());
+        Assert.False(result);
+    }
+
+    [Fact]
+    public async Task AuthorizeCallOperationAsync_InvalidOperationString_ReturnsFalse()
+    {
+        var sut = CreateSut();
+        var result = await sut.AuthorizeCallOperationAsync(ChatModule.Learning, Guid.NewGuid(), "UnsupportedOperationName");
+        Assert.False(result);
+    }
+
+    [Theory]
+    [InlineData("Cleanup")]
+    [InlineData("End")]
+    [InlineData("Disconnect")]
+    [InlineData("Cancel")]
+    [InlineData("Reject")]
+    public async Task AuthorizeCallOperationAsync_TerminationOperations_RecognizedAndChecked(string operation)
+    {
+        var sut = CreateSut();
+        var result = await sut.AuthorizeCallOperationAsync(ChatModule.Learning, Guid.NewGuid(), operation);
+        Assert.False(result);
+    }
+
+    [Theory]
+    [InlineData("Initiate")]
+    [InlineData("Receive")]
+    [InlineData("Inspect")]
+    [InlineData("Accept")]
+    [InlineData("Credentials")]
+    [InlineData("Reconnect")]
+    [InlineData("Signal")]
+    [InlineData("Connect")]
+    public async Task AuthorizeCallOperationAsync_PositiveRtcOperations_RecognizedAndChecked(string operation)
+    {
+        var sut = CreateSut();
+        var result = await sut.AuthorizeCallOperationAsync(ChatModule.Learning, Guid.NewGuid(), operation);
+        Assert.False(result);
+    }
+
+    #endregion
+
     #region Test Doubles
 
     private sealed class TestCurrentUser : ICurrentUser
