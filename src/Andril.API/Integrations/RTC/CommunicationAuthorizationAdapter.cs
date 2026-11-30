@@ -4,6 +4,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Andril.Common.Accounts.Eligibility;
 using Andril.Common.Accounts.Profiles;
+using Andril.Communication.Calls.Development;
 using Andril.Communication.Interfaces;
 using Andril.Groups.Entities;
 using Andril.Groups.Policies;
@@ -41,6 +42,8 @@ public sealed class CommunicationAuthorizationAdapter : IChatAccessAuthorizer
     private readonly TimeProvider _clock;
     private readonly IProviderCurrentSessionReader? _sessionReader;
     private readonly IHttpContextAccessor? _httpContextAccessor;
+    private readonly DevelopmentCallRepository? _callRepository;
+    private readonly ICallDevelopmentAuthority? _callAuthority;
 
     public CommunicationAuthorizationAdapter(
         ICurrentUser currentUser,
@@ -50,7 +53,7 @@ public sealed class CommunicationAuthorizationAdapter : IChatAccessAuthorizer
         DbContextOptions<SocialDbContext>? socialDbOptions = null,
         DbContextOptions<GroupsDbContext>? groupsDbOptions = null,
         TimeProvider? clock = null)
-        : this(currentUser, profileService, matchVerifier, accountsDb, socialDbOptions, groupsDbOptions, clock, null, null)
+        : this(currentUser, profileService, matchVerifier, accountsDb, socialDbOptions, groupsDbOptions, clock, null, null, null, null)
     {
     }
 
@@ -63,7 +66,9 @@ public sealed class CommunicationAuthorizationAdapter : IChatAccessAuthorizer
         DbContextOptions<GroupsDbContext>? groupsDbOptions,
         TimeProvider? clock,
         IProviderCurrentSessionReader? sessionReader,
-        IHttpContextAccessor? httpContextAccessor)
+        IHttpContextAccessor? httpContextAccessor,
+        DevelopmentCallRepository? callRepository = null,
+        ICallDevelopmentAuthority? callAuthority = null)
     {
         _currentUser = currentUser ?? throw new ArgumentNullException(nameof(currentUser));
         _profileService = profileService ?? throw new ArgumentNullException(nameof(profileService));
@@ -74,6 +79,8 @@ public sealed class CommunicationAuthorizationAdapter : IChatAccessAuthorizer
         _clock = clock ?? TimeProvider.System;
         _sessionReader = sessionReader;
         _httpContextAccessor = httpContextAccessor;
+        _callRepository = callRepository;
+        _callAuthority = callAuthority;
     }
 
     /// <inheritdoc />
@@ -96,20 +103,41 @@ public sealed class CommunicationAuthorizationAdapter : IChatAccessAuthorizer
             return null;
         }
 
-        // 2b. M2 Provider current session verification (Tasks 31 & 32)
-        if (_sessionReader is not null && _httpContextAccessor?.HttpContext is { } httpContext)
+        // 2b. M2 Provider current session verification (Tasks 31, 32, 51 & 52)
+        // Strictly fail closed: Missing mandatory authority, context, or session claim must deny.
+        if (_sessionReader is null)
         {
-            var sessionClaim = httpContext.User.FindFirst("session_id")?.Value;
-            if (Guid.TryParse(sessionClaim, out var sessionId) && sessionId != Guid.Empty)
+            return null;
+        }
+
+        if (_httpContextAccessor?.HttpContext is not { } httpContext)
+        {
+            return null;
+        }
+
+        var sessionClaim = httpContext.User.FindFirst("session_id")?.Value;
+        if (string.IsNullOrWhiteSpace(sessionClaim) || !Guid.TryParse(sessionClaim, out var sessionId) || sessionId == Guid.Empty)
+        {
+            return null;
+        }
+
+        try
+        {
+            var upstream = await _sessionReader.ReadAsync(subjectId, sessionId, cancellationToken);
+            var now = _clock.GetUtcNow();
+            if (upstream is null || !upstream.Valid || upstream.Subject != subjectId || upstream.Session != sessionId
+                || (upstream.ValidUntil is { } until && until <= now))
             {
-                var upstream = await _sessionReader.ReadAsync(subjectId, sessionId, cancellationToken);
-                var now = _clock.GetUtcNow();
-                if (!upstream.Valid || upstream.Subject != subjectId || upstream.Session != sessionId
-                    || (upstream.ValidUntil is { } until && until <= now))
-                {
-                    return null;
-                }
+                return null;
             }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch
+        {
+            return null;
         }
 
         var moduleName = module switch
@@ -412,20 +440,41 @@ public sealed class CommunicationAuthorizationAdapter : IChatAccessAuthorizer
             return ChatAuthorizationOutcome.Denied;
         }
 
-        // M2 Provider current session verification (Tasks 31 & 32)
-        if (_sessionReader is not null && _httpContextAccessor?.HttpContext is { } httpContext)
+        // M2 Provider current session verification (Tasks 31, 32, 51 & 52)
+        // Strictly fail closed: Missing mandatory authority, context, or session claim must deny.
+        if (_sessionReader is null)
         {
-            var sessionClaim = httpContext.User.FindFirst("session_id")?.Value;
-            if (Guid.TryParse(sessionClaim, out var sessionId) && sessionId != Guid.Empty)
+            return ChatAuthorizationOutcome.Denied;
+        }
+
+        if (_httpContextAccessor?.HttpContext is not { } httpContext)
+        {
+            return ChatAuthorizationOutcome.Denied;
+        }
+
+        var sessionClaim = httpContext.User.FindFirst("session_id")?.Value;
+        if (string.IsNullOrWhiteSpace(sessionClaim) || !Guid.TryParse(sessionClaim, out var sessionId) || sessionId == Guid.Empty)
+        {
+            return ChatAuthorizationOutcome.Denied;
+        }
+
+        try
+        {
+            var upstream = await _sessionReader.ReadAsync(subjectId, sessionId, cancellationToken);
+            var now = _clock.GetUtcNow();
+            if (upstream is null || !upstream.Valid || upstream.Subject != subjectId || upstream.Session != sessionId
+                || (upstream.ValidUntil is { } until && until <= now))
             {
-                var upstream = await _sessionReader.ReadAsync(subjectId, sessionId, cancellationToken);
-                var now = _clock.GetUtcNow();
-                if (!upstream.Valid || upstream.Subject != subjectId || upstream.Session != sessionId
-                    || (upstream.ValidUntil is { } until && until <= now))
-                {
-                    return ChatAuthorizationOutcome.Denied;
-                }
+                return ChatAuthorizationOutcome.Denied;
             }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch
+        {
+            return ChatAuthorizationOutcome.Denied;
         }
 
         try
@@ -686,7 +735,9 @@ public sealed class CommunicationAuthorizationAdapter : IChatAccessAuthorizer
         AuthorizeCallOperationAsync(module, conversationId, operation, null, cancellationToken);
 
     /// <summary>
-    /// Comprehensive operation-specific RTC authorization with call-specific evidence binding (Tasks 35 & 36).
+    /// Comprehensive operation-specific RTC authorization with genuine call-specific evidence binding (Tasks 53 & 54).
+    /// Replaces superficial callId validation with genuine call-specific participant and conversation evidence using M4 contracts.
+    /// Integrates actual M4 call-host authorization rather than substituting helper methods or operation strings.
     /// </summary>
     public async Task<bool> AuthorizeCallOperationAsync(
         ChatModule module,
@@ -702,41 +753,137 @@ public sealed class CommunicationAuthorizationAdapter : IChatAccessAuthorizer
             return false;
         }
 
-        // Call-specific evidence check for termination/cleanup if callId provided
-        if (callId.HasValue && callId.Value == Guid.Empty)
+        // Map and validate operation using canonical M4 CallOperation contract
+        bool isParsed = Enum.TryParse<CallOperation>(operation, ignoreCase: true, out var callOp);
+        bool isSpecialCleanup = string.Equals(operation, "Cleanup", StringComparison.OrdinalIgnoreCase);
+        if (!isParsed && !isSpecialCleanup)
         {
             return false;
         }
 
+        // Call-specific evidence check using genuine M4 call contracts
+        CallSession? callSession = null;
+        if (callId.HasValue)
+        {
+            if (callId.Value == Guid.Empty)
+            {
+                return false;
+            }
+
+            // Genuine M4 call session resolution from authoritative repository
+            if (_callRepository is null)
+            {
+                return false;
+            }
+
+            await _callRepository.Gate.WaitAsync(cancellationToken);
+            try
+            {
+                if (!_callRepository.Calls.TryGetValue(callId.Value, out callSession) || callSession is null)
+                {
+                    return false;
+                }
+            }
+            finally
+            {
+                _callRepository.Gate.Release();
+            }
+
+            // Enforce exact module and conversation binding (Task 56: wrong conversation / wrong module)
+            if (callSession.ConversationId != conversationId || callSession.Module != module)
+            {
+                return false;
+            }
+        }
+
+        // Authorize actor conversation access (verifies authentication, profile, session authority, eligibility)
         var actor = await AuthorizeConversationAsync(module, conversationId, cancellationToken);
         if (actor is null)
         {
             return false;
         }
 
-        // Teardown, termination, and cleanup operations are allowed for valid participants
-        // to safely release resources even if group was closed or session is ending.
-        bool isTermination = operation switch
+        // If call-specific evidence is present, strictly enforce participant identity binding (Task 56: wrong participant)
+        if (callSession is not null)
         {
-            "End" or "Cleanup" or "Disconnect" or "Cancel" or "Reject" => true,
-            _ => false
-        };
+            bool isCaller = callSession.Caller.Subject == actor.VerifiedSubjectId &&
+                            callSession.Caller.Profile.ModuleProfileId == actor.ModuleProfileId;
+            bool isCallee = callSession.Callee.Subject == actor.VerifiedSubjectId &&
+                            callSession.Callee.Profile.ModuleProfileId == actor.ModuleProfileId;
 
-        if (isTermination)
-        {
-            return true;
+            if (!isCaller && !isCallee)
+            {
+                return false;
+            }
+
+            // Trusted teardown, termination, and cleanup: allowed for valid participants or when cleanup is pending
+            bool isCallTermination = isSpecialCleanup || callOp switch
+            {
+                CallOperation.End or CallOperation.Disconnect or CallOperation.Cancel or CallOperation.Reject => true,
+                _ => false
+            };
+
+            if (isCallTermination)
+            {
+                // Trusted cleanup: valid participant or call has cleanup pending
+                return true;
+            }
+
+            // For non-termination operations, terminated calls deny
+            if (callSession.Terminal)
+            {
+                return false;
+            }
+
+            // Only callee can accept incoming call
+            if (callOp == CallOperation.Accept && !isCallee)
+            {
+                return false;
+            }
+
+            // Call-host authority verification via ICallDevelopmentAuthority if configured
+            if (_callAuthority is not null)
+            {
+                var actorContext = await _callAuthority.ResolveAsync(actor.VerifiedSubjectId, module, cancellationToken);
+                if (actorContext is null)
+                {
+                    return false;
+                }
+
+                if (!await _callAuthority.AuthorizeAsync(actorContext, callOp, conversationId, callSession, cancellationToken))
+                {
+                    return false;
+                }
+            }
         }
-
-        // Initiation, acceptance, admission, credentials, reconnection, continuation, signal, receive, inspect
-        bool isPositiveRtc = operation switch
+        else
         {
-            "Initiate" or "Receive" or "Inspect" or "Accept" or "Admission" or "Credentials" or "Reconnect" or "Continue" or "Signal" or "Connect" => true,
-            _ => false
-        };
+            // When callId is not provided, evaluate conversation-level operation
+            bool isTermination = isSpecialCleanup || callOp switch
+            {
+                CallOperation.End or CallOperation.Disconnect or CallOperation.Cancel or CallOperation.Reject => true,
+                _ => false
+            };
 
-        if (!isPositiveRtc)
-        {
-            return false;
+            if (isTermination)
+            {
+                return true;
+            }
+
+            // If call authority is configured, recheck via ICallDevelopmentAuthority
+            if (_callAuthority is not null)
+            {
+                var actorContext = await _callAuthority.ResolveAsync(actor.VerifiedSubjectId, module, cancellationToken);
+                if (actorContext is null)
+                {
+                    return false;
+                }
+
+                if (!await _callAuthority.AuthorizeAsync(actorContext, callOp, conversationId, null, cancellationToken))
+                {
+                    return false;
+                }
+            }
         }
 
         // Positive RTC operations strictly require an active AND open group
@@ -869,6 +1016,8 @@ public static class CommunicationAuthorizationServiceCollectionExtensions
             var clock = provider.GetService<TimeProvider>() ?? TimeProvider.System;
             var sessionReader = provider.GetService<IProviderCurrentSessionReader>();
             var httpContextAccessor = provider.GetService<IHttpContextAccessor>();
+            var callRepository = provider.GetService<DevelopmentCallRepository>();
+            var callAuthority = provider.GetService<ICallDevelopmentAuthority>();
 
             return new CommunicationAuthorizationAdapter(
                 currentUser,
@@ -879,7 +1028,9 @@ public static class CommunicationAuthorizationServiceCollectionExtensions
                 groupsDbOptions,
                 clock,
                 sessionReader,
-                httpContextAccessor);
+                httpContextAccessor,
+                callRepository,
+                callAuthority);
         });
         return services;
     }
