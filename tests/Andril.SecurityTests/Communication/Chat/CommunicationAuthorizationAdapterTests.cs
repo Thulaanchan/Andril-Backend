@@ -395,6 +395,55 @@ public sealed class CommunicationAuthorizationAdapterTests
             sut.AuthorizeCallSignalingAsync(ChatModule.Social, Guid.NewGuid(), cts.Token));
     }
 
+    [Fact]
+    public async Task AuthorizeCallOperationAsync_EmptyCallId_ReturnsFalse()
+    {
+        var sut = CreateSut();
+
+        var result = await sut.AuthorizeCallOperationAsync(ChatModule.Learning, Guid.NewGuid(), "End", Guid.Empty);
+
+        Assert.False(result);
+    }
+
+    [Theory]
+    [InlineData("Receive")]
+    [InlineData("Inspect")]
+    public async Task AuthorizeCallOperationAsync_M4CallOperations_RecognizedAndChecked(string operation)
+    {
+        var sut = CreateSut();
+
+        var result = await sut.AuthorizeCallOperationAsync(ChatModule.Learning, Guid.NewGuid(), operation);
+
+        Assert.False(result);
+    }
+
+    [Fact]
+    public async Task AuthorizeConversationAsync_CrossModuleRequest_FailsClosed()
+    {
+        var sut = CreateSut();
+        var fakeId = Guid.NewGuid();
+
+        // Cross-module access without valid backing database records strictly fails closed
+        var learningResult = await sut.AuthorizeConversationAsync(ChatModule.Learning, fakeId);
+        var hobbiesResult = await sut.AuthorizeConversationAsync(ChatModule.Hobbies, fakeId);
+        var socialResult = await sut.AuthorizeConversationAsync(ChatModule.Social, fakeId);
+
+        Assert.Null(learningResult);
+        Assert.Null(hobbiesResult);
+        Assert.Null(socialResult);
+    }
+
+    [Fact]
+    public async Task AuthorizeAsync_CrossModuleOperationMismatch_ReturnsDenied()
+    {
+        var sut = CreateSut();
+        var request = new ChatAuthorizationRequest(ChatOperation.SubmitMessage, ChatModule.Learning, Guid.NewGuid());
+
+        var result = await sut.AuthorizeAsync(request);
+
+        Assert.Equal(ChatAuthorizationOutcome.Denied, result);
+    }
+
     #endregion
 
     #region 5. Mutual Match Standing Verification Tests
