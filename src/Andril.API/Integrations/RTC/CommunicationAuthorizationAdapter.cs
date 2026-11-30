@@ -114,6 +114,18 @@ public sealed class CommunicationAuthorizationAdapter : IChatAccessAuthorizer
                 return null;
             }
 
+            // Durable M2 session & account standing check (fail closed on suspended/deactivated/deleted)
+            var ownerState = await _accountsDb.Database.SqlQuery<string>($"""
+                SELECT state AS "Value"
+                FROM andril_identity.account_owner_states
+                WHERE account_id = {account.Id}
+                """).FirstOrDefaultAsync(cancellationToken);
+
+            if (ownerState is not null && !string.Equals(ownerState, "Active", StringComparison.OrdinalIgnoreCase))
+            {
+                return null;
+            }
+
             var demographics = await _accountsDb.Demographics.AsNoTracking()
                 .Where(d => d.AccountId == account.Id)
                 .Select(d => new { d.DateOfBirth })
@@ -187,47 +199,44 @@ public sealed class CommunicationAuthorizationAdapter : IChatAccessAuthorizer
                 // If not a Social Zone group, evaluate Direct Chat between matched Social profiles
                 if (!isZoneGroup)
                 {
-                    Guid recipientProfileId = Guid.Empty;
-
-                    if (_socialDbOptions is not null)
+                    if (_socialDbOptions is null)
                     {
-                        await using var socialDb = new SocialDbContext(_socialDbOptions);
-
-                        // Look up active match involving this conversation and caller profile
-                        var match = await socialDb.Database.SqlQuery<MatchPairRow>($"""
-                            SELECT first_profile_id AS "FirstProfileId", second_profile_id AS "SecondProfileId"
-                            FROM andril_social.social_matches
-                            WHERE state = 1 AND revoked_at_utc IS NULL
-                              AND (
-                                   (id = {conversationId} AND (first_profile_id = {profile.ProfileId} OR second_profile_id = {profile.ProfileId}))
-                                OR (first_profile_id = {profile.ProfileId} AND second_profile_id = {conversationId})
-                                OR (first_profile_id = {conversationId} AND second_profile_id = {profile.ProfileId})
-                              )
-                            """).FirstOrDefaultAsync(cancellationToken);
-
-                        if (match is null)
-                        {
-                            return null;
-                        }
-
-                        recipientProfileId = match.FirstProfileId == profile.ProfileId
-                            ? match.SecondProfileId
-                            : match.FirstProfileId;
-
-                        // Safety decision boundary check
-                        var safetyDecision = await socialDb.Database.SqlQuery<string>($"""
-                            SELECT decision AS "Value"
-                            FROM andril_social.social_safety_decision({profile.ProfileId}, {recipientProfileId})
-                            """).SingleOrDefaultAsync(cancellationToken);
-
-                        if (safetyDecision is not null && safetyDecision != "allowed")
-                        {
-                            return null;
-                        }
+                        return null;
                     }
-                    else
+
+                    await using var socialDb = new SocialDbContext(_socialDbOptions);
+
+                    // Look up active match involving this conversation and caller profile
+                    var match = await socialDb.Database.SqlQuery<MatchPairRow>($"""
+                        SELECT first_profile_id AS "FirstProfileId", second_profile_id AS "SecondProfileId"
+                        FROM andril_social.social_matches
+                        WHERE id = {conversationId} AND state = 1 AND revoked_at_utc IS NULL
+                          AND (first_profile_id = {profile.ProfileId} OR second_profile_id = {profile.ProfileId})
+                        """).FirstOrDefaultAsync(cancellationToken);
+
+                    if (match is null)
                     {
-                        recipientProfileId = conversationId;
+                        return null;
+                    }
+
+                    var recipientProfileId = match.FirstProfileId == profile.ProfileId
+                        ? match.SecondProfileId
+                        : match.FirstProfileId;
+
+                    if (recipientProfileId == Guid.Empty || recipientProfileId == profile.ProfileId)
+                    {
+                        return null;
+                    }
+
+                    // Safety decision boundary check - strictly fail closed if missing or not allowed
+                    var safetyDecision = await socialDb.Database.SqlQuery<string>($"""
+                        SELECT decision AS "Value"
+                        FROM andril_social.social_safety_decision({profile.ProfileId}, {recipientProfileId})
+                        """).SingleOrDefaultAsync(cancellationToken);
+
+                    if (string.IsNullOrWhiteSpace(safetyDecision) || !string.Equals(safetyDecision, "allowed", StringComparison.OrdinalIgnoreCase))
+                    {
+                        return null;
                     }
 
                     // Authoritative mutual-match verification
@@ -374,6 +383,18 @@ public sealed class CommunicationAuthorizationAdapter : IChatAccessAuthorizer
                     return ChatAuthorizationOutcome.Denied;
                 }
 
+                // Durable M2 session & account standing check (fail closed on suspended/deactivated/deleted)
+                var ownerState = await _accountsDb.Database.SqlQuery<string>($"""
+                    SELECT state AS "Value"
+                    FROM andril_identity.account_owner_states
+                    WHERE account_id = {account.Id}
+                    """).FirstOrDefaultAsync(cancellationToken);
+
+                if (ownerState is not null && !string.Equals(ownerState, "Active", StringComparison.OrdinalIgnoreCase))
+                {
+                    return ChatAuthorizationOutcome.Denied;
+                }
+
                 if (request.Module == ChatModule.Social)
                 {
                     var demographics = await _accountsDb.Demographics.AsNoTracking()
@@ -453,6 +474,20 @@ public sealed class CommunicationAuthorizationAdapter : IChatAccessAuthorizer
             callerProfileId,
             callerAge,
             isGroupOpen);
+
+    /// <summary>
+    /// Authorizes real-time call or signaling session for the current actor within an existing conversation.
+    /// Strictly requires conversation-level authorization, genuine account standing, and active participation.
+    /// </summary>
+    public async Task<bool> AuthorizeCallSignalingAsync(
+        ChatModule module,
+        Guid conversationId,
+        CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var actor = await AuthorizeConversationAsync(module, conversationId, cancellationToken);
+        return actor is not null;
+    }
 
     private sealed class GroupStateRow
     {
