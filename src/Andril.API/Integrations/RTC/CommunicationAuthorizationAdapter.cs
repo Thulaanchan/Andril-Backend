@@ -114,14 +114,14 @@ public sealed class CommunicationAuthorizationAdapter : IChatAccessAuthorizer
                 return null;
             }
 
-            // Durable M2 session & account standing check (fail closed on suspended/deactivated/deleted)
+            // Durable M2 session & account standing check (fail closed on missing evidence or non-Active state)
             var ownerState = await _accountsDb.Database.SqlQuery<string>($"""
                 SELECT state AS "Value"
                 FROM andril_identity.account_owner_states
                 WHERE account_id = {account.Id}
                 """).FirstOrDefaultAsync(cancellationToken);
 
-            if (ownerState is not null && !string.Equals(ownerState, "Active", StringComparison.OrdinalIgnoreCase))
+            if (string.IsNullOrWhiteSpace(ownerState) || !string.Equals(ownerState, "Active", StringComparison.OrdinalIgnoreCase))
             {
                 return null;
             }
@@ -383,14 +383,14 @@ public sealed class CommunicationAuthorizationAdapter : IChatAccessAuthorizer
                     return ChatAuthorizationOutcome.Denied;
                 }
 
-                // Durable M2 session & account standing check (fail closed on suspended/deactivated/deleted)
+                // Durable M2 session & account standing check (fail closed on missing evidence or non-Active state)
                 var ownerState = await _accountsDb.Database.SqlQuery<string>($"""
                     SELECT state AS "Value"
                     FROM andril_identity.account_owner_states
                     WHERE account_id = {account.Id}
                     """).FirstOrDefaultAsync(cancellationToken);
 
-                if (ownerState is not null && !string.Equals(ownerState, "Active", StringComparison.OrdinalIgnoreCase))
+                if (string.IsNullOrWhiteSpace(ownerState) || !string.Equals(ownerState, "Active", StringComparison.OrdinalIgnoreCase))
                 {
                     return ChatAuthorizationOutcome.Denied;
                 }
