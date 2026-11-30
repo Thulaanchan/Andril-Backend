@@ -1,5 +1,7 @@
+using Andril.API.Development.Calls;
 using Andril.Communication.Calls.Development;
 using Andril.Communication.Chat;
+using Andril.Communication.Chat.Development;
 using Andril.Communication.Interfaces;
 using Andril.IntegrationTests.Communication.Chat.Realtime;
 using Microsoft.Extensions.DependencyInjection;
@@ -143,6 +145,73 @@ public sealed class CallDevelopmentTests
         f.Grants.Denied.Add(CallOperation.Receive);
         Assert.Equal(CallOutcome.Unavailable, (await f.Calls.InitiateCallAsync(f.A, f.Module, Conversation, Key(900), CallType.Audio)).Outcome);
         Assert.Empty(f.Repository.Calls);
+        Assert.Equal(0, f.Provider.Invocations);
+        Assert.Equal(0, f.Provider.Credentials);
+    }
+    [Theory]
+    [InlineData(ChatModule.Learning, 1)] [InlineData(ChatModule.Learning, 2)]
+    [InlineData(ChatModule.Hobbies, 1)] [InlineData(ChatModule.Hobbies, 2)]
+    [InlineData(ChatModule.Social, 1)] [InlineData(ChatModule.Social, 2)]
+    public async Task DefaultCallPermissionIsNonGrantingEvenWithResolvedActorAndPeer(ChatModule module, int type)
+    {
+        using var f = await CallDevelopmentFixture.CreateAsync(module);
+        ICallDevelopmentAuthority authority = new ResolveOnlyCallAuthority(f.Grants);
+        var actor = Assert.IsType<CallActorContext>(await authority.ResolveAsync(f.A, module, default));
+        var peer = Assert.IsType<CallActorContext>(await authority.ResolvePeerAsync(f.Chat.B.Scope.Participant, default));
+        Assert.Equal(f.Chat.A.Scope, actor.Scope);
+        Assert.Equal(f.Chat.B.Scope, peer.Scope);
+        Assert.NotEqual(actor.Scope.VerifiedSubjectId, peer.Scope.VerifiedSubjectId);
+        Assert.True(actor.ExpiresAtUtc > f.Chat.Time.Now && peer.ExpiresAtUtc > f.Chat.Time.Now);
+        Assert.Equal(ChatConversationStatus.Success, (await actor.Conversations.GetDetailsAsync(module, Conversation)).Status);
+        var b = await f.ListenAsync("b", f.B);
+        var denied = new DevelopmentCallManagementService(f.Repository, authority, f.Provider, timeProvider: f.Chat.Time)
+        { Signals = f.Signals };
+
+        var result = await denied.InitiateCallAsync(f.A, module, Conversation, Key(900), (CallType)type);
+
+        Assert.Equal(CallOutcome.Unavailable, result.Outcome);
+        Assert.Null(result.Value);
+        Assert.Empty(f.Repository.Calls);
+        Assert.Empty(f.Repository.Requests);
+        Assert.Empty(f.Repository.Transitions);
+        Assert.Empty(b.Events);
+        Assert.Empty(f.Provider.Rooms);
+        Assert.Equal(0, f.Provider.Invocations);
+        Assert.Equal(0, f.Provider.Creates);
+        Assert.Equal(0, f.Provider.Credentials);
+    }
+
+    [Theory]
+    [InlineData(ChatModule.Learning)] [InlineData(ChatModule.Hobbies)] [InlineData(ChatModule.Social)]
+    public async Task DefaultCallPermissionDeniesCredentialsAndAcceptanceForAnExistingConnectingCall(ChatModule module)
+    {
+        using var f = await CallDevelopmentFixture.CreateAsync(module);
+        var id = await f.ConnectingAsync();
+        var original = f.Repository.Calls[id];
+        var providerInvocations = f.Provider.Invocations;
+        var denied = new DevelopmentCallManagementService(f.Repository, new ResolveOnlyCallAuthority(f.Grants), f.Provider, timeProvider: f.Chat.Time);
+
+        foreach (var subject in new[] { f.A, f.B })
+        {
+            var credential = await denied.GetCredentialAsync(subject, module, id);
+            Assert.Equal(CallOutcome.Unavailable, credential.Outcome);
+            Assert.Null(credential.Value);
+        }
+        Assert.Equal(CallOutcome.Unavailable, (await denied.AcceptCallAsync(f.B, module, id)).Outcome);
+        Assert.Equal(CallOutcome.Unavailable, (await denied.ReconnectAsync(f.B, module, id)).Outcome);
+        Assert.Equal(original, f.Repository.Calls[id]);
+        Assert.Equal(CallStatus.Connecting, f.Repository.Calls[id].Status);
+        Assert.Equal(providerInvocations, f.Provider.Invocations);
+        Assert.Equal(0, f.Provider.Credentials);
+    }
+
+    // Identity resolution intentionally retains the interface's default operation denial.
+    private sealed class ResolveOnlyCallAuthority(ICallDevelopmentAuthority resolver) : ICallDevelopmentAuthority
+    {
+        public Task<CallActorContext?> ResolveAsync(Guid subject, ChatModule module, CancellationToken token) =>
+            resolver.ResolveAsync(subject, module, token);
+        public Task<CallActorContext?> ResolvePeerAsync(ChatParticipantReference participant, CancellationToken token) =>
+            resolver.ResolvePeerAsync(participant, token);
     }
     [Theory] [InlineData("block")] [InlineData("unmatch")] [InlineData("deactivate")] [InlineData("session")] [InlineData("expiry")]
     public async Task RevocationPreventsBothCredentialsAndReconcilesProviderRemoval(string reason)
@@ -297,5 +366,86 @@ public sealed class CallDevelopmentTests
         f.Provider.AfterCredential = () => f.Grants.Revoked.Add(f.B);
         Assert.Null((await f.Calls.GetCredentialAsync(f.B, f.Module, id)).Value);
         await f.Calls.ReconcileAsync(); Assert.Empty(f.Provider.Rooms);
+    }
+
+    [Theory]
+    [InlineData((int)CallOperation.Initiate)]
+    [InlineData((int)CallOperation.Receive)]
+    [InlineData((int)CallOperation.Accept)]
+    [InlineData((int)CallOperation.Connect)]
+    public async Task OperationSpecificAuthority_DeniedOperationsFailClosed(int deniedOpInt)
+    {
+        var deniedOperation = (CallOperation)deniedOpInt;
+        using var f = await CallDevelopmentFixture.CreateAsync(ChatModule.Social);
+        f.Grants.Denied.Add(deniedOperation);
+
+        if (deniedOperation is CallOperation.Initiate or CallOperation.Receive)
+        {
+            var result = await f.Calls.InitiateCallAsync(f.A, f.Module, Conversation, Key(900), CallType.Audio);
+            Assert.Equal(CallOutcome.Unavailable, result.Outcome);
+            Assert.Empty(f.Repository.Calls);
+        }
+        else if (deniedOperation == CallOperation.Accept)
+        {
+            f.Grants.Denied.Clear();
+            var callId = await f.RingAsync();
+            f.Grants.Denied.Add(CallOperation.Accept);
+
+            var acceptResult = await f.Calls.AcceptCallAsync(f.B, f.Module, callId);
+            Assert.Equal(CallOutcome.Unavailable, acceptResult.Outcome);
+            Assert.Equal(0, f.Provider.Creates);
+        }
+        else if (deniedOperation == CallOperation.Connect)
+        {
+            f.Grants.Denied.Clear();
+            var callId = await f.RingAsync();
+            f.Grants.Denied.Add(CallOperation.Connect);
+
+            var acceptResult = await f.Calls.AcceptCallAsync(f.B, f.Module, callId);
+            Assert.Equal(CallOutcome.Unavailable, acceptResult.Outcome);
+            Assert.Null((await f.Calls.GetCredentialAsync(f.A, f.Module, callId)).Value);
+        }
+    }
+
+    [Fact]
+    public async Task SocialLiveKitCommunicationHandoff_WhenMutualStandingRevoked_RejectsAllOperations()
+    {
+        using var f = await CallDevelopmentFixture.CreateAsync(ChatModule.Social);
+        var callId = await f.RingAsync();
+        Assert.Equal(CallStatus.Ringing, f.Repository.Calls[callId].Status);
+
+        // Revoke Social authority for the initiator
+        f.Grants.Revoked.Add(f.A);
+
+        // Caller cannot inspect or perform operations
+        Assert.Null((await f.Calls.GetCallSessionAsync(f.A, f.Module, callId)).Value);
+
+        // Callee cannot accept once caller standing is revoked
+        var acceptOutcome = await f.Calls.AcceptCallAsync(f.B, f.Module, callId);
+        Assert.Equal(CallOutcome.Unavailable, acceptOutcome.Outcome);
+        Assert.Equal(0, f.Provider.Creates);
+    }
+
+    [Fact]
+    public void ProductionEnvironment_StrictlyBlocksLiveKitDevelopmentAdapter()
+    {
+        using var client = new HttpClient();
+        var options = new LiveKitDevelopmentOptions(
+            new Uri("https://synthetic.invalid"),
+            new Uri("wss://synthetic.invalid"),
+            "prod-key",
+            Convert.ToBase64String(new byte[32]),
+            TimeSpan.FromMinutes(1));
+
+        var prodEnvironment = new FakeHostEnvironment { EnvironmentName = "Production" };
+        Assert.Throws<ArgumentException>(() => new LiveKitDevelopmentAdapter(client, options, prodEnvironment));
+    }
+
+    private sealed class FakeHostEnvironment : Microsoft.Extensions.Hosting.IHostEnvironment
+    {
+        public string EnvironmentName { get; set; } = "Production";
+        public string ApplicationName { get; set; } = "Andril.API";
+        public string ContentRootPath { get; set; } = "";
+        public Microsoft.Extensions.FileProviders.IFileProvider ContentRootFileProvider { get; set; } = new Microsoft.Extensions.FileProviders.NullFileProvider();
     }
 }

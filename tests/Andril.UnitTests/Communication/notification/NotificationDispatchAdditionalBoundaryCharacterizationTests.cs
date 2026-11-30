@@ -138,9 +138,9 @@ public sealed class NotificationDispatchAdditionalBoundaryCharacterizationTests
 
         Assert.False(cancellation.IsCancellationRequested);
         Assert.Equal(NotificationPushOutcome.NotSent, result.Outcome);
-        Assert.Equal(1, f.Access.Calls);
+        Assert.Equal(2, f.Access.Calls);
         Assert.Equal(1, f.Repository.FindCalls);
-        Assert.Equal(1, f.Prefs.Calls);
+        Assert.Equal(2, f.Prefs.Calls);
         Assert.Equal(1, f.Devices.Calls);
         Assert.Equal(1, f.Sender.Calls);
     }
@@ -158,7 +158,7 @@ public sealed class NotificationDispatchAdditionalBoundaryCharacterizationTests
         await f.ExecuteAsync();
         await f.ExecuteAsync();
 
-        Assert.Equal(2, f.Access.Calls);
+        Assert.Equal(4, f.Access.Calls);
         Assert.Equal(2, f.Repository.FindCalls);
         Assert.Equal(2, f.Devices.Calls);
         Assert.Equal(2, f.Sender.Calls);

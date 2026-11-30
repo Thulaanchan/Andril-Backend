@@ -1,10 +1,13 @@
 using System.Data.Common;
 using Andril.API.Authorization.Social;
+using Andril.API.Integrations.RTC;
 using Andril.Common.Accounts.Onboarding;
 using Andril.Persistence.DbContexts;
 using Andril.Persistence.Repositories.Social;
 using Andril.Shared.Authentication;
+using Andril.Shared.Contracts;
 using Andril.Social.Interfaces;
+using Andril.Social.Services;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Npgsql;
@@ -75,6 +78,58 @@ public static class SocialMatchingRuntimeExtensions
             provider.GetRequiredService<ICurrentUser>(), provider.GetRequiredService<IOnboardingIdentity>(), runtimeRole));
         services.TryAddScoped<ISocialDiscoveryAccessService, SocialDiscoveryAccessService>();
         services.AddSocialRelationshipServices();
+        services.TryAddScoped<IChatMatchAuthorizationVerifier>(provider =>
+        {
+            var relationshipRepository = provider.GetRequiredService<ISocialRelationshipTransactionRepository>();
+            var currentUser = provider.GetService<ICurrentUser>();
+            var accountsDb = provider.GetService<AccountsDbContext>();
+            var socialDbOptions = provider.GetService<DbContextOptions<SocialDbContext>>();
+
+            Func<CancellationToken, Task<Guid?>>? profileResolver = (currentUser is not null && accountsDb is not null)
+                ? async ct =>
+                {
+                    try
+                    {
+                        if (!currentUser.IsAuthenticated || currentUser.UserId is not Guid subject || subject == Guid.Empty)
+                            return null;
+
+                        return await (from profile in accountsDb.PrivateProfiles.AsNoTracking()
+                                      join account in accountsDb.Accounts.AsNoTracking() on profile.AccountId equals account.Id
+                                      where account.SupabaseUserId == subject && profile.Module == "social"
+                                      select (Guid?)profile.Id).SingleOrDefaultAsync(ct);
+                    }
+                    catch
+                    {
+                        return null;
+                    }
+                }
+                : null;
+
+            Func<Guid, Guid, CancellationToken, Task<bool>>? blockChecker = socialDbOptions is not null
+                ? async (initiator, recipient, ct) =>
+                {
+                    try
+                    {
+                        await using var db = new SocialDbContext(socialDbOptions);
+                        var decision = await db.Database.SqlQuery<string>($"""
+                            SELECT decision AS "Value" FROM andril_social.social_safety_decision({initiator}, {recipient})
+                            """).SingleOrDefaultAsync(ct);
+                        return decision != "allowed";
+                    }
+                    catch
+                    {
+                        return true;
+                    }
+                }
+                : null;
+
+            return new ChatMatchAuthorizationVerifier(
+                relationshipRepository,
+                currentUser,
+                profileResolver,
+                blockChecker);
+        });
+        services.AddCommunicationAuthorizationAdapter();
         services.AddSingleton(new MatchingRuntime(runtimeRole, distances, interestSelections, personality, receivedLikes));
         services.AddHostedService<MatchingStartupCheck>();
         return services;

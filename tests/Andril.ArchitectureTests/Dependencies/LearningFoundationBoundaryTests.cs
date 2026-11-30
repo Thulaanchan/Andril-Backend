@@ -186,6 +186,7 @@ public sealed class LearningFoundationBoundaryTests
             // DEC-M1-CAT-01 / B6-P14: explicit backend catalogue, Setup commands and Home contracts.
             // No raw entity/context composition, administrator grant or fabricated M2 authority.
             typeof(Andril.Learning.Interfaces.ILearningCataloguePublicationReader),typeof(Andril.Learning.Interfaces.ILearningSkillCatalogueReader),
+            typeof(Andril.Learning.Interfaces.ILearningCataloguePublisher),typeof(Andril.Learning.Interfaces.ILearningCatalogueCurationAuthority),
             typeof(Andril.Learning.Interfaces.LearningCatalogueRead),typeof(Andril.Learning.Interfaces.LearningCatalogueOutcome),
             typeof(Andril.Learning.Interfaces.LearningCataloguePublication),typeof(Andril.Learning.Interfaces.LearningCatalogueSkill),typeof(Andril.Learning.Interfaces.LearningCatalogueCategory),typeof(LearningSkillCatalogueStatus),
             typeof(Andril.Learning.Interfaces.ILearningHomeReader),typeof(LearningHomeResult),typeof(LearningHomeView),typeof(LearningHomeSkill),typeof(LearningHomeGoal),
@@ -208,6 +209,15 @@ public sealed class LearningFoundationBoundaryTests
         Assert.Equal(typeof(PrivateProfileRepository),Assert.Single(services,s=>s.ServiceType==typeof(IPrivateProfileRepository)).ImplementationType);
         Assert.DoesNotContain(services,s=>s.ServiceType==typeof(DbContextOptions<LearningDbContext>)||s.ServiceType==typeof(DbContextOptions<LearningCatalogueDbContext>)||
             s.ServiceType==typeof(Andril.Learning.Interfaces.ILearningCataloguePublisher)||s.ServiceType==typeof(Andril.Learning.Interfaces.ILearningCatalogueCurationAuthority));
+    }
+    [Fact]
+    public void CatalogueAdministrationCannotBeEnabledByPermissionConfigurationWithoutExplicitAuthority()
+    {
+        var services=new ServiceCollection();services.AddVerifiedLearningCatalogueAdministration(new ConfigurationBuilder().Build());Assert.Empty(services);
+        var config=new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string,string?>{
+            ["Learning:CatalogueAdministration:Enabled"]="true",["Learning:CatalogueAdministration:Permission"]="synthetic.permission.binding"}).Build();
+        Assert.Throws<InvalidOperationException>(()=>services.AddVerifiedLearningCatalogueAdministration(config));Assert.Empty(services);
+        Assert.DoesNotContain(ProductionServices(),x=>x.ServiceType==typeof(Andril.Learning.Interfaces.ILearningCataloguePublisher)||x.ServiceType==typeof(Andril.Learning.Interfaces.ILearningCatalogueCurationAuthority));
     }
 
     [Theory] [InlineData(false)] [InlineData(true)]
