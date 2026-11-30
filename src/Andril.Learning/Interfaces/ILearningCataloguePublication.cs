@@ -41,7 +41,8 @@ public interface ILearningCataloguePublicationReader : ILearningSkillCatalogueRe
 }
 
 /// <summary>M6-supplied administrator authority. Must resolve the authenticated administrator,
-/// approved Product publication reference and current curation capability server-side, hold
+/// approved Product publication reference AND the exact complete revision/categories/skills,
+/// current curation capability and required administrative MFA/session checks server-side, hold
 /// revocation coordination through callback commit, and reject unknown authority. No default grant.
 /// The callback must never be executed for an unapproved publication or client-asserted role.</summary>
 public interface ILearningCatalogueCurationAuthority
