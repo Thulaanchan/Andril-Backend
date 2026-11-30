@@ -49,6 +49,8 @@ public sealed class ChatMatchAuthorizationVerifier : IChatMatchAuthorizationVeri
             return false;
         }
 
+        var originalCallerUserId = _currentUser.UserId.Value;
+
         // 2. Authoritative profile ownership verification - mandatory authority fails closed if unavailable
         if (_currentProfileResolver is null)
         {
@@ -64,8 +66,8 @@ public sealed class ChatMatchAuthorizationVerifier : IChatMatchAuthorizationVeri
                 return false;
             }
 
-            // Verify caller session freshness after awaited profile resolution
-            if (!_currentUser.IsAuthenticated || !_currentUser.UserId.HasValue || _currentUser.UserId.Value == Guid.Empty)
+            // Verify caller identity freshness and continuity after awaited profile resolution
+            if (!_currentUser.IsAuthenticated || !_currentUser.UserId.HasValue || _currentUser.UserId.Value != originalCallerUserId)
             {
                 return false;
             }
@@ -94,8 +96,8 @@ public sealed class ChatMatchAuthorizationVerifier : IChatMatchAuthorizationVeri
                 return false;
             }
 
-            // Verify caller session freshness after awaited block evaluation
-            if (!_currentUser.IsAuthenticated || !_currentUser.UserId.HasValue || _currentUser.UserId.Value == Guid.Empty)
+            // Verify caller identity freshness and continuity after awaited block evaluation
+            if (!_currentUser.IsAuthenticated || !_currentUser.UserId.HasValue || _currentUser.UserId.Value != originalCallerUserId)
             {
                 return false;
             }
@@ -119,8 +121,8 @@ public sealed class ChatMatchAuthorizationVerifier : IChatMatchAuthorizationVeri
                 initiatorProfileId,
                 cancellationToken);
 
-            // Verify caller session freshness after awaited repository evaluation
-            if (!_currentUser.IsAuthenticated || !_currentUser.UserId.HasValue || _currentUser.UserId.Value == Guid.Empty)
+            // Verify caller identity freshness and continuity after awaited repository evaluation
+            if (!_currentUser.IsAuthenticated || !_currentUser.UserId.HasValue || _currentUser.UserId.Value != originalCallerUserId)
             {
                 return false;
             }
