@@ -113,8 +113,8 @@ public sealed class SocialContextualRecommendationGenerator : IAiContextualRecom
         }
 
         // Require explicit valid consent using canonical state, purpose version, and scope
-        var consentState = await socialDb.Database.SqlQuery<int?>($"""
-            SELECT state AS "Value"
+        var consent = await socialDb.Database.SqlQuery<ConsentRecordRow>($"""
+            SELECT operation_id AS "OperationId", revision AS "Revision", granted_at_utc AS "GrantedAtUtc"
             FROM andril_social_ai.consents
             WHERE account_id = {actor.UserId}
               AND profile_id = {actor.ModuleProfileId}
@@ -122,14 +122,41 @@ public sealed class SocialContextualRecommendationGenerator : IAiContextualRecom
               AND purpose_id = {purpose.Id}
               AND purpose_version = {purpose.Version}
               AND scope_id = {purpose.ScopeId}
+              AND state = {(int)AiConsentState.GrantedUnused}
             ORDER BY offered_at_utc DESC
             LIMIT 1
             """).FirstOrDefaultAsync(cancellationToken);
 
-        // Explicit valid consent requires canonical GrantedUnused (2) or Started (3)
-        if (consentState is not ((int)AiConsentState.GrantedUnused or (int)AiConsentState.Started))
+        // Explicit valid consent requires canonical GrantedUnused (2) state
+        if (consent is null)
         {
             throw new UnauthorizedAccessException("Valid active contextual AI consent in canonical state is required.");
+        }
+
+        var now = DateTimeOffset.UtcNow;
+        if (consent.GrantedAtUtc is { } grantedAt && (now < grantedAt || now >= grantedAt.AddMinutes(5)))
+        {
+            throw new UnauthorizedAccessException("Consent grant has expired or is outside valid window.");
+        }
+
+        // Atomic single-use admission: transition GrantedUnused (2) -> Started (3) with unique attempt_id and exact revision matching
+        var attemptId = Guid.NewGuid();
+        var startedRevision = Guid.NewGuid();
+
+        var rowsAdmitted = await socialDb.Database.ExecuteSqlInterpolatedAsync($"""
+            UPDATE andril_social_ai.consents
+            SET state = {(int)AiConsentState.Started},
+                started_at_utc = {now},
+                attempt_id = {attemptId},
+                revision = {startedRevision}
+            WHERE operation_id = {consent.OperationId}
+              AND state = {(int)AiConsentState.GrantedUnused}
+              AND revision = {consent.Revision}
+            """, cancellationToken);
+
+        if (rowsAdmitted != 1)
+        {
+            throw new UnauthorizedAccessException("Concurrent consent admission or revision mismatch.");
         }
 
         var safetyDecision = await socialDb.Database.SqlQuery<string>($"""
@@ -246,24 +273,33 @@ public sealed class SocialContextualRecommendationGenerator : IAiContextualRecom
         }
 
         // 6. Post-Generation Revalidation and Late-Result Suppression
-        // Revalidate durable consent was not withdrawn or invalidated during generation
-        var postConsentState = await socialDb.Database.SqlQuery<int?>($"""
-            SELECT state AS "Value"
-            FROM andril_social_ai.consents
-            WHERE account_id = {actor.UserId}
-              AND profile_id = {actor.ModuleProfileId}
-              AND module = 'social'
-              AND purpose_id = {purpose.Id}
-              AND purpose_version = {purpose.Version}
-              AND scope_id = {purpose.ScopeId}
-            ORDER BY offered_at_utc DESC
-            LIMIT 1
-            """).FirstOrDefaultAsync(cancellationToken);
+        // Revalidate durable consent was not withdrawn, revoked, or invalidated during generation
+        var consentStillValid = await socialDb.Database.SqlQuery<bool>($"""
+            SELECT EXISTS (
+                SELECT 1 FROM andril_social_ai.consents
+                WHERE operation_id = {consent.OperationId}
+                  AND state = {(int)AiConsentState.Started}
+                  AND attempt_id = {attemptId}
+                  AND revision = {startedRevision}
+            ) AS "Value"
+            """).SingleAsync(cancellationToken);
 
-        if (postConsentState is not ((int)AiConsentState.GrantedUnused or (int)AiConsentState.Started))
+        if (!consentStillValid)
         {
             throw new UnauthorizedAccessException("Contextual AI consent was revoked or invalidated during generation; result withheld.");
         }
+
+        // Transition consent from Started (3) to Completed (7) upon successful generation
+        var completedRevision = Guid.NewGuid();
+        await socialDb.Database.ExecuteSqlInterpolatedAsync($"""
+            UPDATE andril_social_ai.consents
+            SET state = {(int)AiConsentState.Completed},
+                revision = {completedRevision}
+            WHERE operation_id = {consent.OperationId}
+              AND state = {(int)AiConsentState.Started}
+              AND attempt_id = {attemptId}
+              AND revision = {startedRevision}
+            """, cancellationToken);
 
         // Revalidate account standing post-generation
         var postOwnerState = await accountsDb.Database.SqlQuery<string>($"""
@@ -311,5 +347,12 @@ public sealed class SocialContextualRecommendationGenerator : IAiContextualRecom
     {
         public Guid FirstProfileId { get; init; }
         public Guid SecondProfileId { get; init; }
+    }
+
+    private sealed class ConsentRecordRow
+    {
+        public Guid OperationId { get; init; }
+        public Guid Revision { get; init; }
+        public DateTimeOffset? GrantedAtUtc { get; init; }
     }
 }
