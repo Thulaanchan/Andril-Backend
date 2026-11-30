@@ -47,7 +47,7 @@ public sealed class ChatMatchAuthorizationVerifierTests
     }
 
     [Fact]
-    public async Task VerifyActiveMatchAsync_WhenMatched_ReturnsTrue()
+    public async Task VerifyActiveMatchAsync_WhenMissingMandatoryAuthorities_FailsClosedReturningFalse()
     {
         var idA = Guid.NewGuid();
         var idB = Guid.NewGuid();
@@ -57,7 +57,45 @@ public sealed class ChatMatchAuthorizationVerifierTests
         var verifier = new ChatMatchAuthorizationVerifier(_fakeRepository);
         var result = await verifier.VerifyActiveMatchAsync(idA, idB);
 
-        Assert.True(result);
+        Assert.False(result);
+    }
+
+    [Fact]
+    public async Task VerifyActiveMatchAsync_WhenMissingProfileResolver_FailsClosedReturningFalse()
+    {
+        var idA = Guid.NewGuid();
+        var idB = Guid.NewGuid();
+        var pairKey = new SocialProfilePairKey(idA, idB);
+        _fakeRepository.SetState(pairKey, SocialRelationshipState.Matched);
+
+        var authenticatedUser = new FakeCurrentUser(Guid.NewGuid(), isAuthenticated: true);
+        var verifier = new ChatMatchAuthorizationVerifier(
+            _fakeRepository,
+            currentUser: authenticatedUser,
+            currentProfileResolver: null,
+            bidirectionalBlockChecker: (init, recip, ct) => Task.FromResult(false));
+
+        var result = await verifier.VerifyActiveMatchAsync(idA, idB);
+        Assert.False(result);
+    }
+
+    [Fact]
+    public async Task VerifyActiveMatchAsync_WhenMissingBlockChecker_FailsClosedReturningFalse()
+    {
+        var idA = Guid.NewGuid();
+        var idB = Guid.NewGuid();
+        var pairKey = new SocialProfilePairKey(idA, idB);
+        _fakeRepository.SetState(pairKey, SocialRelationshipState.Matched);
+
+        var authenticatedUser = new FakeCurrentUser(Guid.NewGuid(), isAuthenticated: true);
+        var verifier = new ChatMatchAuthorizationVerifier(
+            _fakeRepository,
+            currentUser: authenticatedUser,
+            currentProfileResolver: ct => Task.FromResult<Guid?>(idA),
+            bidirectionalBlockChecker: null);
+
+        var result = await verifier.VerifyActiveMatchAsync(idA, idB);
+        Assert.False(result);
     }
 
     [Theory]
@@ -189,8 +227,11 @@ public sealed class ChatMatchAuthorizationVerifierTests
         var pairKey = new SocialProfilePairKey(idA, idB);
         _fakeRepository.SetState(pairKey, SocialRelationshipState.Matched);
 
+        var authenticatedUser = new FakeCurrentUser(Guid.NewGuid(), isAuthenticated: true);
         var verifier = new ChatMatchAuthorizationVerifier(
             _fakeRepository,
+            currentUser: authenticatedUser,
+            currentProfileResolver: ct => Task.FromResult<Guid?>(idA),
             bidirectionalBlockChecker: (init, recip, ct) => Task.FromResult(true));
 
         var result = await verifier.VerifyActiveMatchAsync(idA, idB);
@@ -203,8 +244,11 @@ public sealed class ChatMatchAuthorizationVerifierTests
         var idA = Guid.NewGuid();
         var idB = Guid.NewGuid();
 
+        var authenticatedUser = new FakeCurrentUser(Guid.NewGuid(), isAuthenticated: true);
         var verifier = new ChatMatchAuthorizationVerifier(
             _fakeRepository,
+            currentUser: authenticatedUser,
+            currentProfileResolver: ct => Task.FromResult<Guid?>(idA),
             bidirectionalBlockChecker: (init, recip, ct) => throw new OperationCanceledException());
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
@@ -219,8 +263,11 @@ public sealed class ChatMatchAuthorizationVerifierTests
         var pairKey = new SocialProfilePairKey(idA, idB);
         _fakeRepository.SetState(pairKey, SocialRelationshipState.Matched);
 
+        var authenticatedUser = new FakeCurrentUser(Guid.NewGuid(), isAuthenticated: true);
         var verifier = new ChatMatchAuthorizationVerifier(
             _fakeRepository,
+            currentUser: authenticatedUser,
+            currentProfileResolver: ct => Task.FromResult<Guid?>(idA),
             bidirectionalBlockChecker: (init, recip, ct) => throw new InvalidOperationException("Safety cluster unavailable"));
 
         var result = await verifier.VerifyActiveMatchAsync(idA, idB);
@@ -309,14 +356,23 @@ public sealed class ChatMatchAuthorizationVerifierTests
     [Fact]
     public async Task VerifyActiveMatchAsync_WhenCallerSessionRevokedOrLoggedOutDuringVerification_FailsClosedReturningFalse()
     {
-        var unauthenticatedUser = new FakeCurrentUser(userId: null, isAuthenticated: false);
+        var dynamicUser = new DynamicCurrentUser(Guid.NewGuid(), isAuthenticated: true);
         var callerProfileId = Guid.NewGuid();
         var targetProfileId = Guid.NewGuid();
+        var pairKey = new SocialProfilePairKey(callerProfileId, targetProfileId);
+        _fakeRepository.SetState(pairKey, SocialRelationshipState.Matched);
 
         var verifier = new ChatMatchAuthorizationVerifier(
             _fakeRepository,
-            currentUser: unauthenticatedUser,
-            currentProfileResolver: ct => Task.FromResult<Guid?>(callerProfileId));
+            currentUser: dynamicUser,
+            currentProfileResolver: ct =>
+            {
+                // Invalidate session dynamically during profile resolution
+                dynamicUser.IsAuthenticated = false;
+                dynamicUser.UserId = null;
+                return Task.FromResult<Guid?>(callerProfileId);
+            },
+            bidirectionalBlockChecker: (init, recip, ct) => Task.FromResult(false));
 
         var authorized = await verifier.VerifyActiveMatchAsync(callerProfileId, targetProfileId);
         Assert.False(authorized);
@@ -466,7 +522,9 @@ public sealed class ChatMatchAuthorizationVerifierTests
         }
 
         var results = await Task.WhenAll(tasks);
-        Assert.All(results, r => Assert.True(r == true || r == false));
+        Assert.NotEmpty(results);
+        Assert.Equal(30, results.Length);
+        Assert.Contains(false, results);
 
         var finalResult = await verifier.VerifyActiveMatchAsync(idA, idB);
         Assert.False(finalResult);
@@ -478,6 +536,12 @@ public sealed class ChatMatchAuthorizationVerifierTests
         var verifier = new DenyAllChatMatchAuthorizationVerifier();
         var result = await verifier.VerifyActiveMatchAsync(Guid.NewGuid(), Guid.NewGuid());
         Assert.False(result);
+    }
+
+    private sealed class DynamicCurrentUser(Guid? userId, bool isAuthenticated) : ICurrentUser
+    {
+        public Guid? UserId { get; set; } = userId;
+        public bool IsAuthenticated { get; set; } = isAuthenticated;
     }
 
     private sealed class FakeCurrentUser(Guid? userId, bool isAuthenticated) : ICurrentUser
