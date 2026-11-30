@@ -761,6 +761,20 @@ public sealed class CommunicationAuthorizationAdapter : IChatAccessAuthorizer
             return false;
         }
 
+        // Task 62: Require exact callId for existing-call operations
+        bool isExistingCallOp = isSpecialCleanup || callOp switch
+        {
+            CallOperation.Receive or CallOperation.Inspect or CallOperation.Accept or
+            CallOperation.Reject or CallOperation.Cancel or CallOperation.End or
+            CallOperation.Credentials or CallOperation.Reconnect or CallOperation.Disconnect => true,
+            _ => false
+        };
+
+        if (isExistingCallOp && (!callId.HasValue || callId.Value == Guid.Empty))
+        {
+            return false;
+        }
+
         // Call-specific evidence check using genuine M4 call contracts
         CallSession? callSession = null;
         if (callId.HasValue)
@@ -789,7 +803,7 @@ public sealed class CommunicationAuthorizationAdapter : IChatAccessAuthorizer
                 _callRepository.Gate.Release();
             }
 
-            // Enforce exact module and conversation binding (Task 56: wrong conversation / wrong module)
+            // Enforce exact module and conversation binding (Task 56 & 62: wrong conversation / wrong module)
             if (callSession.ConversationId != conversationId || callSession.Module != module)
             {
                 return false;
@@ -803,87 +817,66 @@ public sealed class CommunicationAuthorizationAdapter : IChatAccessAuthorizer
             return false;
         }
 
-        // If call-specific evidence is present, strictly enforce participant identity binding (Task 56: wrong participant)
+        bool isCaller = false;
+        bool isCallee = false;
         if (callSession is not null)
         {
-            bool isCaller = callSession.Caller.Subject == actor.VerifiedSubjectId &&
-                            callSession.Caller.Profile.ModuleProfileId == actor.ModuleProfileId;
-            bool isCallee = callSession.Callee.Subject == actor.VerifiedSubjectId &&
-                            callSession.Callee.Profile.ModuleProfileId == actor.ModuleProfileId;
+            isCaller = callSession.Caller.Subject == actor.VerifiedSubjectId &&
+                       callSession.Caller.Profile.ModuleProfileId == actor.ModuleProfileId;
+            isCallee = callSession.Callee.Subject == actor.VerifiedSubjectId &&
+                       callSession.Callee.Profile.ModuleProfileId == actor.ModuleProfileId;
 
+            // Task 62: Strictly enforce participant identity binding (wrong participant)
             if (!isCaller && !isCallee)
             {
                 return false;
             }
 
-            // Trusted teardown, termination, and cleanup: allowed for valid participants or when cleanup is pending
-            bool isCallTermination = isSpecialCleanup || callOp switch
+            // Task 63: Separate trusted server cleanup from ordinary participant termination authorization
+            if (isSpecialCleanup)
             {
-                CallOperation.End or CallOperation.Disconnect or CallOperation.Cancel or CallOperation.Reject => true,
-                _ => false
-            };
+                return callSession.CleanupPending;
+            }
 
-            if (isCallTermination)
+            // Callee-only operations
+            if ((callOp == CallOperation.Accept || callOp == CallOperation.Reject) && !isCallee)
             {
-                // Trusted cleanup: valid participant or call has cleanup pending
-                return true;
+                return false;
+            }
+
+            // Caller-only operations
+            if (callOp == CallOperation.Cancel && !isCaller)
+            {
+                return false;
             }
 
             // For non-termination operations, terminated calls deny
-            if (callSession.Terminal)
+            bool isTerminationOp = callOp is CallOperation.End or CallOperation.Disconnect or CallOperation.Cancel or CallOperation.Reject;
+            if (callSession.Terminal && !isTerminationOp)
             {
                 return false;
-            }
-
-            // Only callee can accept incoming call
-            if (callOp == CallOperation.Accept && !isCallee)
-            {
-                return false;
-            }
-
-            // Call-host authority verification via ICallDevelopmentAuthority if configured
-            if (_callAuthority is not null)
-            {
-                var actorContext = await _callAuthority.ResolveAsync(actor.VerifiedSubjectId, module, cancellationToken);
-                if (actorContext is null)
-                {
-                    return false;
-                }
-
-                if (!await _callAuthority.AuthorizeAsync(actorContext, callOp, conversationId, callSession, cancellationToken))
-                {
-                    return false;
-                }
             }
         }
-        else
+        else if (isSpecialCleanup)
         {
-            // When callId is not provided, evaluate conversation-level operation
-            bool isTermination = isSpecialCleanup || callOp switch
-            {
-                CallOperation.End or CallOperation.Disconnect or CallOperation.Cancel or CallOperation.Reject => true,
-                _ => false
-            };
+            return false;
+        }
 
-            if (isTermination)
-            {
-                return true;
-            }
+        // Tasks 61 & 64: Remove optional RTC authority bypass and integrate actual M4 host authority
+        if (_callAuthority is null)
+        {
+            return false;
+        }
 
-            // If call authority is configured, recheck via ICallDevelopmentAuthority
-            if (_callAuthority is not null)
-            {
-                var actorContext = await _callAuthority.ResolveAsync(actor.VerifiedSubjectId, module, cancellationToken);
-                if (actorContext is null)
-                {
-                    return false;
-                }
+        var actorContext = await _callAuthority.ResolveAsync(actor.VerifiedSubjectId, module, cancellationToken);
+        if (actorContext is null)
+        {
+            return false;
+        }
 
-                if (!await _callAuthority.AuthorizeAsync(actorContext, callOp, conversationId, null, cancellationToken))
-                {
-                    return false;
-                }
-            }
+        if (!await _callAuthority.AuthorizeAsync(actorContext, callOp, conversationId, callSession, cancellationToken))
+        {
+            return false;
         }
 
         // Positive RTC operations strictly require an active AND open group
