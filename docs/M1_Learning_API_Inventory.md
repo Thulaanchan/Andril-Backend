@@ -372,3 +372,68 @@ curation endpoint or default grant. M2 must review/apply the receipt FORCE RLS m
 the separate Learning catalogue history, narrow resource fence and runtime grants. No hosted
 migrations or activation is performed. Pending AI policy/admission/transport, Circle binding,
 cleanup/retention and XP earning authorities remain held as previously recorded.
+
+## B6-P18 controlled catalogue publication readiness
+
+`POST /api/v1/admin/learning/catalogue/publications` implements the versioned
+`LearningCataloguePublishRequest` contract: `revision`, nullable `expectedRevision`,
+`approvalReference`, categories (`categoryId`, `name`) and skills (`skillId`, `categoryId`,
+`name`, `approved`, existing numeric status). `Idempotency-Key` is a required non-empty UUID.
+Unknown fields, invalid identity/category references and malformed requests are rejected.
+The response is 204 only for a known committed publication; 400 invalid request, 401 anonymous,
+403 denied, 409 stale/duplicate/ambiguous operation and 503 unavailable authority/storage.
+Never automatically replay 409. No private publication evidence is returned.
+
+This administrative contract is not a new owner-facing Flutter operation. It is **disabled**
+by default under `Learning:CatalogueAdministration:Enabled`. Startup requires an explicitly
+provided `ILearningCatalogueCurationAuthority`, `ILearningCataloguePublisher` and exact M6
+permission binding; configuration does not grant permission. The existing M6 module-scoped
+permission handler checks the Learning scope, and the endpoint rechecks confirmed identity
+and current permission immediately before delegating. The publisher authority must separately
+verify the exact Product-approved complete payload, administrative MFA/session, lifecycle and
+revocation coordination through commit. No default authority, database grant or Product
+content is installed. The readiness checker holds administrative activation pending these
+operational bindings. Versioned `/openapi/v1.json` documents the DTO and intent header when
+the endpoint is explicitly composed; default startup maps no administrative route.
+
+Setup/Preferences commands, current-catalogue validation, persisted Home admission and generated
+Flutter catalogue/Setup models were delivered by PR #696 and are reused without reimplementation.
+They remain default-off, and an unpopulated catalogue returns unavailable rather than fabricated
+skills or setup completion. No Circle capability or AI processing permission is inferred from
+catalogue publication or Learning eligibility.
+
+Consolidated owner request (existing approvals are accepted):
+
+| Owner | Exact remaining deliverable | Held behavior |
+|---|---|---|
+| Product and M6 | Approved complete initial catalogue payload/reference; exact Learning curation permission, required MFA/session checks and coordinated revocation source implementing `ILearningCatalogueCurationAuthority`. | Administrator curation and production content remain disabled; no default grants. |
+| M5, with M2/M6 authorization review | Verified Circle-to-group resource binding, actual resource kind and goal read/create/edit/progress capability identifiers, lifecycle/blocking and transaction coordination. | Circle access remains unavailable; no inferred domain-ID membership or capability. |
+| M2/M6 | Actual AI processing-policy producer, approved current version/publication and revocation ingestion, plus configured atomic admission/quota/budget authority. | Live AI and production admission remain unavailable; no invented quotas or Premium entitlements. |
+| Transport owner with M2/M6 | Verified concrete claim-to-send/revocation guarantee and ambiguous-send reconciliation. | No live provider activation or automatic replay. |
+
+The B6-P18 continuation clearance explicitly retains these operational holds while authorizing
+independent API/publication implementation. No hosted migration or production activation occurs.
+
+## B6-P19 verified frontend handover
+
+PR #730 is merged as `1089d44fc527c2b4f4dac0aed952ddfce251c807`; both build-and-test checks
+and Social PostgreSQL passed. Gallery was skipped. This confirms delivery of the gated
+publication API, not administrator activation or production catalogue approval.
+
+| Consumer | Ready contract | Remaining production gate |
+|---|---|---|
+| Learning Setup / Preferences | Owner Setup GET and the existing revision-aware selection and goal commands; versioned OpenAPI and generated Dart models listed in B6-P14. | Reviewed target configuration/grants and Product-approved current catalogue for skill selection. Missing publication remains 503. |
+| Learning Home | Existing `/api/learning/home` private projection; authoritative persisted selection/goal completion and current catalogue fence. | Eligible Learning selection plus valid goal under current authority; no fabricated completion or feed. |
+| Private AI history | Three owner-scoped GET contracts in B6-P07; implementation and CI delivery verified. | Explicit current policy/consent authority and restricted-role activation; history availability does not authorize generation. |
+| Controlled AI UI integration | Acknowledgement/revocation, exactly two read-only tools and existing-conversation submission contracts in B6-P06. | Synthetic-provider acceptance only until actual policy, admission and transport authority arrive. No enabled new-conversation/live-dispatch contract. |
+| Administrator review tooling | Gated publication POST and `/openapi/v1.json` contract in B6-P18. | Exact M6 permission/MFA/revocation and Product-approved complete payload; not an ordinary Flutter owner operation. |
+
+The frontend may integrate these verified transport contracts with the existing authenticated
+session and safe unavailable/conflict handling. This handover does not claim screen injection,
+device E2E acceptance, deployed availability or permission to activate held endpoints.
+
+The single current owner request is [M1 operational bindings](learning/M1_Operational_Owner_Request.md).
+The [Product review packet](learning/catalogue-product-review.json) is finalized for review but
+contains no proposed skill/category content; Product must supply or identify the actual proposal.
+Earlier dependency rows remain historical context; this request consolidates the outstanding
+concrete deliverables without reopening approved implementation decisions.
