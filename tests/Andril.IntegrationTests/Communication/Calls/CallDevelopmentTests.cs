@@ -441,6 +441,136 @@ public sealed class CallDevelopmentTests
         Assert.Throws<ArgumentException>(() => new LiveKitDevelopmentAdapter(client, options, prodEnvironment));
     }
 
+    #region Task 68: Populated Session and Call Authority Tests
+
+    [Fact]
+    public async Task CallSession_NonExistentCallId_ReturnsUnavailable()
+    {
+        using var f = await CallDevelopmentFixture.CreateAsync(ChatModule.Social);
+        var nonExistentCallId = Guid.NewGuid();
+
+        Assert.Equal(CallOutcome.Unavailable, (await f.Calls.GetCallSessionAsync(f.A, f.Module, nonExistentCallId)).Outcome);
+        Assert.Equal(CallOutcome.Unavailable, (await f.Calls.AcceptCallAsync(f.B, f.Module, nonExistentCallId)).Outcome);
+        Assert.Equal(CallOutcome.Unavailable, (await f.Calls.CancelCallAsync(f.A, f.Module, nonExistentCallId)).Outcome);
+        Assert.Equal(CallOutcome.Unavailable, (await f.Calls.EndCallAsync(f.A, f.Module, nonExistentCallId)).Outcome);
+        Assert.Equal(CallOutcome.Unavailable, (await f.Calls.RejectCallAsync(f.B, f.Module, nonExistentCallId)).Outcome);
+        Assert.Equal(CallOutcome.Unavailable, (await f.Calls.DisconnectAsync(f.A, f.Module, nonExistentCallId)).Outcome);
+        Assert.Equal(CallOutcome.Unavailable, (await f.Calls.GetCredentialAsync(f.A, f.Module, nonExistentCallId)).Outcome);
+    }
+
+    [Fact]
+    public async Task CallSession_WrongModule_FailsClosed()
+    {
+        using var f = await CallDevelopmentFixture.CreateAsync(ChatModule.Social);
+        var callId = await f.RingAsync();
+
+        Assert.Equal(CallOutcome.Unavailable, (await f.Calls.GetCallSessionAsync(f.A, ChatModule.Learning, callId)).Outcome);
+        Assert.Equal(CallOutcome.Unavailable, (await f.Calls.AcceptCallAsync(f.B, ChatModule.Learning, callId)).Outcome);
+        Assert.Equal(CallOutcome.Unavailable, (await f.Calls.EndCallAsync(f.A, ChatModule.Learning, callId)).Outcome);
+        Assert.Equal(CallOutcome.Unavailable, (await f.Calls.GetCredentialAsync(f.A, ChatModule.Learning, callId)).Outcome);
+    }
+
+    [Fact]
+    public async Task CallSession_NonParticipantCaller_ReturnsUnavailable()
+    {
+        using var f = await CallDevelopmentFixture.CreateAsync(ChatModule.Social);
+        var callId = await f.RingAsync();
+
+        // Subject C is not caller or callee
+        Assert.Equal(CallOutcome.Unavailable, (await f.Calls.GetCallSessionAsync(f.C, f.Module, callId)).Outcome);
+        Assert.Equal(CallOutcome.Unavailable, (await f.Calls.AcceptCallAsync(f.C, f.Module, callId)).Outcome);
+        Assert.Equal(CallOutcome.Unavailable, (await f.Calls.CancelCallAsync(f.C, f.Module, callId)).Outcome);
+        Assert.Equal(CallOutcome.Unavailable, (await f.Calls.EndCallAsync(f.C, f.Module, callId)).Outcome);
+        Assert.Equal(CallOutcome.Unavailable, (await f.Calls.RejectCallAsync(f.C, f.Module, callId)).Outcome);
+        Assert.Equal(CallOutcome.Unavailable, (await f.Calls.DisconnectAsync(f.C, f.Module, callId)).Outcome);
+        Assert.Equal(CallOutcome.Unavailable, (await f.Calls.GetCredentialAsync(f.C, f.Module, callId)).Outcome);
+    }
+
+    [Fact]
+    public async Task CallSession_RoleSpecificOperations_CallerCannotAcceptOrReject_CalleeCannotCancel()
+    {
+        using var f = await CallDevelopmentFixture.CreateAsync(ChatModule.Social);
+        var callId = await f.RingAsync();
+
+        // Caller cannot Accept incoming call
+        Assert.Equal(CallOutcome.Unavailable, (await f.Calls.AcceptCallAsync(f.A, f.Module, callId)).Outcome);
+
+        // Caller cannot Reject incoming call
+        Assert.Equal(CallOutcome.Unavailable, (await f.Calls.RejectCallAsync(f.A, f.Module, callId)).Outcome);
+
+        // Callee cannot Cancel outgoing call
+        Assert.Equal(CallOutcome.Unavailable, (await f.Calls.CancelCallAsync(f.B, f.Module, callId)).Outcome);
+    }
+
+    [Fact]
+    public async Task CallSession_TerminalCall_ActiveOperationsRejected()
+    {
+        using var f = await CallDevelopmentFixture.CreateAsync(ChatModule.Social);
+        var callId = await f.RingAsync();
+
+        var endResult = await f.Calls.EndCallAsync(f.A, f.Module, callId);
+        Assert.Equal(CallOutcome.Success, endResult.Outcome);
+        Assert.True(f.Repository.Calls[callId].Terminal);
+
+        // Terminated call rejects active operations
+        Assert.Equal(CallOutcome.Conflict, (await f.Calls.AcceptCallAsync(f.B, f.Module, callId)).Outcome);
+        Assert.Equal(CallOutcome.Unavailable, (await f.Calls.GetCredentialAsync(f.A, f.Module, callId)).Outcome);
+        Assert.Equal(CallOutcome.Conflict, (await f.Calls.ReconnectAsync(f.A, f.Module, callId)).Outcome);
+        Assert.Equal(CallOutcome.Conflict, (await f.Calls.DisconnectAsync(f.A, f.Module, callId)).Outcome);
+    }
+
+    [Fact]
+    public async Task CallSession_TrustedTeardownAndServerCleanup_EnforcesPendingCleanupEvidence()
+    {
+        using var f = await CallDevelopmentFixture.CreateAsync(ChatModule.Social);
+        var callId = await f.ConnectingAsync();
+        Assert.NotNull(f.Repository.Calls[callId].Provider);
+
+        var endResult = await f.Calls.EndCallAsync(f.A, f.Module, callId);
+        Assert.Equal(CallOutcome.Success, endResult.Outcome);
+        Assert.Equal(CallStatus.Ended, f.Repository.Calls[callId].Status);
+
+        // Cleanup executed and room closed
+        Assert.False(f.Repository.Calls[callId].CleanupPending);
+        Assert.Empty(f.Provider.Rooms);
+    }
+
+    [Fact]
+    public async Task CallSession_SignalOperations_ConversationAndCallSignalingDistinguished()
+    {
+        using var f = await CallDevelopmentFixture.CreateAsync(ChatModule.Social);
+
+        // Conversation-level signaling check
+        var conversationActor = await f.Calls.AuthorizeSignalConversationAsync(f.A, f.Module, Conversation, CancellationToken.None);
+        Assert.NotNull(conversationActor);
+
+        // Call-specific signaling
+        var callId = await f.RingAsync();
+        var signalResult = await f.Calls.ReadForSignalAsync(f.A, f.Module, callId, CancellationToken.None);
+        Assert.NotNull(signalResult);
+        Assert.Equal(callId, signalResult.Value.Call.CallId);
+
+        // Third party cannot read for signal on this call
+        var deniedSignal = await f.Calls.ReadForSignalAsync(f.C, f.Module, callId, CancellationToken.None);
+        Assert.Null(deniedSignal);
+    }
+
+    [Fact]
+    public async Task CallSession_ExpiredSessionAuthority_FailsClosedAtCredentialDelivery()
+    {
+        using var f = await CallDevelopmentFixture.CreateAsync(ChatModule.Social);
+        var callId = await f.ConnectingAsync();
+
+        // Expire session authority for callee
+        f.Chat.B.Expires = f.Chat.Time.Now.AddSeconds(-10);
+
+        var credResult = await f.Calls.GetCredentialAsync(f.B, f.Module, callId);
+        Assert.Equal(CallOutcome.Unavailable, credResult.Outcome);
+        Assert.Null(credResult.Value);
+    }
+
+    #endregion
+
     private sealed class FakeHostEnvironment : Microsoft.Extensions.Hosting.IHostEnvironment
     {
         public string EnvironmentName { get; set; } = "Production";
