@@ -43,7 +43,9 @@ public sealed class GroupDormancyWorker : BackgroundService
         int batchSize = DefaultBatchSize,
         Func<int, CancellationToken, Task<IReadOnlyList<GroupLifecycleSnapshot>>>? candidateProvider = null,
         Func<GroupLifecycleScope, CancellationToken, Task<GroupMessageActivity?>>? activityProvider = null)
-        : this(coordinator, logger, clock, pollingInterval, batchSize, candidateProvider, activityProvider,
+        : this(coordinator, logger, clock, pollingInterval, batchSize,
+            candidateProvider ?? (lifecycleRepository is not null ? (batch, ct) => lifecycleRepository.GetDormancyCandidatesAsync(batch, ct) : null),
+            activityProvider ?? (lifecycleRepository is not null ? (group, ct) => lifecycleRepository.GetMessageActivityEvidenceAsync(group, ct) : null),
             (group, reqId, rev, ct) => (lifecycleRepository ?? throw new ArgumentNullException(nameof(lifecycleRepository))).ArchiveAsync(group, reqId, rev, ct))
     {
     }
