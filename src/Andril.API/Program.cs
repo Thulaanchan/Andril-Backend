@@ -35,6 +35,8 @@ builder.Services.AddNotifications();
 builder.Services.AddSupabaseIdentityVerification(builder.Configuration);
 builder.Services.AddSocialQuestionnaireServices();
 builder.Services.AddModerationReportAuthorization();
+builder.Services.AddDenyAllAdminAuthorization();
+builder.Services.AddAdminModuleAuthorization();
 
 if (builder.Environment.IsDevelopment())
 {
