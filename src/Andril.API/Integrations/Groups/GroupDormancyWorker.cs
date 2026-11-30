@@ -256,8 +256,41 @@ public sealed class GroupDormancyWorker : BackgroundService
             }
             else if (candidate.State == GroupLifecycleState.Archived)
             {
-                var hasHold = _holdChecker is not null ? await _holdChecker(candidate.Group, cancellationToken) : false;
-                var hasCleanup = _cleanupChecker is not null ? await _cleanupChecker(candidate.Group, cancellationToken) : true;
+                bool? hasHold = null;
+                if (_holdChecker is not null)
+                {
+                    try
+                    {
+                        hasHold = await _holdChecker(candidate.Group, cancellationToken);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        throw;
+                    }
+                    catch (Exception ex)
+                    {
+                        _logger.LogWarning(ex, "M6 hold check failed for group {GroupId}; fail-closed.", groupId);
+                        hasHold = true;
+                    }
+                }
+
+                bool? hasCleanup = null;
+                if (_cleanupChecker is not null)
+                {
+                    try
+                    {
+                        hasCleanup = await _cleanupChecker(candidate.Group, cancellationToken);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        throw;
+                    }
+                    catch (Exception ex)
+                    {
+                        _logger.LogWarning(ex, "M4/M2 cleanup check failed for group {GroupId}; fail-closed.", groupId);
+                        hasCleanup = false;
+                    }
+                }
 
                 var evaluation = _coordinator.Evaluate(candidate, qualifyingMessageCount: 0, hasAuthorizedHold: hasHold, hasCleanupAcceptance: hasCleanup);
                 if (evaluation.Action == GroupDormancyAction.PermanentlyDelete)
