@@ -966,6 +966,8 @@
     "Andril.IntegrationTests.Database.LearningCataloguePostgresTests.ProductionSetupRejectsStaleCatalogueInvalidSkillsForeignScopesAndCancelledWorkAtomically",
     "Andril.IntegrationTests.Database.LearningCataloguePostgresTests.PublicationsRoundTripStableSkillsCategoriesRevisionsAndPreserveHistory",
     "Andril.IntegrationTests.Database.LearningCataloguePostgresTests.RestrictedReaderCannotWriteOrReadForeignIdentityAndCancellationReleasesTransaction",
-    "Andril.IntegrationTests.Database.LearningCataloguePostgresTests.UnconfiguredCatalogueIsUnavailableAndDeniedCurationWritesNothing"
+    "Andril.IntegrationTests.Database.LearningCataloguePostgresTests.UnconfiguredCatalogueIsUnavailableAndDeniedCurationWritesNothing",
+    "Andril.IntegrationTests.Database.LearningCataloguePostgresTests.CataloguePublicationHttpCommitsExactReviewedSnapshotAndRejectsStaleAndDuplicateOperations",
+    "Andril.IntegrationTests.Database.LearningCataloguePostgresTests.CataloguePublicationHttpCannotUseAdminPreflightAsProductApprovalOrWriteAuthority"
   ]
 }
