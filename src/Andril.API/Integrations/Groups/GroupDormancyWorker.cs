@@ -35,6 +35,9 @@ public sealed class GroupDormancyWorker : BackgroundService
     private readonly Func<int, CancellationToken, Task<IReadOnlyList<GroupLifecycleSnapshot>>>? _candidateProvider;
     private readonly Func<GroupLifecycleScope, CancellationToken, Task<GroupMessageActivity?>>? _activityProvider;
     private readonly Func<GroupLifecycleScope, Guid, long, CancellationToken, Task<GroupLifecycleDecision>>? _archivalAction;
+    private readonly Func<GroupLifecycleScope, Guid, long, CancellationToken, Task<GroupLifecycleDecision>>? _deletionAction;
+    private readonly Func<GroupLifecycleScope, CancellationToken, Task<bool>>? _holdChecker;
+    private readonly Func<GroupLifecycleScope, CancellationToken, Task<bool>>? _cleanupChecker;
     private readonly Func<GroupLifecycleScope, long, GroupLifecycleOperation, Guid>? _requestIdGenerator;
 
     public GroupDormancyWorker(
@@ -46,12 +49,18 @@ public sealed class GroupDormancyWorker : BackgroundService
         int batchSize = DefaultBatchSize,
         Func<int, CancellationToken, Task<IReadOnlyList<GroupLifecycleSnapshot>>>? candidateProvider = null,
         Func<GroupLifecycleScope, CancellationToken, Task<GroupMessageActivity?>>? activityProvider = null,
-        Func<GroupLifecycleScope, long, GroupLifecycleOperation, Guid>? requestIdGenerator = null)
+        Func<GroupLifecycleScope, long, GroupLifecycleOperation, Guid>? requestIdGenerator = null,
+        Func<GroupLifecycleScope, Guid, long, CancellationToken, Task<GroupLifecycleDecision>>? deletionAction = null,
+        Func<GroupLifecycleScope, CancellationToken, Task<bool>>? holdChecker = null,
+        Func<GroupLifecycleScope, CancellationToken, Task<bool>>? cleanupChecker = null)
         : this(coordinator, logger, clock, pollingInterval, batchSize,
             candidateProvider ?? (lifecycleRepository is not null ? (batch, ct) => lifecycleRepository.GetDormancyCandidatesAsync(batch, ct) : null),
             activityProvider ?? (lifecycleRepository is not null ? (group, ct) => lifecycleRepository.GetMessageActivityEvidenceAsync(group, ct) : null),
             (group, reqId, rev, ct) => (lifecycleRepository ?? throw new ArgumentNullException(nameof(lifecycleRepository))).ArchiveAsync(group, reqId, rev, ct),
-            requestIdGenerator)
+            requestIdGenerator,
+            deletionAction ?? (lifecycleRepository is not null ? (group, reqId, rev, ct) => lifecycleRepository.CompleteDeletionAsync(group, reqId, rev, ct) : null),
+            holdChecker,
+            cleanupChecker)
     {
     }
 
@@ -64,7 +73,10 @@ public sealed class GroupDormancyWorker : BackgroundService
         Func<int, CancellationToken, Task<IReadOnlyList<GroupLifecycleSnapshot>>>? candidateProvider = null,
         Func<GroupLifecycleScope, CancellationToken, Task<GroupMessageActivity?>>? activityProvider = null,
         Func<GroupLifecycleScope, Guid, long, CancellationToken, Task<GroupLifecycleDecision>>? archivalAction = null,
-        Func<GroupLifecycleScope, long, GroupLifecycleOperation, Guid>? requestIdGenerator = null)
+        Func<GroupLifecycleScope, long, GroupLifecycleOperation, Guid>? requestIdGenerator = null,
+        Func<GroupLifecycleScope, Guid, long, CancellationToken, Task<GroupLifecycleDecision>>? deletionAction = null,
+        Func<GroupLifecycleScope, CancellationToken, Task<bool>>? holdChecker = null,
+        Func<GroupLifecycleScope, CancellationToken, Task<bool>>? cleanupChecker = null)
     {
         _coordinator = coordinator ?? throw new ArgumentNullException(nameof(coordinator));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
@@ -74,6 +86,9 @@ public sealed class GroupDormancyWorker : BackgroundService
         _candidateProvider = candidateProvider;
         _activityProvider = activityProvider;
         _archivalAction = archivalAction;
+        _deletionAction = deletionAction;
+        _holdChecker = holdChecker;
+        _cleanupChecker = cleanupChecker;
         _requestIdGenerator = requestIdGenerator;
     }
 
@@ -241,8 +256,51 @@ public sealed class GroupDormancyWorker : BackgroundService
             }
             else if (candidate.State == GroupLifecycleState.Archived)
             {
-                var evaluation = _coordinator.Evaluate(candidate, qualifyingMessageCount: 0);
-                if (evaluation.Action != GroupDormancyAction.None)
+                var hasHold = _holdChecker is not null ? await _holdChecker(candidate.Group, cancellationToken) : false;
+                var hasCleanup = _cleanupChecker is not null ? await _cleanupChecker(candidate.Group, cancellationToken) : true;
+
+                var evaluation = _coordinator.Evaluate(candidate, qualifyingMessageCount: 0, hasAuthorizedHold: hasHold, hasCleanupAcceptance: hasCleanup);
+                if (evaluation.Action == GroupDormancyAction.PermanentlyDelete)
+                {
+                    if (_deletionAction is not null)
+                    {
+                        var requestId = _requestIdGenerator?.Invoke(candidate.Group, candidate.Revision, GroupLifecycleOperation.CompleteDeletion)
+                            ?? CreateStableRequestId(candidate.Group.GroupId, candidate.Group.Scope.Module, candidate.Revision, "complete_deletion");
+                        try
+                        {
+                            var decision = await _deletionAction(candidate.Group, requestId, candidate.Revision, cancellationToken);
+                            if (decision.Outcome == GroupLifecycleOutcome.Applied)
+                            {
+                                candidatesEvaluated++;
+                                _logger.LogInformation("Group {GroupId} successfully permanently deleted (Revision {Revision}).",
+                                    groupId, decision.Next?.Revision ?? (candidate.Revision + 1));
+                            }
+                            else if (decision.Outcome == GroupLifecycleOutcome.AlreadyApplied)
+                            {
+                                _logger.LogInformation("Group {GroupId} deletion request was already applied idempotently (Revision {Revision}).",
+                                    groupId, decision.Next?.Revision ?? candidate.Revision);
+                            }
+                            else
+                            {
+                                _logger.LogWarning("Permanent deletion for group {GroupId} not applied: {Outcome}", groupId, decision.Outcome);
+                            }
+                        }
+                        catch (OperationCanceledException)
+                        {
+                            throw;
+                        }
+                        catch (Exception ex)
+                        {
+                            _logger.LogError(ex, "Transactional failure during permanent deletion for group {GroupId}; fail-closed.", groupId);
+                        }
+                    }
+                    else
+                    {
+                        candidatesEvaluated++;
+                        _logger.LogInformation("Archived group {GroupId} evaluated for permanent deletion: {Reason}", groupId, evaluation.Reason);
+                    }
+                }
+                else if (evaluation.Action != GroupDormancyAction.None)
                 {
                     candidatesEvaluated++;
                     _logger.LogInformation("Archived group {GroupId} evaluated for lifecycle transition: {Action} ({Reason})",
@@ -260,9 +318,10 @@ public sealed class GroupDormancyWorker : BackgroundService
     public GroupDormancyEvaluationResult EvaluateGroup(
         GroupLifecycleSnapshot snapshot,
         int qualifyingMessages,
-        bool hasAuthorizedHold = false)
+        bool hasAuthorizedHold = false,
+        bool hasCleanupAcceptance = true)
     {
-        return _coordinator.Evaluate(snapshot, qualifyingMessages, hasAuthorizedHold);
+        return _coordinator.Evaluate(snapshot, qualifyingMessages, hasAuthorizedHold, hasCleanupAcceptance);
     }
 
     /// <summary>
