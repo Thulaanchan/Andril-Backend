@@ -1,14 +1,17 @@
 using System.Data.Common;
 using Andril.API.Authorization.Groups;
+using Andril.API.Integrations.Groups;
 using Andril.Common.Accounts.Onboarding;
 using Andril.Common.Accounts.Profiles;
 using Andril.Groups.Interfaces;
+using Andril.Groups.Lifecycle;
 using Andril.Groups.Services;
 using Andril.Persistence.DbContexts;
 using Andril.Persistence.Repositories.Groups;
 using Andril.Shared.Authentication;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Logging;
 using Npgsql;
 
 namespace Andril.API.Extensions;
@@ -60,6 +63,50 @@ public static class SharedGroupsRuntimeExtensions
         services.AddGroupActorContextServices();
         services.AddGroupDiscoveryServices();
         services.AddGroupPersonalParticipationServices();
+        services.TryAddSingleton<GroupDormancyCoordinator>();
+        services.TryAddScoped<IGroupLifecycleTransactionAuthority, UnavailableGroupLifecycleTransactionAuthority>();
+        services.TryAddScoped<IGroupMessageActivityAuthority, UnavailableGroupMessageActivityAuthority>();
+        services.TryAddScoped<PostgresGroupLifecycleRepository>();
+
+        if (configuration.GetValue<bool>("SharedGroups:EnableDormancyWorker"))
+        {
+            var pollingSeconds = configuration.GetValue<int?>("SharedGroups:DormancyWorker:PollingIntervalSeconds") ?? 3600;
+            var batchSize = configuration.GetValue<int?>("SharedGroups:DormancyWorker:BatchSize") ?? GroupDormancyWorker.DefaultBatchSize;
+
+            services.AddHostedService<GroupDormancyWorker>(provider =>
+            {
+                var coordinator = provider.GetRequiredService<GroupDormancyCoordinator>();
+                var logger = provider.GetRequiredService<ILogger<GroupDormancyWorker>>();
+                var clock = provider.GetService<TimeProvider>() ?? TimeProvider.System;
+                var scopeFactory = provider.GetRequiredService<IServiceScopeFactory>();
+
+                return new GroupDormancyWorker(
+                    coordinator,
+                    logger,
+                    clock,
+                    TimeSpan.FromSeconds(pollingSeconds),
+                    batchSize,
+                    candidateProvider: async (batch, ct) =>
+                    {
+                        await using var scope = scopeFactory.CreateAsyncScope();
+                        var repo = scope.ServiceProvider.GetRequiredService<PostgresGroupLifecycleRepository>();
+                        return await repo.GetDormancyCandidatesAsync(batch, ct);
+                    },
+                    activityProvider: async (group, ct) =>
+                    {
+                        await using var scope = scopeFactory.CreateAsyncScope();
+                        var repo = scope.ServiceProvider.GetRequiredService<PostgresGroupLifecycleRepository>();
+                        return await repo.GetMessageActivityEvidenceAsync(group, ct);
+                    },
+                    archivalAction: async (group, reqId, rev, ct) =>
+                    {
+                        await using var scope = scopeFactory.CreateAsyncScope();
+                        var repo = scope.ServiceProvider.GetRequiredService<PostgresGroupLifecycleRepository>();
+                        return await repo.ArchiveAsync(group, reqId, rev, ct);
+                    });
+            });
+        }
+
         services.AddHostedService<GroupsStartupCheck>();
         return services;
     }
