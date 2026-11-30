@@ -134,9 +134,9 @@ public sealed class SocialContextualRecommendationGenerator : IAiContextualRecom
         }
 
         var now = DateTimeOffset.UtcNow;
-        if (consent.GrantedAtUtc is { } grantedAt && (now < grantedAt || now >= grantedAt.AddMinutes(5)))
+        if (consent.GrantedAtUtc is not { } grantedAt || now < grantedAt || now >= AiContextualConsentPolicy.UnusedExpiresAt(grantedAt))
         {
-            throw new UnauthorizedAccessException("Consent grant has expired or is outside valid window.");
+            throw new UnauthorizedAccessException("Consent grant has expired or is outside valid canonical window.");
         }
 
         // Atomic single-use admission: transition GrantedUnused (2) -> Started (3) with unique attempt_id and exact revision matching
@@ -159,188 +159,221 @@ public sealed class SocialContextualRecommendationGenerator : IAiContextualRecom
             throw new UnauthorizedAccessException("Concurrent consent admission or revision mismatch.");
         }
 
-        var safetyDecision = await socialDb.Database.SqlQuery<string>($"""
-            SELECT decision AS "Value" FROM andril_social.social_safety_decision({actor.ModuleProfileId}, {actor.ModuleProfileId})
-            """).SingleOrDefaultAsync(cancellationToken);
-
-        if (string.IsNullOrWhiteSpace(safetyDecision) || !string.Equals(safetyDecision, "allowed", StringComparison.OrdinalIgnoreCase))
+        try
         {
-            throw new UnauthorizedAccessException("Social safety standing check denied contextual generation or missing safety evidence.");
-        }
+            var safetyDecision = await socialDb.Database.SqlQuery<string>($"""
+                SELECT decision AS "Value" FROM andril_social.social_safety_decision({actor.ModuleProfileId}, {actor.ModuleProfileId})
+                """).SingleOrDefaultAsync(cancellationToken);
 
-        // 4. Authorized Conversation Evidence (if scoped to conversation)
-        string? contextSummary = null;
-        Guid? partnerProfileId = null;
-        Guid? conversationId = null;
-
-        if (purpose.ScopeId == "current-conversation")
-        {
-            if (_conversationRepository is null)
+            if (string.IsNullOrWhiteSpace(safetyDecision) || !string.Equals(safetyDecision, "allowed", StringComparison.OrdinalIgnoreCase))
             {
-                throw new UnauthorizedAccessException("Conversation repository authority required for conversation-scoped contextual generation.");
+                throw new UnauthorizedAccessException("Social safety standing check denied contextual generation or missing safety evidence.");
             }
 
-            var conversations = await _conversationRepository.ListAsync(actor, limit: 1, cancellationToken);
-            if (conversations is null || conversations.Count == 0 || conversations[0].ConversationId == Guid.Empty)
+            // 4. Authorized Conversation Evidence (if scoped to conversation)
+            string? contextSummary = null;
+            Guid? partnerProfileId = null;
+            Guid? conversationId = null;
+
+            if (purpose.ScopeId == "current-conversation")
             {
-                throw new UnauthorizedAccessException("No authorized active conversation found for contextual generation.");
+                if (_conversationRepository is null)
+                {
+                    throw new UnauthorizedAccessException("Conversation repository authority required for conversation-scoped contextual generation.");
+                }
+
+                var conversations = await _conversationRepository.ListAsync(actor, limit: 1, cancellationToken);
+                if (conversations is null || conversations.Count == 0 || conversations[0].ConversationId == Guid.Empty)
+                {
+                    throw new UnauthorizedAccessException("No authorized active conversation found for contextual generation.");
+                }
+
+                var recentConversation = conversations[0];
+                conversationId = recentConversation.ConversationId;
+
+                // Reject missing or unmatched relationship evidence before retrieving conversation messages
+                var match = await socialDb.Database.SqlQuery<MatchPairRow>($"""
+                    SELECT first_profile_id AS "FirstProfileId", second_profile_id AS "SecondProfileId"
+                    FROM andril_social.social_matches
+                    WHERE id = {conversationId.Value} AND state = 1 AND revoked_at_utc IS NULL
+                      AND (first_profile_id = {actor.ModuleProfileId} OR second_profile_id = {actor.ModuleProfileId})
+                    """).FirstOrDefaultAsync(cancellationToken);
+
+                if (match is null)
+                {
+                    throw new UnauthorizedAccessException("Missing or unmatched relationship evidence for conversation context.");
+                }
+
+                var resolvedPartnerId = match.FirstProfileId == actor.ModuleProfileId
+                    ? match.SecondProfileId
+                    : match.FirstProfileId;
+
+                if (resolvedPartnerId == Guid.Empty || resolvedPartnerId == actor.ModuleProfileId)
+                {
+                    throw new UnauthorizedAccessException("Invalid conversation participant relationship.");
+                }
+
+                partnerProfileId = resolvedPartnerId;
+
+                // Verify no active bidirectional block between participants
+                var isBlocked = await socialDb.Database.SqlQuery<bool>($"""
+                    SELECT EXISTS (
+                        SELECT 1 FROM andril_social.social_profile_blocks
+                        WHERE (blocker_profile_id = {actor.ModuleProfileId} AND blocked_profile_id = {resolvedPartnerId})
+                           OR (blocker_profile_id = {resolvedPartnerId} AND blocked_profile_id = {actor.ModuleProfileId})
+                    ) AS "Value"
+                    """).SingleAsync(cancellationToken);
+
+                if (isBlocked)
+                {
+                    throw new UnauthorizedAccessException("Conversation participants have an active block relationship.");
+                }
+
+                // Verify partner reciprocal safety decision
+                var partnerSafety = await socialDb.Database.SqlQuery<string>($"""
+                    SELECT decision AS "Value"
+                    FROM andril_social.social_safety_decision({actor.ModuleProfileId}, {resolvedPartnerId})
+                    """).SingleOrDefaultAsync(cancellationToken);
+
+                if (string.IsNullOrWhiteSpace(partnerSafety) || !string.Equals(partnerSafety, "allowed", StringComparison.OrdinalIgnoreCase))
+                {
+                    throw new UnauthorizedAccessException("Relationship safety clearance failed for the selected conversation context.");
+                }
+
+                var recentMessages = await _conversationRepository.ReadRecentMessagesAsync(actor, conversationId.Value, limit: 3, cancellationToken);
+                if (recentMessages is not null && recentMessages.Count > 0)
+                {
+                    var summaries = new List<string>();
+                    foreach (var msg in recentMessages)
+                    {
+                        if (!string.IsNullOrWhiteSpace(msg.Text))
+                        {
+                            summaries.Add($"[{msg.Role}]: {msg.Text}");
+                        }
+                    }
+                    if (summaries.Count > 0)
+                    {
+                        contextSummary = string.Join(" | ", summaries);
+                    }
+                }
             }
 
-            var recentConversation = conversations[0];
-            conversationId = recentConversation.ConversationId;
+            cancellationToken.ThrowIfCancellationRequested();
 
-            // Reject missing or unmatched relationship evidence before retrieving conversation messages
-            var match = await socialDb.Database.SqlQuery<MatchPairRow>($"""
-                SELECT first_profile_id AS "FirstProfileId", second_profile_id AS "SecondProfileId"
-                FROM andril_social.social_matches
-                WHERE id = {conversationId.Value} AND state = 1 AND revoked_at_utc IS NULL
-                  AND (first_profile_id = {actor.ModuleProfileId} OR second_profile_id = {actor.ModuleProfileId})
-                """).FirstOrDefaultAsync(cancellationToken);
+            // 5. Approved Provider Dispatch Boundary
+            var promptText = contextSummary is not null
+                ? $"Contextual recommendation for purpose '{purpose.Id}' (version {purpose.Version}, scope '{purpose.ScopeId}') with authorized context: {contextSummary}"
+                : $"Contextual recommendation for purpose '{purpose.Id}' (version {purpose.Version}, scope '{purpose.ScopeId}')";
+            var prompt = new AiProviderPrompt(AiModule.Social, promptText);
 
-            if (match is null)
+            var response = await _responseProvider.GenerateAsync(prompt, cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
+
+            if (string.IsNullOrWhiteSpace(response.Text))
             {
-                throw new UnauthorizedAccessException("Missing or unmatched relationship evidence for conversation context.");
+                throw new InvalidOperationException("AI response provider returned empty content.");
             }
 
-            var resolvedPartnerId = match.FirstProfileId == actor.ModuleProfileId
-                ? match.SecondProfileId
-                : match.FirstProfileId;
-
-            if (resolvedPartnerId == Guid.Empty || resolvedPartnerId == actor.ModuleProfileId)
-            {
-                throw new UnauthorizedAccessException("Invalid conversation participant relationship.");
-            }
-
-            partnerProfileId = resolvedPartnerId;
-
-            // Verify no active bidirectional block between participants
-            var isBlocked = await socialDb.Database.SqlQuery<bool>($"""
+            // 6. Post-Generation Revalidation and Late-Result Suppression
+            // Revalidate durable consent was not withdrawn, revoked, or invalidated during generation
+            var consentStillValid = await socialDb.Database.SqlQuery<bool>($"""
                 SELECT EXISTS (
-                    SELECT 1 FROM andril_social.social_profile_blocks
-                    WHERE (blocker_profile_id = {actor.ModuleProfileId} AND blocked_profile_id = {resolvedPartnerId})
-                       OR (blocker_profile_id = {resolvedPartnerId} AND blocked_profile_id = {actor.ModuleProfileId})
+                    SELECT 1 FROM andril_social_ai.consents
+                    WHERE operation_id = {consent.OperationId}
+                      AND state = {(int)AiConsentState.Started}
+                      AND attempt_id = {attemptId}
+                      AND revision = {startedRevision}
                 ) AS "Value"
                 """).SingleAsync(cancellationToken);
 
-            if (isBlocked)
+            if (!consentStillValid)
             {
-                throw new UnauthorizedAccessException("Conversation participants have an active block relationship.");
+                throw new UnauthorizedAccessException("Contextual AI consent was revoked or invalidated during generation; result withheld.");
             }
 
-            // Verify partner reciprocal safety decision
-            var partnerSafety = await socialDb.Database.SqlQuery<string>($"""
-                SELECT decision AS "Value"
-                FROM andril_social.social_safety_decision({actor.ModuleProfileId}, {resolvedPartnerId})
+            // Revalidate account standing post-generation
+            var postOwnerState = await accountsDb.Database.SqlQuery<string>($"""
+                SELECT state AS "Value"
+                FROM andril_identity.account_owner_states
+                WHERE account_id = {actor.UserId}
+                """).FirstOrDefaultAsync(cancellationToken);
+
+            if (string.IsNullOrWhiteSpace(postOwnerState) || !string.Equals(postOwnerState, "Active", StringComparison.OrdinalIgnoreCase))
+            {
+                throw new UnauthorizedAccessException("Account standing changed during generation; result withheld.");
+            }
+
+            // Revalidate relationship standing if conversation scoped
+            if (conversationId is not null && partnerProfileId is not null)
+            {
+                var matchStillActive = await socialDb.Database.SqlQuery<bool>($"""
+                    SELECT EXISTS (
+                        SELECT 1 FROM andril_social.social_matches
+                        WHERE id = {conversationId.Value} AND state = 1 AND revoked_at_utc IS NULL
+                          AND (first_profile_id = {actor.ModuleProfileId} OR second_profile_id = {actor.ModuleProfileId})
+                    ) AS "Value"
+                    """).SingleAsync(cancellationToken);
+
+                if (!matchStillActive)
+                {
+                    throw new UnauthorizedAccessException("Conversation relationship was terminated during generation; result withheld.");
+                }
+            }
+
+            // Genuine safety moderation: revalidate self safety clearance post-generation
+            var postSafetyDecision = await socialDb.Database.SqlQuery<string>($"""
+                SELECT decision AS "Value" FROM andril_social.social_safety_decision({actor.ModuleProfileId}, {actor.ModuleProfileId})
                 """).SingleOrDefaultAsync(cancellationToken);
 
-            if (string.IsNullOrWhiteSpace(partnerSafety) || !string.Equals(partnerSafety, "allowed", StringComparison.OrdinalIgnoreCase))
+            if (string.IsNullOrWhiteSpace(postSafetyDecision) || !string.Equals(postSafetyDecision, "allowed", StringComparison.OrdinalIgnoreCase))
             {
-                throw new UnauthorizedAccessException("Relationship safety clearance failed for the selected conversation context.");
+                throw new UnauthorizedAccessException("Generated response withheld by safety moderation policy.");
             }
 
-            var recentMessages = await _conversationRepository.ReadRecentMessagesAsync(actor, conversationId.Value, limit: 3, cancellationToken);
-            if (recentMessages is not null && recentMessages.Count > 0)
-            {
-                var summaries = new List<string>();
-                foreach (var msg in recentMessages)
-                {
-                    if (!string.IsNullOrWhiteSpace(msg.Text))
-                    {
-                        summaries.Add($"[{msg.Role}]: {msg.Text}");
-                    }
-                }
-                if (summaries.Count > 0)
-                {
-                    contextSummary = string.Join(" | ", summaries);
-                }
-            }
-        }
-
-        cancellationToken.ThrowIfCancellationRequested();
-
-        // 5. Approved Provider Dispatch Boundary
-        var promptText = contextSummary is not null
-            ? $"Contextual recommendation for purpose '{purpose.Id}' (version {purpose.Version}, scope '{purpose.ScopeId}') with authorized context: {contextSummary}"
-            : $"Contextual recommendation for purpose '{purpose.Id}' (version {purpose.Version}, scope '{purpose.ScopeId}')";
-        var prompt = new AiProviderPrompt(AiModule.Social, promptText);
-
-        var response = await _responseProvider.GenerateAsync(prompt, cancellationToken);
-        cancellationToken.ThrowIfCancellationRequested();
-
-        if (string.IsNullOrWhiteSpace(response.Text))
-        {
-            throw new InvalidOperationException("AI response provider returned empty content.");
-        }
-
-        // 6. Post-Generation Revalidation and Late-Result Suppression
-        // Revalidate durable consent was not withdrawn, revoked, or invalidated during generation
-        var consentStillValid = await socialDb.Database.SqlQuery<bool>($"""
-            SELECT EXISTS (
-                SELECT 1 FROM andril_social_ai.consents
+            // Task 65: Transition consent from Started (3) to Completed (7) upon successful generation
+            // Strictly require successful atomic completion evidence (rows == 1) before result delivery
+            var completedRevision = Guid.NewGuid();
+            var completedRows = await socialDb.Database.ExecuteSqlInterpolatedAsync($"""
+                UPDATE andril_social_ai.consents
+                SET state = {(int)AiConsentState.Completed},
+                    revision = {completedRevision}
                 WHERE operation_id = {consent.OperationId}
                   AND state = {(int)AiConsentState.Started}
                   AND attempt_id = {attemptId}
                   AND revision = {startedRevision}
-            ) AS "Value"
-            """).SingleAsync(cancellationToken);
+                """, cancellationToken);
 
-        if (!consentStillValid)
-        {
-            throw new UnauthorizedAccessException("Contextual AI consent was revoked or invalidated during generation; result withheld.");
-        }
-
-        // Transition consent from Started (3) to Completed (7) upon successful generation
-        var completedRevision = Guid.NewGuid();
-        await socialDb.Database.ExecuteSqlInterpolatedAsync($"""
-            UPDATE andril_social_ai.consents
-            SET state = {(int)AiConsentState.Completed},
-                revision = {completedRevision}
-            WHERE operation_id = {consent.OperationId}
-              AND state = {(int)AiConsentState.Started}
-              AND attempt_id = {attemptId}
-              AND revision = {startedRevision}
-            """, cancellationToken);
-
-        // Revalidate account standing post-generation
-        var postOwnerState = await accountsDb.Database.SqlQuery<string>($"""
-            SELECT state AS "Value"
-            FROM andril_identity.account_owner_states
-            WHERE account_id = {actor.UserId}
-            """).FirstOrDefaultAsync(cancellationToken);
-
-        if (string.IsNullOrWhiteSpace(postOwnerState) || !string.Equals(postOwnerState, "Active", StringComparison.OrdinalIgnoreCase))
-        {
-            throw new UnauthorizedAccessException("Account standing changed during generation; result withheld.");
-        }
-
-        // Revalidate relationship standing if conversation scoped
-        if (conversationId is not null && partnerProfileId is not null)
-        {
-            var matchStillActive = await socialDb.Database.SqlQuery<bool>($"""
-                SELECT EXISTS (
-                    SELECT 1 FROM andril_social.social_matches
-                    WHERE id = {conversationId.Value} AND state = 1 AND revoked_at_utc IS NULL
-                      AND (first_profile_id = {actor.ModuleProfileId} OR second_profile_id = {actor.ModuleProfileId})
-                ) AS "Value"
-                """).SingleAsync(cancellationToken);
-
-            if (!matchStillActive)
+            if (completedRows != 1)
             {
-                throw new UnauthorizedAccessException("Conversation relationship was terminated during generation; result withheld.");
+                throw new UnauthorizedAccessException("Consent completion could not be committed atomically; result withheld.");
             }
+
+            return response.Text;
         }
-
-        // Genuine safety moderation: revalidate self safety clearance post-generation
-        var postSafetyDecision = await socialDb.Database.SqlQuery<string>($"""
-            SELECT decision AS "Value" FROM andril_social.social_safety_decision({actor.ModuleProfileId}, {actor.ModuleProfileId})
-            """).SingleOrDefaultAsync(cancellationToken);
-
-        if (string.IsNullOrWhiteSpace(postSafetyDecision) || !string.Equals(postSafetyDecision, "allowed", StringComparison.OrdinalIgnoreCase))
+        catch
         {
-            throw new UnauthorizedAccessException("Generated response withheld by safety moderation policy.");
-        }
+            // Task 67: On provider exception, cancellation, withdrawal or validation failure,
+            // transition consent from Started (3) to Failed (8) if still in Started state
+            try
+            {
+                var failedRevision = Guid.NewGuid();
+                await socialDb.Database.ExecuteSqlInterpolatedAsync($"""
+                    UPDATE andril_social_ai.consents
+                    SET state = {(int)AiConsentState.Failed},
+                        revision = {failedRevision}
+                    WHERE operation_id = {consent.OperationId}
+                      AND state = {(int)AiConsentState.Started}
+                      AND attempt_id = {attemptId}
+                      AND revision = {startedRevision}
+                    """, CancellationToken.None);
+            }
+            catch
+            {
+                // Preserve original exception
+            }
 
-        return response.Text;
+            throw;
+        }
     }
 
     private sealed class MatchPairRow
