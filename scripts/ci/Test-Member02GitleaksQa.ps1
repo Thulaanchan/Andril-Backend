@@ -5,11 +5,12 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot/Member02GitleaksQa.ps1"
 
-$testRoot = [IO.Directory]::CreateTempSubdirectory('andril-gitleaks-test-').FullName
+$testRoot = Join-Path ([IO.Path]::GetTempPath()) ('andril-gitleaks-test-' + [Guid]::NewGuid().ToString('N'))
+[IO.Directory]::CreateDirectory($testRoot) | Out-Null
 try {
     $manifest = Join-Path $testRoot 'manifest.json'
     $report = Join-Path $testRoot 'report.json'
-    $approved = @(Get-Content "$PSScriptRoot/member-02-gitleaks-dispositions.json" -Raw | ConvertFrom-Json -AsHashtable)
+    $approved = Read-QaJsonFile "$PSScriptRoot/member-02-gitleaks-dispositions.json"
     # Metadata-only fixtures use actual authorized identities; inventing a record
     # under either decision must now fail the exact complete-record policy.
     $entry = @{} + $approved[0]
@@ -70,11 +71,13 @@ try {
     $invalid = $false
     try { $null = Read-QaHistoryDispositions $manifest } catch { $invalid = $true }
     Assert-Result $invalid 'A duplicate disposition was accepted.'
-    Assert-Result ($approved.Count -eq 13) 'Unexpected approved inventory.'
-    $sec01 = @($approved | Where-Object decision -CEQ 'AND-M6-M2-PHASE05-SEC01-D01-D04-FINAL-ACCEPTANCE-20261129')
-    Assert-Result ($sec01.Count -eq 2 -and $sec01[0].line -eq 83 -and $sec01[1].line -eq 124) 'SEC01 inventory changed.'
+    Assert-Result ($approved.Count -eq 16) 'Unexpected approved inventory.'
+    $catalogue = @($approved | Where-Object decision -CEQ 'AND-M6-M1-M2-M3-CATALOGUE-SEC06-FULL-AUTHORIZATION-20261130')
+    $expectedCatalogue = @('3238d4d28fc51eaebc9ba56443fe1d2e2abfb661:contracts/flutter/learning_catalogue_v1.g.dart:generic-api-key:2', '7acf83120a1b2bfcfc2f0e7e786c0680f6584d35:contracts/flutter/learning_catalogue_v1.g.dart:generic-api-key:2', 'f8f30f25cbb2501760d51e3b2a4941b9a4b45b2b:contracts/flutter/learning_catalogue_v1.g.dart:generic-api-key:2')
+    Assert-Result ($catalogue.Count -eq 3 -and (@($catalogue.fingerprint | Sort-Object) -join "`n") -ceq (@($expectedCatalogue | Sort-Object) -join "`n")) 'Catalogue fingerprint inventory changed.'
+    Assert-Result (@($approved | Where-Object fingerprint -Like '078e26a4fcd3185d9e0cbbd70cbb023b85ef76d2:*').Count -eq 0) 'F01 must not have a disposition.'
     Assert-Result (@($approved | Where-Object decision -CEQ 'AND-M5-M2-M6-FIX03-FINAL-AUTH-20261128').Count -eq 11) 'FIX03 inventory changed.'
-    foreach ($record in @($approved[0], $sec01[0], $sec01[1])) {
+    foreach ($record in @($approved[0], $catalogue[0], $catalogue[1])) {
         foreach ($field in @('commit', 'introducingCommit', 'rule', 'path', 'line', 'endLine', 'startColumn', 'endColumn', 'fingerprint', 'classification', 'evidence', 'decision')) {
             $changed = @{} + $record
             if ($field -in @('line', 'endLine', 'startColumn', 'endColumn')) { $changed[$field]++ }
@@ -93,14 +96,14 @@ try {
     $allDispositions = Read-QaHistoryDispositions $manifest
     Write-TestArray $allFindings $report
     $result = Get-QaGitleaksResult git 42 $report $allDispositions
-    Assert-Result ($result.status -ceq 'passed' -and $result.acceptedHistory -eq 13 -and $result.missingDispositions -eq 0) 'Thirteen exact records did not pass.'
-    Write-TestArray @($allFindings[0..11]) $report
+    Assert-Result ($result.status -ceq 'passed' -and $result.acceptedHistory -eq 16 -and $result.missingDispositions -eq 0) 'Sixteen exact records did not pass.'
+    Write-TestArray @($allFindings[0..14]) $report
     Assert-Result ((Get-QaGitleaksResult git 42 $report $allDispositions).missingDispositions -eq 1) 'Missing expected occurrence was accepted.'
-    Write-TestArray @($approved[0..11]) $manifest
+    Write-TestArray @($approved[0..14]) $manifest
     $incomplete = Read-QaHistoryDispositions $manifest
     Write-TestArray $allFindings $report
     Assert-Result ((Get-QaGitleaksResult git 42 $report $incomplete).unresolvedHistory -eq 1) 'Missing expected disposition was accepted.'
-    foreach ($record in $sec01) {
+    foreach ($record in $catalogue) {
         $unknown = @{} + $record
         $unknown.commit = '0123456789abcdef0123456789abcdef01234567'
         $unknown.introducingCommit = $unknown.commit
@@ -113,7 +116,7 @@ try {
             Assert-Result $invalid 'An additional fingerprint or unauthorized decision was accepted.'
         }
     }
-    Write-Host 'Gitleaks disposition verifier tests passed (existing cases plus exact thirteen-record authorization and SEC01 negative controls).'
+    Write-Host 'Gitleaks disposition verifier tests passed (existing cases plus exact sixteen-record authorization and Catalogue fingerprint negative controls).'
 } finally {
     Remove-Item -LiteralPath $report, $manifest -ErrorAction SilentlyContinue
     [IO.Directory]::Delete($testRoot)
