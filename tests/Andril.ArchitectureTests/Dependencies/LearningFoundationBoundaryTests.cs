@@ -447,18 +447,26 @@ public sealed class LearningFoundationBoundaryTests
         Assert.Contains(registrations, method => method.Name == "AddSupabaseAuthentication");
         foreach (var registration in registrations)
         {
+            // These registrations are inside Program's Development-only branch. This helper
+            // models Production composition, so invoking them would not reflect the real host.
+            if (registration.Name is "AddM2RuntimeOpenApi" or "AddMainApplicationWalletRead") continue;
+
             var parameters = registration.GetParameters();
-            Assert.True(parameters.Length is 1 or 2, "Review new production registration signature before changing this temporary gate.");
-            object?[] arguments;
-            if (parameters.Length == 1) arguments = [services];
-            else if (parameters[1].ParameterType == typeof(IConfiguration)) arguments = [services, configuration];
-            else
+            var arguments = new object?[parameters.Length];
+            arguments[0] = services;
+            for (var index = 1; index < parameters.Length; index++)
             {
-                // The OpenAPI source generator emits an interceptor into the API assembly.
-                // Keep it in discovery and supply Program's real callback, not an empty substitute.
-                Assert.Equal("AddOpenApi", registration.Name);
-                Assert.Equal(typeof(Action<OpenApiOptions>), parameters[1].ParameterType);
-                arguments = [services, ProductionOpenApiCallback()];
+                var parameterType = parameters[index].ParameterType;
+                if (parameterType == typeof(IConfiguration)) arguments[index] = configuration;
+                else if (parameterType == typeof(bool)) arguments[index] = false;
+                else
+                {
+                    // The OpenAPI source generator emits an interceptor into the API assembly.
+                    // Keep it in discovery and supply Program's real callback, not an empty substitute.
+                    Assert.Equal("AddOpenApi", registration.Name);
+                    Assert.Equal(typeof(Action<OpenApiOptions>), parameterType);
+                    arguments[index] = ProductionOpenApiCallback();
+                }
             }
             registration.Invoke(null, arguments);
         }

@@ -12,7 +12,8 @@ public interface ISupabaseUserVerifier
     Task<SupabaseUserVerification> VerifyAsync(Guid subject, string accessToken, CancellationToken cancellationToken);
 }
 
-public sealed class SupabaseUserVerifier(HttpClient http, IConfiguration configuration, TimeProvider clock) : ISupabaseUserVerifier
+public sealed class SupabaseUserVerifier(HttpClient http, IConfiguration configuration, TimeProvider clock,
+    Microsoft.AspNetCore.Hosting.IWebHostEnvironment? environment = null) : ISupabaseUserVerifier
 {
     public async Task<SupabaseUserVerification> VerifyAsync(Guid subject, string accessToken, CancellationToken cancellationToken)
     {
@@ -20,13 +21,14 @@ public sealed class SupabaseUserVerifier(HttpClient http, IConfiguration configu
         var settings = configuration.GetSection("SupabaseAuth").Get<SupabaseAuthOptions>() ?? new();
         var publicKey = configuration["SupabaseIdentity:PublishableKey"];
         // Only the non-secret publishable key is supported; no admin/service-role key is needed.
-        if (!settings.TryGetIssuer(out var issuer) || publicKey is null
+        var loopbackQa = environment?.IsDevelopment() == true && settings.AllowLoopbackQaIssuer;
+        if (!settings.TryGetIssuer(out var issuer, environment?.IsDevelopment() == true) || publicKey is null
             || !publicKey.StartsWith("sb_publishable_", StringComparison.Ordinal) || publicKey.Length <= 15
             || publicKey.Any(char.IsWhiteSpace) || publicKey.Any(char.IsControl))
             return SupabaseUserVerification.Unavailable;
         try
         {
-            using var request = new HttpRequestMessage(HttpMethod.Get, issuer + "/user");
+            using var request = new HttpRequestMessage(HttpMethod.Get, SupabaseAuthOptions.AuthEndpoint(issuer, "/user", loopbackQa));
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
             request.Headers.Add("apikey", publicKey);
             request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
