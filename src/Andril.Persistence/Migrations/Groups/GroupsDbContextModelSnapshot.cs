@@ -150,6 +150,76 @@ namespace Andril.Persistence.Migrations.Groups
                         });
                 });
 
+            modelBuilder.Entity("Andril.Persistence.DbContexts.GroupLifecycleReceiptRecord", b =>
+                {
+                    b.Property<Guid>("GroupId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("group_id");
+
+                    b.Property<string>("Module")
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)")
+                        .HasColumnName("module");
+
+                    b.Property<Guid>("RequestId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("request_id");
+
+                    b.Property<Guid?>("ActivityEvidenceId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("activity_evidence_id");
+
+                    b.Property<DateTimeOffset?>("ArchivedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("archived_at_utc");
+
+                    b.Property<Guid?>("CleanupReceiptId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("cleanup_receipt_id");
+
+                    b.Property<DateTimeOffset?>("DeletedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("deleted_at_utc");
+
+                    b.Property<Guid>("EvidenceId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("evidence_id");
+
+                    b.Property<long>("ExpectedRevision")
+                        .HasColumnType("bigint")
+                        .HasColumnName("expected_revision");
+
+                    b.Property<int>("Operation")
+                        .HasColumnType("integer")
+                        .HasColumnName("operation");
+
+                    b.Property<DateTimeOffset>("RecordedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("recorded_at_utc");
+
+                    b.Property<DateTimeOffset?>("RecoveryExpiresAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("recovery_expires_at_utc");
+
+                    b.Property<long>("Revision")
+                        .HasColumnType("bigint")
+                        .HasColumnName("revision");
+
+                    b.Property<int>("State")
+                        .HasColumnType("integer")
+                        .HasColumnName("state");
+
+                    b.HasKey("GroupId", "Module", "RequestId");
+
+                    b.HasIndex("GroupId", "Module", "Revision")
+                        .IsUnique();
+
+                    b.ToTable("lifecycle_receipts", "andril_groups", t =>
+                        {
+                            t.HasCheckConstraint("ck_group_lifecycle_receipt", "request_id <> '00000000-0000-0000-0000-000000000000'::uuid\nAND evidence_id <> '00000000-0000-0000-0000-000000000000'::uuid\nAND expected_revision > 0 AND revision > expected_revision AND revision - expected_revision = 1\nAND operation IN (1,2,3) AND state IN (1,2,3) AND isfinite(recorded_at_utc)\nAND (activity_evidence_id IS NULL OR activity_evidence_id <> '00000000-0000-0000-0000-000000000000'::uuid)\nAND (cleanup_receipt_id IS NULL OR cleanup_receipt_id <> '00000000-0000-0000-0000-000000000000'::uuid)");
+                        });
+                });
+
             modelBuilder.Entity("Andril.Persistence.DbContexts.GroupMembershipRecord", b =>
                 {
                     b.Property<Guid>("GroupId")
@@ -194,9 +264,17 @@ namespace Andril.Persistence.Migrations.Groups
                         .HasColumnType("character varying(16)")
                         .HasColumnName("module");
 
+                    b.Property<DateTimeOffset?>("ArchivedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("archived_at_utc");
+
                     b.Property<Guid>("CreatorProfileId")
                         .HasColumnType("uuid")
                         .HasColumnName("creator_profile_id");
+
+                    b.Property<DateTimeOffset?>("DeletedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("deleted_at_utc");
 
                     b.Property<string>("Description")
                         .HasMaxLength(2000)
@@ -225,6 +303,10 @@ namespace Andril.Persistence.Migrations.Groups
                         .HasColumnType("character varying(160)")
                         .HasColumnName("name");
 
+                    b.Property<DateTimeOffset?>("RecoveryExpiresAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("recovery_expires_at_utc");
+
                     b.Property<long>("Revision")
                         .IsConcurrencyToken()
                         .HasColumnType("bigint")
@@ -246,6 +328,8 @@ namespace Andril.Persistence.Migrations.Groups
                     b.ToTable("groups", "andril_groups", t =>
                         {
                             t.HasCheckConstraint("ck_groups_identity", "id <> '00000000-0000-0000-0000-000000000000'::uuid");
+
+                            t.HasCheckConstraint("ck_groups_lifecycle", "(archived_at_utc IS NULL AND recovery_expires_at_utc IS NULL AND deleted_at_utc IS NULL)\nOR (NOT is_active AND archived_at_utc IS NOT NULL AND isfinite(archived_at_utc)\n    AND recovery_expires_at_utc IS NOT NULL AND isfinite(recovery_expires_at_utc)\n    AND recovery_expires_at_utc = archived_at_utc + interval '720 hours'\n    AND (deleted_at_utc IS NULL OR (isfinite(deleted_at_utc) AND deleted_at_utc > recovery_expires_at_utc)))");
 
                             t.HasCheckConstraint("ck_groups_module_kind", "(module, kind) IN (('learning', 1), ('hobbies', 2), ('social', 3))");
 
@@ -276,6 +360,15 @@ namespace Andril.Persistence.Migrations.Groups
                 });
 
             modelBuilder.Entity("Andril.Persistence.DbContexts.GroupJoinRequestRecord", b =>
+                {
+                    b.HasOne("Andril.Persistence.DbContexts.GroupRecord", null)
+                        .WithMany()
+                        .HasForeignKey("GroupId", "Module")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Andril.Persistence.DbContexts.GroupLifecycleReceiptRecord", b =>
                 {
                     b.HasOne("Andril.Persistence.DbContexts.GroupRecord", null)
                         .WithMany()

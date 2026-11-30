@@ -9,7 +9,7 @@ public sealed class ConfirmedAccountIdentityMiddleware(RequestDelegate next)
     public async Task InvokeAsync(HttpContext context, ISupabaseUserVerifier verifier, IProblemDetailsService problems)
     {
         // Other members' routes retain their existing authorization behavior.
-        if (!IdentityProtectedRoutes.Contains(context.Request.Path)
+        if (!IdentityProtectedRoutes.Contains(context)
             || VerifiedUserSubject.GetId(context.User) is not Guid subject)
         {
             await next(context);

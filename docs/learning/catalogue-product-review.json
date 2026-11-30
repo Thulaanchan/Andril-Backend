@@ -1,0 +1,17 @@
+{
+  "decision": "DEC-M1-CAT-01",
+  "authorizationReference": "AND-M5-M1-CATALOGUE-AUTH-20261129",
+  "status": "Awaiting Product catalogue content review; not a runtime publication",
+  "productionSeed": false,
+  "approvalReference": null,
+  "publicationRevision": null,
+  "categories": [],
+  "skills": [],
+  "reviewRequirements": [
+    "Product supplies and approves the initial category IDs/names and skill IDs/category IDs/names/statuses.",
+    "Keep stable IDs on rename; do not remap historical selections for retirement, merge or supersession.",
+    "Record the exact approved publication reference before curation.",
+    "M6 binds current administrator curation authority and coordinated revocation; no default administrator grant.",
+    "M2 reviews the additive Learning catalogue migration, resource fence and narrow runtime grants before deployment."
+  ]
+}

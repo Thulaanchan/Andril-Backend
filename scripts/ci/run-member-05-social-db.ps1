@@ -16,8 +16,24 @@ $social = @(Get-Content -LiteralPath $socialManifest | Where-Object { $_ -ne '' 
 $groups = @(Get-Content -LiteralPath $groupsManifest | Where-Object { $_ -ne '' })
 $functionalManifest = Join-Path $PSScriptRoot 'member-05-final-functional-required-db-tests.txt'
 $functional = @(Get-Content -LiteralPath $functionalManifest | Where-Object { $_ -ne '' })
-$expected = $social + $groups + $functional
-if ($social.Count -ne 52 -or $groups.Count -ne 27 -or $functional.Count -eq 0 -or @($expected | Sort-Object -Unique).Count -ne $expected.Count -or
+$runtimeManifest = Join-Path $PSScriptRoot 'member-05-runtime-required-db-tests.txt'
+$runtime = @(Get-Content -LiteralPath $runtimeManifest | Where-Object { $_ -ne '' })
+$learningManifest = Join-Path $PSScriptRoot 'member-01-learning-eligibility-required-db-tests.txt'
+$learning = @(Get-Content -LiteralPath $learningManifest | Where-Object { $_ -ne '' })
+$cvManifest = Join-Path $PSScriptRoot 'member-01-learning-private-cv-required-db-tests.txt'
+$cv = @(Get-Content -LiteralPath $cvManifest | Where-Object { $_ -ne '' })
+$documentsManifest = Join-Path $PSScriptRoot 'member-01-learning-private-documents-required-db-tests.txt'
+$documents = @(Get-Content -LiteralPath $documentsManifest | Where-Object { $_ -ne '' })
+$ownerManifest = Join-Path $PSScriptRoot 'member-01-learning-owner-activities-required-db-tests.txt'
+$owner = @(Get-Content -LiteralPath $ownerManifest | Where-Object { $_ -ne '' })
+$xp = @(Get-Content -LiteralPath (Join-Path $PSScriptRoot 'member-01-learning-xp-read-required-db-tests.txt') | Where-Object { $_ -ne '' })
+$mentorship = @(Get-Content -LiteralPath (Join-Path $PSScriptRoot 'member-01-learning-mentorship-required-db-tests.txt') | Where-Object { $_ -ne '' })
+$peers = @(Get-Content -LiteralPath (Join-Path $PSScriptRoot 'member-01-learning-peer-activities-required-db-tests.txt') | Where-Object { $_ -ne '' })
+$publications = @(Get-Content -LiteralPath (Join-Path $PSScriptRoot 'member-01-learning-publications-required-db-tests.txt') | Where-Object { $_ -ne '' })
+$catalogue = @(Get-Content -LiteralPath (Join-Path $PSScriptRoot 'member-01-learning-catalogue-required-db-tests.txt') | Where-Object { $_ -ne '' })
+$lifecycle = @(Get-Content -LiteralPath (Join-Path $PSScriptRoot 'member-05-group-lifecycle-required-db-tests.txt') | Where-Object { $_ -ne '' })
+$expected = $lifecycle + $social + $groups + $functional + $runtime + $learning + $cv + $documents + $owner + $xp + $mentorship + $peers + $publications + $catalogue
+if ($lifecycle.Count -ne 2 -or $social.Count -ne 52 -or $groups.Count -ne 27 -or $functional.Count -ne 13 -or $runtime.Count -eq 0 -or $learning.Count -ne 15 -or $cv.Count -ne 14 -or $documents.Count -ne 9 -or $owner.Count -ne 8 -or $xp.Count -ne 7 -or $mentorship.Count -ne 2 -or $peers.Count -ne 18 -or $publications.Count -ne 9 -or $catalogue.Count -ne 13 -or @($expected | Sort-Object -Unique).Count -ne $expected.Count -or
     @($expected | Where-Object { $_ -cnotmatch '^Andril\.IntegrationTests\.Database\.[A-Za-z0-9_]+\.[A-Za-z0-9_]+$' }).Count -ne 0) {
     throw 'The Member-05 acceptance manifests are incomplete, invalid, or contain duplicates.'
 }
@@ -44,3 +60,6 @@ if ($mismatch -or $observed.Count -ne $expected.Count -or [int]$counters.total -
 Write-Output "Verified $($social.Count) exact Social PostgreSQL tests with zero skips. Results $trx"
 Write-Output "Verified $($groups.Count) exact Shared Groups PostgreSQL tests with zero skips. Results $trx"
 Write-Output "Verified $($functional.Count) exact Final Functional PostgreSQL tests with zero skips. Results $trx"
+Write-Output "Verified $($runtime.Count) exact Runtime Integration PostgreSQL tests with zero skips. Results $trx"
+
+Write-Output "Verified $($lifecycle.Count) exact Group Lifecycle PostgreSQL tests with zero skips. Results $trx"

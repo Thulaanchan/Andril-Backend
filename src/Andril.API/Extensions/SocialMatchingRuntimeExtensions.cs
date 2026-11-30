@@ -4,7 +4,9 @@ using Andril.Common.Accounts.Onboarding;
 using Andril.Persistence.DbContexts;
 using Andril.Persistence.Repositories.Social;
 using Andril.Shared.Authentication;
+using Andril.Shared.Contracts;
 using Andril.Social.Interfaces;
+using Andril.Social.Services;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Npgsql;
@@ -58,19 +60,30 @@ public static class SocialMatchingRuntimeExtensions
             provider.GetService<SocialLocationSettings>(), provider.GetRequiredService<TimeProvider>()));
         services.TryAddScoped<ISocialDiscoveryEvidenceProvider>(provider => provider.GetRequiredService<PostgresSocialMatchingEvidenceProvider>());
         services.TryAddScoped<ISocialRelationshipEvidenceProvider>(provider => provider.GetRequiredService<PostgresSocialMatchingEvidenceProvider>());
-        services.TryAddScoped<ISocialRelationshipTransactionRepository>(provider => new PostgresSocialRelationshipTransactionRepository(
+        services.TryAddScoped(provider => new PostgresSocialRelationshipTransactionRepository(
             provider.GetRequiredService<AccountsDbContext>(), provider.GetRequiredService<DbContextOptions<SocialDbContext>>(),
             provider.GetRequiredService<ICurrentUser>(), runtimeRole));
+        services.TryAddScoped<ISocialRelationshipTransactionRepository>(provider => provider.GetRequiredService<PostgresSocialRelationshipTransactionRepository>());
+        services.TryAddScoped<ISocialRelationshipListRepository>(provider => provider.GetRequiredService<PostgresSocialRelationshipTransactionRepository>());
+        services.TryAddScoped<SocialRelationshipListAccessService>();
+        var receivedLikes = configuration.GetValue<bool>("SocialMatching:EnableReceivedLikes");
+        if (receivedLikes)
+        {
+            services.TryAddScoped<ISocialReceivedLikesRepository>(provider =>
+                provider.GetRequiredService<PostgresSocialRelationshipTransactionRepository>());
+            services.TryAddScoped<SocialReceivedLikesAccessService>();
+        }
         services.TryAddScoped(provider => new PostgresSocialSafetyRepository(provider.GetRequiredService<DbContextOptions<SocialDbContext>>(),
             provider.GetRequiredService<ICurrentUser>(), provider.GetRequiredService<IOnboardingIdentity>(), runtimeRole));
         services.TryAddScoped<ISocialDiscoveryAccessService, SocialDiscoveryAccessService>();
         services.AddSocialRelationshipServices();
-        services.AddSingleton(new MatchingRuntime(runtimeRole, distances, interestSelections, personality));
+        services.TryAddScoped<IChatMatchAuthorizationVerifier, ChatMatchAuthorizationVerifier>();
+        services.AddSingleton(new MatchingRuntime(runtimeRole, distances, interestSelections, personality, receivedLikes));
         services.AddHostedService<MatchingStartupCheck>();
         return services;
     }
 
-    private sealed record MatchingRuntime(string Role, bool Distances, bool Interests, bool Personality);
+    private sealed record MatchingRuntime(string Role, bool Distances, bool Interests, bool Personality, bool ReceivedLikes);
 
     private sealed class MatchingStartupCheck(IServiceScopeFactory serviceScopes, MatchingRuntime runtime) : IHostedService
     {
@@ -158,6 +171,24 @@ public static class SocialMatchingRuntimeExtensions
                     FROM pg_roles WHERE rolname = current_user
                     """).SingleAsync(cancellationToken);
                 if (!ready) throw new InvalidOperationException("Social matching database privileges are invalid.");
+                if (runtime.ReceivedLikes)
+                {
+                    var disclosureReady = await database.Database.SqlQuery<bool>($"""
+                        SELECT NOT EXISTS (SELECT FROM unnest(ARRAY[
+                            'andril_social.acknowledge_received_like_disclosure(uuid,text,boolean)',
+                            'andril_social.authorize_received_like(uuid,uuid,uuid,text)',
+                            'andril_social.read_received_likes(uuid,timestamp with time zone,uuid,integer)'
+                        ]) signature WHERE NOT coalesce(has_function_privilege(to_regprocedure(signature),'EXECUTE'),false))
+                        AND NOT EXISTS (SELECT FROM unnest(ARRAY[
+                            'andril_social.received_like_legacy_pairs','andril_social.social_pass_history',
+                            'andril_social.social_disclosure_acknowledgements','andril_social.social_interest_disclosures'
+                        ]) name LEFT JOIN pg_class r ON r.oid=to_regclass(name)
+                            WHERE r.oid IS NULL OR NOT row_security_active(r.oid) OR pg_has_role(current_user,r.relowner,'MEMBER')
+                                OR has_any_column_privilege(r.oid,'SELECT,INSERT,UPDATE,REFERENCES')
+                                OR has_table_privilege(r.oid,'DELETE,TRUNCATE')) AS "Value"
+                        """).SingleAsync(cancellationToken);
+                    if (!disclosureReady) throw new InvalidOperationException("Received Likes database privileges are invalid.");
+                }
                 await transaction.RollbackAsync(cancellationToken);
             }
             catch (Exception error) when (error is DbException or TimeoutException or InvalidOperationException { InnerException: DbException or TimeoutException })

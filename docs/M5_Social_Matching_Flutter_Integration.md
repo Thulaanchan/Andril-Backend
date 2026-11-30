@@ -102,3 +102,51 @@ The operator provisioning function belongs to a separately authorized database r
 ## Contextual AI consent availability
 
 There are no active Social contextual AI consent or generation HTTP operations. Internal PostgreSQL verification covers scoped consent and module-epoch revocation. Flutter should leave contextual AI controls unavailable until authoritative login/logout and conversation evidence, explicit interaction evidence, privacy, quota, budget and late-reply enforcement are integrated. [Runtime dependencies](M5_Social_Contextual_AI_Runtime_Readiness.md)
+
+The [runtime integration matrix](M5_Runtime_API_Acceptance.md) records the supported Social and Group operations verified together. Flutter should leave Contextual AI consent, generation, chat and call actions unavailable for this API surface. The existing starter selection endpoint has no module-switch or durable session-revocation contract.
+
+## Likes and Connections
+
+All three list routes require the caller’s confirmed bearer identity and current adult, active, opted-in Social profile. Use the same Authorization header as Explore. The server resolves the caller's profile from identity.
+
+| Flutter screen | Route | Item fields |
+| --- | --- | --- |
+| Sent Likes | `GET /api/v1/social/relationships/sent-likes` | `profileId`, `displayName`, `likedAtUtc` |
+| Received Likes | `GET /api/v1/social/relationships/received-likes` | `profileId`, `displayName`, `likedAtUtc` |
+| Mutual Connections | `GET /api/v1/social/relationships/mutual-connections` | `profileId`, `displayName`, `matchId`, `matchedAtUtc` |
+
+A successful page is `{"items":[],"nextCursor":null}` when empty. Omit the cursor for the first page. Send `limit` from 1 to 50, or omit it for 20. The server orders by recorded time descending and uses the peer profile ID as a stable tie-breaker. When `nextCursor` is a string, pass it unchanged as `cursor` on the same route. Stop when it is null. Pages reflect current authority at the time of each read. Refresh from the first page after a relationship action or a change to the signed-in profile.
+
+| HTTP status | Flutter behavior |
+| --- | --- |
+| 200 | Render the current page or empty state |
+| 400 | Reset malformed pagination and request the first page |
+| 401 | Refresh authentication or return to sign-in |
+| 403 | Treat Social profile access as unavailable |
+| 503 | Show a retryable service-unavailable state |
+
+Responses use `Cache-Control: no-store`. Sent Likes shows the caller’s own positive decisions and conveys no peer response. Blocked, restricted or otherwise ineligible peers are omitted without a reason. Mutual Connections returns active committed matches only and carries no permission for chat, calls or AI. List responses contain no questionnaire answers, location evidence or Accounts identifiers.
+
+## Received Likes and explicit sender acknowledgement
+
+Decision [AND-M5-LEAD-RECEIVED-LIKES-20261129-01](M5_Received_Likes_Disclosure_Decision.md) authorizes eligible Free and Premium recipients equally. The two new operations require `SocialMatching:EnableReceivedLikes=true` together with verified Social persistence and restricted database privileges. Deployments that have not enabled and accepted this configuration must keep the screen unavailable. The configured M5 surface adds two operations to the existing 37; development deployment acceptance is recorded separately.
+
+Before offering a disclosable positive like, show this notice and require an explicit affirmative action:
+
+> Your new positive likes can be visible to their recipients when you explicitly authorize disclosure.
+
+Send `POST /api/v1/social/relationships/disclosure-acknowledgements` with:
+
+```json
+{"policyVersion":"AND-M5-LEAD-RECEIVED-LIKES-20261129-01","acknowledged":true}
+```
+
+The `200` response contains `acknowledgementId`, `policyVersion`, server-controlled UTC `acknowledgedAtUtc` and `notice`. Bind locally held evidence to the signed-in Social profile and current policy. Clear it on sign-out or module change. Never infer acknowledgement from a subscription, an existing like, a page visit or previous terms acceptance.
+
+For a genuinely new positive decision, send the existing `POST /api/v1/social/relationships/interest` fields `targetProfileId` and `isPositive:true` together with `disclosureAcknowledgementId` from that response and `disclosurePolicyVersion` equal to the current policy. Both disclosure fields are required together and cannot accompany a negative decision. Legacy requests without these fields retain their existing confidential behavior, even when the sender previously acknowledged. The write response still describes only the caller's own outcome; a unilateral like grants no match, chat or call authority.
+
+Acknowledgement alone never unlocks historical likes. An already positive confidential decision cannot be upgraded by resubmitting it with acknowledgement evidence. Do not automatically replay historical or failed writes to populate the recipient screen. Reject obsolete, missing or foreign evidence; obtain fresh acknowledgement after an eligibility epoch changes rather than reusing an invalidated receipt.
+
+`GET /api/v1/social/relationships/received-likes` uses the pagination and status handling above and returns `items` with only `profileId`, `displayName` and `likedAtUtc`, plus `nextCursor`. Received Likes cursors belong to this route and cannot be reused on Sent Likes or Mutual Connections. The recipient scope is resolved server-side; the client supplies no owner identity. Responses use `Cache-Control: private, no-store`.
+
+Only current, explicitly authorized positives appear. Historical confidential likes, negatives, profiles previously passed by the recipient, active mutual connections and blocked, restricted, inactive or otherwise ineligible participants are excluded without a reason. Unknown overwritten historical pass evidence fails closed. Blocking/unblocking, restriction removal or module reactivation cannot resurrect stale disclosure authority. Refresh on safety or lifecycle changes and clear cached cards when access is denied. Received Likes never authorizes another module, AI, chat or calls.

@@ -74,7 +74,7 @@ public sealed class SharedGroupsRuntimePostgresTests
     }
 }
 
-internal sealed class SharedGroupsHttpHost(SharedGroupsDatabase store, bool enabled = true, bool hobbies = false, bool social = true, bool learning = true)
+internal sealed class SharedGroupsHttpHost(SharedGroupsDatabase store, bool enabled = true, bool hobbies = false, bool social = true, bool learning = true, bool learningClassrooms = false, bool learningPrivateCv = false, string? learningPortfolioRole = null, string? learningDiaryRole = null, string? learningOwnerActivitiesRole = null, string? learningXpReadRole = null, string? learningPeerRole = null, string? learningPublicationRole = null,string? learningImportRole=null,string? learningSetupReadRole=null,string? learningCatalogueRole=null,string? learningHomeRole=null,string? learningSetupWriteRole=null)
     : WebApplicationFactory<Program>
 {
     protected override IHost CreateHost(IHostBuilder builder)
@@ -82,6 +82,31 @@ internal sealed class SharedGroupsHttpHost(SharedGroupsDatabase store, bool enab
         var settings = new Dictionary<string, string?>
         {
             ["SharedGroups:EnablePersistence"] = enabled.ToString(),
+            ["Learning:Classrooms:Enabled"] = learningClassrooms.ToString(),
+            ["Learning:PrivateCv:Enabled"] = learningPrivateCv.ToString(),
+            ["Learning:PrivateCv:RuntimeRole"] = store.Role,
+            ["Learning:PrivatePortfolios:Enabled"] = (learningPortfolioRole is not null).ToString(),
+            ["Learning:PrivatePortfolios:RuntimeRole"] = learningPortfolioRole,
+            ["Learning:PrivateDiary:Enabled"] = (learningDiaryRole is not null).ToString(),
+            ["Learning:PrivateDiary:RuntimeRole"] = learningDiaryRole,
+            ["Learning:OwnerActivities:Enabled"] = (learningOwnerActivitiesRole is not null).ToString(),
+            ["Learning:OwnerActivities:RuntimeRole"] = learningOwnerActivitiesRole,
+            ["Learning:PeerActivities:Enabled"] = (learningPeerRole is not null).ToString(),
+            ["Learning:PeerActivities:RuntimeRole"] = learningPeerRole,
+            ["Learning:XpRead:Enabled"] = (learningXpReadRole is not null).ToString(),
+            ["Learning:XpRead:RuntimeRole"] = learningXpReadRole,
+            ["Learning:Publications:Enabled"] = (learningPublicationRole is not null).ToString(),
+            ["Learning:Publications:RuntimeRole"] = learningPublicationRole,
+            ["Learning:ProjectImports:Enabled"] = (learningImportRole is not null).ToString(),
+            ["Learning:ProjectImports:RuntimeRole"] = learningImportRole,
+            ["Learning:SetupRead:Enabled"] = (learningSetupReadRole is not null).ToString(),
+            ["Learning:SetupRead:RuntimeRole"] = learningSetupReadRole,
+            ["Learning:Catalogue:Enabled"] = (learningCatalogueRole is not null).ToString(),
+            ["Learning:Catalogue:RuntimeRole"] = learningCatalogueRole,
+            ["Learning:Home:Enabled"] = (learningHomeRole is not null).ToString(),
+            ["Learning:Home:RuntimeRole"] = learningHomeRole,
+            ["Learning:Setup:Enabled"] = (learningSetupWriteRole is not null).ToString(),
+            ["Learning:Setup:RuntimeRole"] = learningSetupWriteRole,
             ["SharedGroups:EnableLearning"] = learning.ToString(),
             ["SharedGroups:EnableHobbies"] = hobbies.ToString(),
             ["SharedGroups:EnableSocial"] = social.ToString(),

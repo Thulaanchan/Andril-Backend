@@ -57,8 +57,10 @@ public sealed class LearningSetupAccessResult
     [JsonIgnore] public LearningSetupScope? Scope { get; }
     private LearningSetupAccessResult(LearningSetupAccessState state, LearningSetupScope? scope)
     { State = state; Scope = scope; }
-    internal static LearningSetupAccessResult Allowed(LearningSetupScope scope) => new(LearningSetupAccessState.Allowed, scope);
-    internal static LearningSetupAccessResult Denied() => new(LearningSetupAccessState.Denied, null);
-    internal static LearningSetupAccessResult Unavailable() => new(LearningSetupAccessState.Unavailable, null);
+    // Backend implementations of the public interface live in Persistence as well as Learning.
+    // Factory visibility does not establish authority; repositories still revalidate under M2.
+    public static LearningSetupAccessResult Allowed(LearningSetupScope scope) => new(LearningSetupAccessState.Allowed, scope ?? throw new ArgumentNullException(nameof(scope)));
+    public static LearningSetupAccessResult Denied() => new(LearningSetupAccessState.Denied, null);
+    public static LearningSetupAccessResult Unavailable() => new(LearningSetupAccessState.Unavailable, null);
     public override string ToString() => "Learning access preflight [private scope omitted; no reusable grant]";
 }

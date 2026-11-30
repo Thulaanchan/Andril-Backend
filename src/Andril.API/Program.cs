@@ -1,9 +1,13 @@
 using System.Net;
-using Andril.API.Controllers.Common;
+using Andril.API.Authorization.Admin;
 using Andril.API.Extensions;
 using Microsoft.AspNetCore.Authorization;
-using Microsoft.AspNetCore.Mvc.Controllers;
-using Microsoft.OpenApi;
+
+if (args.Contains("--bootstrap-superadmin"))
+{
+    SuperadminBootstrapTool.Execute(args);
+    return;
+}
 
 var builder = WebApplication.CreateBuilder(args);
 builder.Services.AddControllers()
@@ -14,6 +18,19 @@ builder.Services.AddProblemDetails();
 builder.Services.AddSupabaseAuthentication(builder.Configuration);
 builder.Services.AddAccounts(builder.Configuration);
 builder.Services.AddVerifiedSharedGroupsPersistence(builder.Configuration);
+builder.Services.AddVerifiedLearningClassrooms(builder.Configuration);
+builder.Services.AddVerifiedLearningPrivateCv(builder.Configuration);
+builder.Services.AddVerifiedLearningPrivatePortfolios(builder.Configuration);
+builder.Services.AddVerifiedLearningPrivateDiary(builder.Configuration);
+builder.Services.AddVerifiedLearningOwnerActivities(builder.Configuration);
+builder.Services.AddVerifiedLearningXpRead(builder.Configuration);
+builder.Services.AddVerifiedLearningPublications(builder.Configuration);
+builder.Services.AddVerifiedLearningProjectImports(builder.Configuration);
+builder.Services.AddVerifiedLearningSetupRead(builder.Configuration);
+builder.Services.AddVerifiedLearningCatalogue(builder.Configuration);
+builder.Services.AddVerifiedLearningHome(builder.Configuration);
+builder.Services.AddVerifiedLearningSetup(builder.Configuration);
+builder.Services.AddVerifiedLearningAiHistory(builder.Configuration);
 builder.Services.AddNotifications();
 builder.Services.AddSupabaseIdentityVerification(builder.Configuration);
 builder.Services.AddSocialQuestionnaireServices();
@@ -21,47 +38,8 @@ builder.Services.AddModerationReportAuthorization();
 
 if (builder.Environment.IsDevelopment())
 {
-    builder.Services.AddOpenApi(options =>
-    {
-        options.AddDocumentTransformer((document, _, _) =>
-        {
-            const string scheme = "supabaseBearer";
-            document.Components ??= new OpenApiComponents();
-            document.Components.SecuritySchemes ??= new Dictionary<string, IOpenApiSecurityScheme>();
-            document.Components.SecuritySchemes[scheme] = new OpenApiSecurityScheme
-            {
-                Type = SecuritySchemeType.Http,
-                Scheme = "bearer",
-                BearerFormat = "JWT",
-                Description = "Supabase user access token. Account and onboarding operations also require a confirmed identity."
-            };
-            document.Security =
-            [
-                new OpenApiSecurityRequirement { [new OpenApiSecuritySchemeReference(scheme, document)] = [] }
-            ];
-            return Task.CompletedTask;
-        });
-        options.AddOperationTransformer((operation, context, _) =>
-        {
-            var action = context.Description.ActionDescriptor;
-            if (action.EndpointMetadata.OfType<IAllowAnonymous>().Any())
-                operation.Security = [];
-
-            if (action is ControllerActionDescriptor controller)
-            {
-                operation.Description = controller.ControllerTypeInfo.AsType() switch
-                {
-                    var type when type == typeof(ProfilePhotosController) =>
-                        "Unavailable with the current photo-processing registration. Requests that reach the readiness check return 503.",
-                    var type when type == typeof(NotificationsController) =>
-                        "Unavailable with the current fail-closed notification authorization and storage registrations.",
-                    _ => operation.Description
-                };
-            }
-
-            return Task.CompletedTask;
-        });
-    });
+    builder.Services.AddM2RuntimeOpenApi();
+    builder.Services.AddMainApplicationWalletRead(builder.Configuration);
 }
 
 var app = builder.Build();
@@ -69,7 +47,7 @@ app.UseExceptionHandler();
 // Apply even to authentication challenges, redirects and model-binding failures.
 app.Use(async (context, next) =>
 {
-    if (Andril.API.Authentication.IdentityProtectedRoutes.Contains(context.Request.Path))
+    if (Andril.API.Authentication.IdentityProtectedRoutes.Contains(context))
         context.Response.OnStarting(() =>
         {
             if (!context.Response.Headers.CacheControl.ToString().Equals("private, no-store", StringComparison.Ordinal))
@@ -108,6 +86,20 @@ app.UseRateLimiter();
 app.UseMiddleware<Andril.API.Middleware.ConfirmedAccountIdentityMiddleware>();
 app.UseAuthorization();
 app.MapControllers();
+app.MapEligibleMainApplicationWalletRead();
+app.MapVerifiedLearningClassrooms();
+app.MapVerifiedLearningPrivateCv();
+app.MapVerifiedLearningPrivatePortfolios();
+app.MapVerifiedLearningPrivateDiary();
+app.MapVerifiedLearningOwnerActivities();
+app.MapVerifiedLearningXpRead();
+app.MapVerifiedLearningPublications();
+app.MapVerifiedLearningProjectImports();
+app.MapVerifiedLearningSetupRead();
+app.MapVerifiedLearningCatalogue();
+app.MapVerifiedLearningHome();
+app.MapVerifiedLearningSetup();
+app.MapVerifiedLearningAiHistory();
 app.MapGet("/health", () => Results.Ok(new { status = "ok" }))
    .WithName("HealthCheck")
    .AllowAnonymous();

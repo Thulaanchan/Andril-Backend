@@ -87,6 +87,8 @@ internal sealed class SharedGroupsDatabase(LocalSocialQuestionnaireDatabase data
 {
     internal LocalSocialQuestionnaireDatabase Database { get; } = database;
     internal string Role { get; } = role;
+    internal string ProvisionerRole { get; } = "groups_provisioner_" + Guid.NewGuid().ToString("N");
+    internal string ProvisioningConnection { get; private set; } = "";
     internal sealed record Actor(Guid Account, Guid Subject, Guid Profile) : ICurrentUser, IOnboardingIdentity
     {
         public bool IsAuthenticated => true;
@@ -94,30 +96,29 @@ internal sealed class SharedGroupsDatabase(LocalSocialQuestionnaireDatabase data
         public bool IsConfirmedFor(Guid subject) => subject == Subject;
     }
 
-    internal static async Task<SharedGroupsDatabase> CreateAsync(bool withEntitlementSource = true)
+    internal static async Task<SharedGroupsDatabase> CreateAsync(bool withEntitlementSource = true,
+        LocalSocialQuestionnaireDatabase? sharedDatabase = null)
     {
-        var fixture = await LocalSocialQuestionnaireDatabase.CreateAsync();
+        var fixture = sharedDatabase ?? await LocalSocialQuestionnaireDatabase.CreateAsync();
         var store = new SharedGroupsDatabase(fixture, "groups_runtime_" + Guid.NewGuid().ToString("N"));
         try
         {
             await using var groups = store.Open();
             await groups.Database.MigrateAsync();
+            if (withEntitlementSource) await CanonicalEntitlementDeploymentPostgresTests.InstallAsync(store);
             await using var tx = await groups.Database.BeginTransactionAsync();
             if (withEntitlementSource)
             {
-                // Canonical table from M2's 20261126160000_InitialEconomy migration at d51ba59.
-                await groups.Database.ExecuteSqlRawAsync("""
-                    CREATE SCHEMA andril_economy;
-                    CREATE TABLE andril_economy.premium_entitlements (
-                        account_id uuid CONSTRAINT pk_premium_entitlements PRIMARY KEY,
-                        tier integer NOT NULL, is_active boolean NOT NULL, expires_at_utc timestamptz NULL,
-                        provider character varying(32) NOT NULL, external_subscription_id character varying(128) NULL,
-                        created_at_utc timestamptz NOT NULL, updated_at_utc timestamptz NOT NULL,
-                        CONSTRAINT ck_premium_entitlements_account_id_nonempty CHECK (account_id <> '00000000-0000-0000-0000-000000000000'::uuid),
-                        CONSTRAINT ck_premium_entitlements_timestamps CHECK (updated_at_utc >= created_at_utc),
-                        CONSTRAINT fk_premium_entitlements_accounts FOREIGN KEY (account_id) REFERENCES andril_identity.accounts(id) ON DELETE CASCADE);
-                    ALTER TABLE andril_economy.premium_entitlements ENABLE ROW LEVEL SECURITY;
-                    """);
+                var password = Guid.NewGuid().ToString("N");
+                var authorization = $"""
+                    CREATE ROLE {store.ProvisionerRole} LOGIN NOINHERIT NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE PASSWORD '{password}';
+                    GRANT USAGE ON SCHEMA andril_economy TO {store.ProvisionerRole};
+                    GRANT EXECUTE ON FUNCTION andril_economy.apply_subscription_transition(uuid, uuid, timestamptz, integer, timestamptz, text, text),
+                        andril_economy.subscription_transition_revision(uuid) TO {store.ProvisionerRole};
+                    """;
+                await groups.Database.ExecuteSqlRawAsync(authorization);
+                store.ProvisioningConnection = new NpgsqlConnectionStringBuilder(fixture.ConnectionString)
+                    { Username = store.ProvisionerRole, Password = password, Pooling = false, IncludeErrorDetail = false }.ConnectionString;
             }
             var grants = $"""
                 CREATE ROLE {store.Role} NOLOGIN NOINHERIT NOSUPERUSER NOBYPASSRLS;
@@ -150,6 +151,13 @@ internal sealed class SharedGroupsDatabase(LocalSocialQuestionnaireDatabase data
         var actor = new Actor(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid());
         var birth = minor ? new DateOnly(2015, 1, 1) : new DateOnly(1990, 1, 1);
         await using var db = Database.OpenAccounts();
+        await using var transaction = await db.Database.BeginTransactionAsync();
+        // Fixture-owner provisioning must obey M2 FORCE RLS even when the local
+        // test administrator has no superuser/BYPASSRLS privilege.
+        await db.Database.ExecuteSqlInterpolatedAsync($"""
+            SELECT set_config('andril.account',{actor.Account.ToString()},true),
+                set_config('andril.subject',{actor.Subject.ToString()},true),set_config('andril.module',{module},true)
+            """);
         await db.Database.ExecuteSqlInterpolatedAsync($"""
             INSERT INTO andril_identity.accounts(id, supabase_user_id, created_at_utc, updated_at_utc)
                 VALUES ({actor.Account}, {actor.Subject}, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);
@@ -165,6 +173,7 @@ internal sealed class SharedGroupsDatabase(LocalSocialQuestionnaireDatabase data
                 VALUES ({actor.Account}, 'terms_agreed', 'fixture-terms-v1', CURRENT_TIMESTAMP),
                        ({actor.Account}, 'privacy_acknowledged', 'fixture-privacy-v1', CURRENT_TIMESTAMP);
             """);
+        await transaction.CommitAsync();
         return actor;
     }
 
@@ -226,8 +235,8 @@ internal sealed class SharedGroupsDatabase(LocalSocialQuestionnaireDatabase data
     public async ValueTask DisposeAsync()
     {
         await Database.DisposeAsync();
-        await using var maintenance = await SocialLifecycleDatabase.OpenMaintenanceAsync();
-        await using var command = new NpgsqlCommand($"DROP ROLE IF EXISTS {Role}", maintenance);
+        await using var maintenance = await Database.OpenCleanupAsync();
+        await using var command = new NpgsqlCommand($"DROP ROLE IF EXISTS {Role}, {ProvisionerRole}", maintenance);
         await command.ExecuteNonQueryAsync();
     }
 
