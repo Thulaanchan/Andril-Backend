@@ -5,4 +5,7 @@
     <Nullable>enable</Nullable>
     <Deterministic>true</Deterministic>
   </PropertyGroup>
+  <PropertyGroup Condition="'$(SixLaborsLicenseFile)' == '' and Exists('$(USERPROFILE)\Downloads\PhotoProcessor license\sixlabors.lic')">
+    <SixLaborsLicenseFile>$(USERPROFILE)\Downloads\PhotoProcessor license\sixlabors.lic</SixLaborsLicenseFile>
+  </PropertyGroup>
 </Project>

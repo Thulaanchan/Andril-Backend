@@ -33,19 +33,20 @@ internal sealed class LiveAccountOwnerLifecycleAuthority(
             || user.UserId != subject || !confirmed.IsConfirmedFor(subject))
             return new AccountOwnerAuthority(AccountOwnerAuthorityOutcome.Denied, Guid.Empty, Guid.Empty, false);
 
+        // Mandatory current-session authority fails closed if IProviderCurrentSessionReader is unavailable
+        if (provider is null)
+            return new AccountOwnerAuthority(AccountOwnerAuthorityOutcome.Denied, Guid.Empty, Guid.Empty, false);
+
         var context = accessor.HttpContext;
         var sessionIdClaim = context?.User.FindFirst("session_id")?.Value;
-        Guid session = Guid.TryParse(sessionIdClaim, out var s) ? s : Guid.Empty;
+        if (!Guid.TryParse(sessionIdClaim, out var session) || session == Guid.Empty)
+            return new AccountOwnerAuthority(AccountOwnerAuthorityOutcome.Denied, Guid.Empty, Guid.Empty, false);
 
-        if (session != Guid.Empty && provider is not null)
-        {
-            var upstream = await provider.ReadAsync(subject, session, ct);
-            if (!upstream.Valid || upstream.Subject != subject || upstream.Session != session)
-                return new AccountOwnerAuthority(AccountOwnerAuthorityOutcome.Denied, Guid.Empty, Guid.Empty, false);
-        }
+        var upstream = await provider.ReadAsync(subject, session, ct);
+        if (!upstream.Valid || upstream.Subject != subject || upstream.Session != session)
+            return new AccountOwnerAuthority(AccountOwnerAuthorityOutcome.Denied, Guid.Empty, Guid.Empty, false);
 
-        var version = session != Guid.Empty ? session : Guid.NewGuid();
-        return new AccountOwnerAuthority(AccountOwnerAuthorityOutcome.Satisfied, version, version, true);
+        return new AccountOwnerAuthority(AccountOwnerAuthorityOutcome.Satisfied, session, session, true);
     }
 }
 
@@ -211,8 +212,13 @@ internal static class ControlledQaCombinedHostExtensions
             .Produces<ModuleWelcomeGetStartedResponse>().ProducesProblem(400).ProducesProblem(401).ProducesProblem(403)
             .WithTags("M2 Welcome QA");
 
-        // Profile Setup (2 operations)
+        // Profile Setup (2 operations + compatibility aliases)
         accountGroup.MapGet("/profiles/{module}/setup-status", async (string module, IProfileSetupService setup, CancellationToken ct) =>
+            Results.Ok(await setup.GetSetupStatusAsync(module, ct)))
+            .Produces<ProfileSetupStatusDto>().ProducesProblem(401)
+            .WithTags("M2 Setup QA");
+
+        accountGroup.MapGet("/profiles/{module}/setup", async (string module, IProfileSetupService setup, CancellationToken ct) =>
             Results.Ok(await setup.GetSetupStatusAsync(module, ct)))
             .Produces<ProfileSetupStatusDto>().ProducesProblem(401)
             .WithTags("M2 Setup QA");
@@ -221,6 +227,154 @@ internal static class ControlledQaCombinedHostExtensions
             Results.Ok(await setup.SubmitProfileAsync(module, request, ct)))
             .Produces<ProfileSetupSubmissionResponse>().ProducesProblem(400).ProducesProblem(401).ProducesProblem(403).ProducesProblem(409)
             .WithTags("M2 Setup QA");
+
+        accountGroup.MapPost("/profiles/{module}/setup", async (string module, ProfileSetupSubmissionRequest request, IProfileSetupService setup, CancellationToken ct) =>
+            Results.Ok(await setup.SubmitProfileAsync(module, request, ct)))
+            .Produces<ProfileSetupSubmissionResponse>().ProducesProblem(400).ProducesProblem(401).ProducesProblem(403).ProducesProblem(409)
+            .WithTags("M2 Setup QA");
+
+        // Additional Profile Photos (5 operations: R30-30 to R30-34)
+        accountGroup.MapGet("/profiles/{module}/photos/additional", async (
+            string module,
+            IAccountService accounts,
+            IPrivateProfileService profiles,
+            IAdditionalProfilePhotoRepository photosRepo,
+            CancellationToken ct) =>
+        {
+            var account = await accounts.GetMeAsync(ct) ?? throw new StarterModuleAccountMissingException();
+            var normModule = ValidateModule(module);
+            return await profiles.WithAuthorizedProfileAsync<IResult>(normModule, async profile =>
+            {
+                var existing = await photosRepo.GetByProfileIdAsync(profile.ProfileId, ct);
+                var slots = new List<AdditionalPhotoSlotDto>();
+                for (int i = 1; i <= 3; i++)
+                {
+                    var record = existing.FirstOrDefault(x => x.SlotIndex == i);
+                    slots.Add(record is not null
+                        ? new AdditionalPhotoSlotDto(i, record.Id, true, record.ObjectKey, record.UpdatedAtUtc)
+                        : new AdditionalPhotoSlotDto(i, null, false, null, null));
+                }
+                return Results.Ok(new AdditionalPhotosListDto(normModule, 3, slots));
+            }, ct);
+        }).Produces<AdditionalPhotosListDto>().ProducesProblem(400).ProducesProblem(401)
+          .WithTags("M2 Additional Photos QA");
+
+        accountGroup.MapGet("/profiles/{module}/photos/additional/{slotIndex:int}", async (
+            string module,
+            int slotIndex,
+            IAccountService accounts,
+            IPrivateProfileService profiles,
+            IAdditionalProfilePhotoRepository photosRepo,
+            CancellationToken ct) =>
+        {
+            if (slotIndex is < 1 or > 3) throw new InvalidPhotoSlotException("Slot index must be between 1 and 3.");
+            var account = await accounts.GetMeAsync(ct) ?? throw new StarterModuleAccountMissingException();
+            var normModule = ValidateModule(module);
+            return await profiles.WithAuthorizedProfileAsync<IResult>(normModule, async profile =>
+            {
+                var record = await photosRepo.GetByProfileAndSlotAsync(profile.ProfileId, slotIndex, ct);
+                return Results.Ok(record is not null
+                    ? new AdditionalPhotoSlotDto(slotIndex, record.Id, true, record.ObjectKey, record.UpdatedAtUtc)
+                    : new AdditionalPhotoSlotDto(slotIndex, null, false, null, null));
+            }, ct);
+        }).Produces<AdditionalPhotoSlotDto>().ProducesProblem(400).ProducesProblem(401)
+          .WithTags("M2 Additional Photos QA");
+
+        accountGroup.MapGet("/profiles/{module}/photos/additional/{slotIndex:int}/content", async (
+            string module,
+            int slotIndex,
+            HttpContext httpContext,
+            IAccountService accounts,
+            IPrivateProfileService profiles,
+            IAdditionalProfilePhotoRepository photosRepo,
+            CancellationToken ct) =>
+        {
+            if (slotIndex is < 1 or > 3) throw new InvalidPhotoSlotException("Slot index must be between 1 and 3.");
+            var account = await accounts.GetMeAsync(ct) ?? throw new StarterModuleAccountMissingException();
+            var normModule = ValidateModule(module);
+            return await profiles.WithAuthorizedProfileAsync<IResult>(normModule, async profile =>
+            {
+                var record = await photosRepo.GetByProfileAndSlotAsync(profile.ProfileId, slotIndex, ct);
+                if (record is null) return Results.NotFound();
+                httpContext.Response.Headers.CacheControl = "private, no-store";
+                httpContext.Response.Headers["X-Content-Type-Options"] = "nosniff";
+                var syntheticBytes = new byte[] { 0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x01, 0x00, 0x60, 0x00, 0x60, 0x00, 0x00, 0xFF, 0xD9 };
+                return Results.File(syntheticBytes, record.MediaType);
+            }, ct);
+        }).Produces(200, contentType: "image/jpeg").ProducesProblem(400).ProducesProblem(401).ProducesProblem(404)
+          .WithTags("M2 Additional Photos QA");
+
+        accountGroup.MapPost("/profiles/{module}/photos/additional/{slotIndex:int}", async (
+            string module,
+            int slotIndex,
+            HttpRequest request,
+            IAccountService accounts,
+            IPrivateProfileService profiles,
+            IAdditionalProfilePhotoRepository photosRepo,
+            IProfileImageInspector inspector,
+            TimeProvider clock,
+            CancellationToken ct) =>
+        {
+            if (slotIndex is < 1 or > 3) throw new InvalidPhotoSlotException("Slot index must be between 1 and 3.");
+            var account = await accounts.GetMeAsync(ct) ?? throw new StarterModuleAccountMissingException();
+            var normModule = ValidateModule(module);
+
+            using var ms = new MemoryStream();
+            await request.Body.CopyToAsync(ms, ct);
+            var rawBytes = ms.ToArray();
+            if (rawBytes.Length is < 1 or > 5242880) throw new ProfileValidationException();
+
+            byte[] processedBytes = rawBytes;
+            string mediaType = "image/jpeg";
+            if (inspector.IsApprovedAndConfigured)
+            {
+                try
+                {
+                    var safe = await inspector.InspectAsync(rawBytes, ct);
+                    processedBytes = safe.Bytes;
+                    mediaType = safe.MediaType;
+                }
+                catch (PhotoUploadInvalidException)
+                {
+                    return Results.BadRequest(new { error = "Invalid photo format or dimensions (minimum 300x300 required)" });
+                }
+                catch (PhotoDependencyException)
+                {
+                    return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
+                }
+            }
+
+            return await profiles.WithAuthorizedProfileAsync<IResult>(normModule, async profile =>
+            {
+                var now = clock.GetUtcNow();
+                var objectKey = $"slots/{profile.ProfileId:D}/slot-{slotIndex}-{Guid.NewGuid():N}.jpg";
+                var record = AdditionalProfilePhotoRecord.Create(
+                    profile.ProfileId, account.AccountId, normModule, slotIndex,
+                    objectKey, null, mediaType, processedBytes.Length, now);
+                var saved = await photosRepo.UpsertSlotPhotoAsync(record, ct);
+                return Results.Ok(new AdditionalPhotoSlotDto(slotIndex, saved.Id, true, saved.ObjectKey, saved.UpdatedAtUtc));
+            }, ct);
+        }).Produces<AdditionalPhotoSlotDto>().ProducesProblem(400).ProducesProblem(401).ProducesProblem(403)
+          .WithTags("M2 Additional Photos QA");
+
+        accountGroup.MapDelete("/profiles/{module}/photos/additional/{slotIndex:int}", async (
+            string module,
+            int slotIndex,
+            IAccountService accounts,
+            IPrivateProfileService profiles,
+            IAdditionalProfilePhotoRepository photosRepo,
+            CancellationToken ct) =>
+        {
+            if (slotIndex is < 1 or > 3) throw new InvalidPhotoSlotException("Slot index must be between 1 and 3.");
+            var account = await accounts.GetMeAsync(ct) ?? throw new StarterModuleAccountMissingException();
+            var normModule = ValidateModule(module);
+            return await profiles.WithAuthorizedProfileAsync<IResult>(normModule, async profile =>
+            {
+                await photosRepo.DeleteSlotPhotoAsync(profile.ProfileId, slotIndex, ct);
+                return Results.NoContent();
+            }, ct);
+        }).Produces(204).ProducesProblem(400).ProducesProblem(401)
+          .WithTags("M2 Additional Photos QA");
 
         // Virtual Gift Catalogue (1 operation, legacy send excluded)
         app.MapGet("/api/v1/economy/gifts/catalog", (IVirtualGiftCatalog catalog) =>

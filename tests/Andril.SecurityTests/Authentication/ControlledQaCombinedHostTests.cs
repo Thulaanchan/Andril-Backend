@@ -17,8 +17,10 @@ using Andril.Persistence.Repositories.Economy;
 using Andril.Persistence.Repositories.Economy.Authority;
 using Andril.Shared.Authentication;
 using Microsoft.AspNetCore.Authentication;
+using Andril.Common.Accounts.Lifecycle;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.EntityFrameworkCore;
@@ -26,6 +28,8 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using SixLabors.ImageSharp;
+using SixLabors.ImageSharp.PixelFormats;
 using Xunit;
 
 namespace Andril.SecurityTests.Authentication;
@@ -65,8 +69,10 @@ public sealed class ControlledQaCombinedHostTests
         builder.Services.AddSingleton<IDisplayNameAvailabilityService>(new TestDisplayNameAvailabilityService());
         builder.Services.AddSingleton<IModuleWelcomeService>(new TestModuleWelcomeService());
         builder.Services.AddSingleton<IProfileSetupService>(new TestProfileSetupService());
+        builder.Services.AddSingleton<IAdditionalProfilePhotoRepository>(new TestAdditionalProfilePhotoRepository());
         builder.Services.AddSingleton<IVirtualGiftCatalog, ConfiguredVirtualGiftCatalog>();
         builder.Services.AddSingleton<TimeProvider>(TimeProvider.System);
+        builder.Services.AddSingleton<IProviderCurrentSessionReader>(new TestProviderCurrentSessionReader(true));
         builder.Services.AddDbContext<AccountsDbContext>(opt =>
             opt.UseNpgsql("Host=127.0.0.1;Port=65534;Database=qa_test;Username=test;Timeout=1"));
 
@@ -152,6 +158,74 @@ public sealed class ControlledQaCombinedHostTests
         // E. Privacy Settings
         var privacyResp = await client.GetAsync("/api/v1/account/privacy");
         Assert.Equal(HttpStatusCode.OK, privacyResp.StatusCode);
+
+        // F. Additional Profile Photos (5 operations)
+        var slotsResp = await client.GetAsync("/api/v1/account/profiles/learning/photos/additional");
+        Assert.Equal(HttpStatusCode.OK, slotsResp.StatusCode);
+        var slotsBody = await slotsResp.Content.ReadAsStringAsync();
+        Assert.Contains("capacity\":3", slotsBody);
+
+        var slot1Resp = await client.GetAsync("/api/v1/account/profiles/learning/photos/additional/1");
+        Assert.Equal(HttpStatusCode.OK, slot1Resp.StatusCode);
+
+        byte[] validJpeg;
+        using (var img = new Image<Rgb24>(300, 300))
+        using (var ms = new MemoryStream())
+        {
+            img.SaveAsJpeg(ms);
+            validJpeg = ms.ToArray();
+        }
+        using var uploadContent = new ByteArrayContent(validJpeg);
+        var uploadSlotResp = await client.PostAsync("/api/v1/account/profiles/learning/photos/additional/1", uploadContent);
+        Assert.Equal(HttpStatusCode.OK, uploadSlotResp.StatusCode);
+
+        var slot1ContentResp = await client.GetAsync("/api/v1/account/profiles/learning/photos/additional/1/content");
+        Assert.Equal(HttpStatusCode.OK, slot1ContentResp.StatusCode);
+
+        var deleteSlotResp = await client.DeleteAsync("/api/v1/account/profiles/learning/photos/additional/1");
+        Assert.Equal(HttpStatusCode.NoContent, deleteSlotResp.StatusCode);
+
+        // G. Profile Setup compatibility routes
+        var setupResp = await client.GetAsync("/api/v1/account/profiles/learning/setup");
+        Assert.Equal(HttpStatusCode.OK, setupResp.StatusCode);
+
+        var setupStatusResp = await client.GetAsync("/api/v1/account/profiles/learning/setup-status");
+        Assert.Equal(HttpStatusCode.OK, setupStatusResp.StatusCode);
+    }
+
+    [Fact]
+    public async Task LiveAccountOwnerLifecycleAuthority_FailsClosed_WhenSessionReaderIsUnavailableOrInvalid()
+    {
+        var user = new TestCurrentUser();
+        var onboarding = new TestOnboardingIdentity();
+        var contextAccessor = new HttpContextAccessor();
+
+        // 1. Reader is null -> Denied
+        var authWithoutReader = new LiveAccountOwnerLifecycleAuthority(user, onboarding, contextAccessor, null);
+        var res1 = await authWithoutReader.ReadAsync(user.UserId!.Value, Guid.NewGuid(), AccountOwnerOperation.Deactivate, default);
+        Assert.Equal(AccountOwnerAuthorityOutcome.Denied, res1.Outcome);
+
+        // 2. Reader returns Invalid -> Denied
+        var invalidReader = new TestProviderCurrentSessionReader(isValid: false);
+        var authWithInvalid = new LiveAccountOwnerLifecycleAuthority(user, onboarding, contextAccessor, invalidReader);
+        var res2 = await authWithInvalid.ReadAsync(user.UserId!.Value, Guid.NewGuid(), AccountOwnerOperation.Deactivate, default);
+        Assert.Equal(AccountOwnerAuthorityOutcome.Denied, res2.Outcome);
+
+        // 3. Valid reader and context session claim -> Satisfied
+        var validSession = Guid.NewGuid();
+        var validContext = new DefaultHttpContext();
+        validContext.User = new ClaimsPrincipal(new ClaimsIdentity([new Claim("session_id", validSession.ToString())], "test"));
+        var validAccessor = new HttpContextAccessor { HttpContext = validContext };
+        var validReader = new TestProviderCurrentSessionReader(isValid: true);
+        var authValid = new LiveAccountOwnerLifecycleAuthority(user, onboarding, validAccessor, validReader);
+        var res3 = await authValid.ReadAsync(user.UserId!.Value, Guid.NewGuid(), AccountOwnerOperation.Deactivate, default);
+        Assert.Equal(AccountOwnerAuthorityOutcome.Satisfied, res3.Outcome);
+    }
+
+    private sealed class TestProviderCurrentSessionReader(bool isValid = true) : IProviderCurrentSessionReader
+    {
+        public Task<ProviderCurrentSession> ReadAsync(Guid subject, Guid session, CancellationToken token) =>
+            Task.FromResult(new ProviderCurrentSession(subject, session, isValid, DateTimeOffset.UtcNow.AddMinutes(5), "checkpoint"));
     }
 
     private sealed class TestAuthHandler(IOptionsMonitor<AuthenticationSchemeOptions> options, ILoggerFactory logger, System.Text.Encodings.Web.UrlEncoder encoder)
@@ -189,14 +263,15 @@ public sealed class ControlledQaCombinedHostTests
 
     private sealed class TestPrivateProfileService : IPrivateProfileService
     {
+        private static readonly Guid FixedProfileId = Guid.NewGuid();
         public Task<PrivateProfileDto> CreateAsync(string module, CancellationToken cancellationToken = default) =>
-            Task.FromResult(new PrivateProfileDto(Guid.NewGuid(), module, DateTimeOffset.UtcNow) { DisplayName = "Tester" });
+            Task.FromResult(new PrivateProfileDto(FixedProfileId, module, DateTimeOffset.UtcNow) { DisplayName = "Tester" });
         public Task<PrivateProfileDto> GetAsync(string module, CancellationToken cancellationToken = default) =>
-            Task.FromResult(new PrivateProfileDto(Guid.NewGuid(), module, DateTimeOffset.UtcNow) { DisplayName = "Tester" });
+            Task.FromResult(new PrivateProfileDto(FixedProfileId, module, DateTimeOffset.UtcNow) { DisplayName = "Tester" });
         public Task<PrivateProfileDto> UpdateAsync(string module, ProfileEdit edit, CancellationToken cancellationToken = default) =>
-            Task.FromResult(new PrivateProfileDto(Guid.NewGuid(), module, DateTimeOffset.UtcNow) { DisplayName = edit.DisplayName, Bio = edit.Bio, Visibility = edit.Visibility });
+            Task.FromResult(new PrivateProfileDto(FixedProfileId, module, DateTimeOffset.UtcNow) { DisplayName = edit.DisplayName, Bio = edit.Bio, Visibility = edit.Visibility });
         public Task<T> WithAuthorizedProfileAsync<T>(string module, Func<PrivateProfileDto, Task<T>> action, CancellationToken cancellationToken = default) =>
-            action(new PrivateProfileDto(Guid.NewGuid(), module, DateTimeOffset.UtcNow) { DisplayName = "Tester" });
+            action(new PrivateProfileDto(FixedProfileId, module, DateTimeOffset.UtcNow) { DisplayName = "Tester" });
     }
 
     private sealed class TestProfileLocationRepository : IProfileLocationRepository
@@ -239,5 +314,25 @@ public sealed class ControlledQaCombinedHostTests
             Task.FromResult(new ProfileSetupStatusDto(module, true, Guid.NewGuid(), "Tester", true, true, 0, true, "Colombo", "complete", true, "/preferences"));
         public Task<ProfileSetupSubmissionResponse> SubmitProfileAsync(string module, ProfileSetupSubmissionRequest request, CancellationToken cancellationToken = default) =>
             Task.FromResult(new ProfileSetupSubmissionResponse(Guid.NewGuid(), module, request.DisplayName, request.Bio, request.LocationCity, request.LocationRegion, true, 0, "complete", "/preferences", new PreferencesHandoffDto(module, "M2", "/preferences", true, false, "Ready")));
+    }
+
+    private sealed class TestAdditionalProfilePhotoRepository : IAdditionalProfilePhotoRepository
+    {
+        private readonly List<AdditionalProfilePhotoRecord> _photos = [];
+        public Task<IReadOnlyList<AdditionalProfilePhotoRecord>> GetByProfileIdAsync(Guid profileId, CancellationToken cancellationToken = default) =>
+            Task.FromResult<IReadOnlyList<AdditionalProfilePhotoRecord>>(_photos.Where(p => p.ProfileId == profileId).ToList());
+        public Task<AdditionalProfilePhotoRecord?> GetByProfileAndSlotAsync(Guid profileId, int slotIndex, CancellationToken cancellationToken = default) =>
+            Task.FromResult(_photos.FirstOrDefault(p => p.ProfileId == profileId && p.SlotIndex == slotIndex));
+        public Task<AdditionalProfilePhotoRecord> UpsertSlotPhotoAsync(AdditionalProfilePhotoRecord record, CancellationToken cancellationToken = default)
+        {
+            _photos.RemoveAll(p => p.ProfileId == record.ProfileId && p.SlotIndex == record.SlotIndex);
+            _photos.Add(record);
+            return Task.FromResult(record);
+        }
+        public Task<bool> DeleteSlotPhotoAsync(Guid profileId, int slotIndex, CancellationToken cancellationToken = default)
+        {
+            var removed = _photos.RemoveAll(p => p.ProfileId == profileId && p.SlotIndex == slotIndex);
+            return Task.FromResult(removed > 0);
+        }
     }
 }
