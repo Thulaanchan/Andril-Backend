@@ -126,6 +126,18 @@ public sealed class CommunicationAuthorizationAdapter : IChatAccessAuthorizer
                 return null;
             }
 
+            // Verify M2 module lifecycle is not inactive
+            var moduleLifecycle = await _accountsDb.Database.SqlQuery<string>($"""
+                SELECT state AS "Value"
+                FROM andril_identity.account_module_lifecycles
+                WHERE account_id = {account.Id} AND module = {moduleName}
+                """).FirstOrDefaultAsync(cancellationToken);
+
+            if (!string.IsNullOrWhiteSpace(moduleLifecycle) && !string.Equals(moduleLifecycle, "active", StringComparison.OrdinalIgnoreCase))
+            {
+                return null;
+            }
+
             var demographics = await _accountsDb.Demographics.AsNoTracking()
                 .Where(d => d.AccountId == account.Id)
                 .Select(d => new { d.DateOfBirth })
@@ -162,7 +174,7 @@ public sealed class CommunicationAuthorizationAdapter : IChatAccessAuthorizer
                     if (groupInfo is not null)
                     {
                         isZoneGroup = true;
-                        if (!groupInfo.IsActive || !groupInfo.IsOpen)
+                        if (!groupInfo.IsActive)
                         {
                             return null;
                         }
@@ -187,7 +199,7 @@ public sealed class CommunicationAuthorizationAdapter : IChatAccessAuthorizer
                             "social",
                             profile.ProfileId,
                             callerAge,
-                            isGroupOpen: groupInfo.IsOpen);
+                            isGroupOpen: true);
 
                         if (!zoneResult.IsAuthorized)
                         {
@@ -239,6 +251,17 @@ public sealed class CommunicationAuthorizationAdapter : IChatAccessAuthorizer
                         return null;
                     }
 
+                    // Reciprocal safety decision check
+                    var peerSafetyDecision = await socialDb.Database.SqlQuery<string>($"""
+                        SELECT decision AS "Value"
+                        FROM andril_social.social_safety_decision({recipientProfileId}, {profile.ProfileId})
+                        """).SingleOrDefaultAsync(cancellationToken);
+
+                    if (string.IsNullOrWhiteSpace(peerSafetyDecision) || !string.Equals(peerSafetyDecision, "allowed", StringComparison.OrdinalIgnoreCase))
+                    {
+                        return null;
+                    }
+
                     // Authoritative mutual-match verification
                     var isAuthorizedMatch = await _matchVerifier.VerifyActiveMatchAsync(
                         profile.ProfileId,
@@ -266,7 +289,7 @@ public sealed class CommunicationAuthorizationAdapter : IChatAccessAuthorizer
                     WHERE id = {conversationId} AND module = {moduleName}
                     """).FirstOrDefaultAsync(cancellationToken);
 
-                if (groupInfo is null || !groupInfo.IsActive || !groupInfo.IsOpen)
+                if (groupInfo is null || !groupInfo.IsActive)
                 {
                     return null;
                 }
@@ -293,7 +316,7 @@ public sealed class CommunicationAuthorizationAdapter : IChatAccessAuthorizer
                     moduleName,
                     profile.ProfileId,
                     callerAge: callerAge,
-                    isGroupOpen: groupInfo.IsOpen);
+                    isGroupOpen: true);
 
                 if (!groupResult.IsAuthorized)
                 {
@@ -395,6 +418,18 @@ public sealed class CommunicationAuthorizationAdapter : IChatAccessAuthorizer
                     return ChatAuthorizationOutcome.Denied;
                 }
 
+                // Verify M2 module lifecycle is not inactive
+                var moduleLifecycle = await _accountsDb.Database.SqlQuery<string>($"""
+                    SELECT state AS "Value"
+                    FROM andril_identity.account_module_lifecycles
+                    WHERE account_id = {account.Id} AND module = {moduleName}
+                    """).FirstOrDefaultAsync(cancellationToken);
+
+                if (!string.IsNullOrWhiteSpace(moduleLifecycle) && !string.Equals(moduleLifecycle, "active", StringComparison.OrdinalIgnoreCase))
+                {
+                    return ChatAuthorizationOutcome.Denied;
+                }
+
                 if (request.Module == ChatModule.Social)
                 {
                     var demographics = await _accountsDb.Demographics.AsNoTracking()
@@ -430,12 +465,63 @@ public sealed class CommunicationAuthorizationAdapter : IChatAccessAuthorizer
             }
 
             // Operation-specific permissions
-            return request.Operation switch
+            if (request.Operation is ChatOperation.ReadConversationDetails or ChatOperation.ReadMessageHistory)
             {
-                ChatOperation.ReadConversationDetails or ChatOperation.ReadMessageHistory => ChatAuthorizationOutcome.Allowed,
-                ChatOperation.SubmitMessage => ChatAuthorizationOutcome.Allowed,
-                _ => ChatAuthorizationOutcome.Denied
-            };
+                return ChatAuthorizationOutcome.Allowed;
+            }
+
+            if (request.Operation == ChatOperation.SubmitMessage)
+            {
+                // Group message submission strictly requires an active and OPEN group
+                if (_groupsDbOptions is not null)
+                {
+                    await using var groupsDb = new GroupsDbContext(_groupsDbOptions);
+                    var groupOpen = await groupsDb.Database.SqlQuery<bool?>($"""
+                        SELECT is_open AS "Value"
+                        FROM andril_groups.groups
+                        WHERE id = {request.ConversationId.Value}
+                        """).FirstOrDefaultAsync(cancellationToken);
+
+                    if (groupOpen.HasValue)
+                    {
+                        return groupOpen.Value ? ChatAuthorizationOutcome.Allowed : ChatAuthorizationOutcome.Denied;
+                    }
+                }
+
+                // If Social direct match, revalidate active match and reciprocal safety clearance
+                if (request.Module == ChatModule.Social && _socialDbOptions is not null)
+                {
+                    await using var socialDb = new SocialDbContext(_socialDbOptions);
+                    var match = await socialDb.Database.SqlQuery<MatchPairRow>($"""
+                        SELECT first_profile_id AS "FirstProfileId", second_profile_id AS "SecondProfileId"
+                        FROM andril_social.social_matches
+                        WHERE id = {request.ConversationId.Value} AND state = 1 AND revoked_at_utc IS NULL
+                          AND (first_profile_id = {actor.ModuleProfileId} OR second_profile_id = {actor.ModuleProfileId})
+                        """).FirstOrDefaultAsync(cancellationToken);
+
+                    if (match is null)
+                    {
+                        return ChatAuthorizationOutcome.Denied;
+                    }
+
+                    var peerProfileId = match.FirstProfileId == actor.ModuleProfileId ? match.SecondProfileId : match.FirstProfileId;
+                    var safetyDecision = await socialDb.Database.SqlQuery<string>($"""
+                        SELECT decision AS "Value"
+                        FROM andril_social.social_safety_decision({actor.ModuleProfileId}, {peerProfileId})
+                        """).SingleOrDefaultAsync(cancellationToken);
+
+                    if (!string.Equals(safetyDecision, "allowed", StringComparison.OrdinalIgnoreCase))
+                    {
+                        return ChatAuthorizationOutcome.Denied;
+                    }
+
+                    return ChatAuthorizationOutcome.Allowed;
+                }
+
+                return ChatAuthorizationOutcome.Allowed;
+            }
+
+            return ChatAuthorizationOutcome.Denied;
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -477,7 +563,8 @@ public sealed class CommunicationAuthorizationAdapter : IChatAccessAuthorizer
 
     /// <summary>
     /// Authorizes real-time call or signaling session for the current actor within an existing conversation.
-    /// Strictly requires conversation-level authorization, genuine account standing, and active participation.
+    /// Strictly requires conversation-level authorization, genuine account standing, active participation,
+    /// and verified open lifecycle state (closed groups deny calling/signaling).
     /// </summary>
     public async Task<bool> AuthorizeCallSignalingAsync(
         ChatModule module,
@@ -486,7 +573,53 @@ public sealed class CommunicationAuthorizationAdapter : IChatAccessAuthorizer
     {
         cancellationToken.ThrowIfCancellationRequested();
         var actor = await AuthorizeConversationAsync(module, conversationId, cancellationToken);
-        return actor is not null;
+        if (actor is null)
+        {
+            return false;
+        }
+
+        // If it's a group, calling and signaling strictly require the group to be OPEN
+        if (_groupsDbOptions is not null)
+        {
+            await using var groupsDb = new GroupsDbContext(_groupsDbOptions);
+            var groupInfo = await groupsDb.Database.SqlQuery<GroupStateRow>($"""
+                SELECT is_active AS "IsActive", is_open AS "IsOpen"
+                FROM andril_groups.groups
+                WHERE id = {conversationId}
+                """).FirstOrDefaultAsync(cancellationToken);
+
+            if (groupInfo is not null)
+            {
+                return groupInfo.IsActive && groupInfo.IsOpen;
+            }
+        }
+
+        // If direct match, verify active match and reciprocal safety clearance
+        if (module == ChatModule.Social && _socialDbOptions is not null)
+        {
+            await using var socialDb = new SocialDbContext(_socialDbOptions);
+            var match = await socialDb.Database.SqlQuery<MatchPairRow>($"""
+                SELECT first_profile_id AS "FirstProfileId", second_profile_id AS "SecondProfileId"
+                FROM andril_social.social_matches
+                WHERE id = {conversationId} AND state = 1 AND revoked_at_utc IS NULL
+                  AND (first_profile_id = {actor.ModuleProfileId} OR second_profile_id = {actor.ModuleProfileId})
+                """).FirstOrDefaultAsync(cancellationToken);
+
+            if (match is null)
+            {
+                return false;
+            }
+
+            var peerProfileId = match.FirstProfileId == actor.ModuleProfileId ? match.SecondProfileId : match.FirstProfileId;
+            var safetyDecision = await socialDb.Database.SqlQuery<string>($"""
+                SELECT decision AS "Value"
+                FROM andril_social.social_safety_decision({actor.ModuleProfileId}, {peerProfileId})
+                """).SingleOrDefaultAsync(cancellationToken);
+
+            return string.Equals(safetyDecision, "allowed", StringComparison.OrdinalIgnoreCase);
+        }
+
+        return false;
     }
 
     private sealed class GroupStateRow
