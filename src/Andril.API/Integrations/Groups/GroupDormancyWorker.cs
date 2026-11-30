@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.Security.Cryptography;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Andril.Groups.Entities;
@@ -33,6 +35,7 @@ public sealed class GroupDormancyWorker : BackgroundService
     private readonly Func<int, CancellationToken, Task<IReadOnlyList<GroupLifecycleSnapshot>>>? _candidateProvider;
     private readonly Func<GroupLifecycleScope, CancellationToken, Task<GroupMessageActivity?>>? _activityProvider;
     private readonly Func<GroupLifecycleScope, Guid, long, CancellationToken, Task<GroupLifecycleDecision>>? _archivalAction;
+    private readonly Func<GroupLifecycleScope, long, GroupLifecycleOperation, Guid>? _requestIdGenerator;
 
     public GroupDormancyWorker(
         GroupDormancyCoordinator coordinator,
@@ -42,11 +45,13 @@ public sealed class GroupDormancyWorker : BackgroundService
         TimeSpan? pollingInterval = null,
         int batchSize = DefaultBatchSize,
         Func<int, CancellationToken, Task<IReadOnlyList<GroupLifecycleSnapshot>>>? candidateProvider = null,
-        Func<GroupLifecycleScope, CancellationToken, Task<GroupMessageActivity?>>? activityProvider = null)
+        Func<GroupLifecycleScope, CancellationToken, Task<GroupMessageActivity?>>? activityProvider = null,
+        Func<GroupLifecycleScope, long, GroupLifecycleOperation, Guid>? requestIdGenerator = null)
         : this(coordinator, logger, clock, pollingInterval, batchSize,
             candidateProvider ?? (lifecycleRepository is not null ? (batch, ct) => lifecycleRepository.GetDormancyCandidatesAsync(batch, ct) : null),
             activityProvider ?? (lifecycleRepository is not null ? (group, ct) => lifecycleRepository.GetMessageActivityEvidenceAsync(group, ct) : null),
-            (group, reqId, rev, ct) => (lifecycleRepository ?? throw new ArgumentNullException(nameof(lifecycleRepository))).ArchiveAsync(group, reqId, rev, ct))
+            (group, reqId, rev, ct) => (lifecycleRepository ?? throw new ArgumentNullException(nameof(lifecycleRepository))).ArchiveAsync(group, reqId, rev, ct),
+            requestIdGenerator)
     {
     }
 
@@ -58,7 +63,8 @@ public sealed class GroupDormancyWorker : BackgroundService
         int batchSize = DefaultBatchSize,
         Func<int, CancellationToken, Task<IReadOnlyList<GroupLifecycleSnapshot>>>? candidateProvider = null,
         Func<GroupLifecycleScope, CancellationToken, Task<GroupMessageActivity?>>? activityProvider = null,
-        Func<GroupLifecycleScope, Guid, long, CancellationToken, Task<GroupLifecycleDecision>>? archivalAction = null)
+        Func<GroupLifecycleScope, Guid, long, CancellationToken, Task<GroupLifecycleDecision>>? archivalAction = null,
+        Func<GroupLifecycleScope, long, GroupLifecycleOperation, Guid>? requestIdGenerator = null)
     {
         _coordinator = coordinator ?? throw new ArgumentNullException(nameof(coordinator));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
@@ -68,6 +74,7 @@ public sealed class GroupDormancyWorker : BackgroundService
         _candidateProvider = candidateProvider;
         _activityProvider = activityProvider;
         _archivalAction = archivalAction;
+        _requestIdGenerator = requestIdGenerator;
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -195,7 +202,8 @@ public sealed class GroupDormancyWorker : BackgroundService
                 {
                     if (_archivalAction is not null)
                     {
-                        var requestId = Guid.NewGuid();
+                        var requestId = _requestIdGenerator?.Invoke(candidate.Group, candidate.Revision, GroupLifecycleOperation.Archive)
+                            ?? CreateStableRequestId(candidate.Group.GroupId, candidate.Group.Scope.Module, candidate.Revision, "archive");
                         try
                         {
                             var decision = await _archivalAction(candidate.Group, requestId, candidate.Revision, cancellationToken);
@@ -204,6 +212,11 @@ public sealed class GroupDormancyWorker : BackgroundService
                                 candidatesEvaluated++;
                                 _logger.LogInformation("Group {GroupId} successfully transitioned to recoverable archive (Revision {Revision}).",
                                     groupId, decision.Next?.Revision ?? (candidate.Revision + 1));
+                            }
+                            else if (decision.Outcome == GroupLifecycleOutcome.AlreadyApplied)
+                            {
+                                _logger.LogInformation("Group {GroupId} archival request was already applied idempotently (Revision {Revision}).",
+                                    groupId, decision.Next?.Revision ?? candidate.Revision);
                             }
                             else
                             {
@@ -250,5 +263,23 @@ public sealed class GroupDormancyWorker : BackgroundService
         bool hasAuthorizedHold = false)
     {
         return _coordinator.Evaluate(snapshot, qualifyingMessages, hasAuthorizedHold);
+    }
+
+    /// <summary>
+    /// Generates a deterministic, reproducible request identity for a group lifecycle operation at a specific revision,
+    /// ensuring idempotent retries and preventing duplicate state transitions across multi-instance runs.
+    /// </summary>
+    public static Guid CreateStableRequestId(Guid groupId, string module, long revision, string operation)
+    {
+        if (groupId == Guid.Empty || string.IsNullOrWhiteSpace(module) || revision <= 0)
+        {
+            return Guid.NewGuid();
+        }
+
+        var input = $"{groupId:D}:{module.ToLowerInvariant()}:{revision}:{operation.ToLowerInvariant()}";
+        var hash = SHA256.HashData(Encoding.UTF8.GetBytes(input));
+        Span<byte> guidBytes = stackalloc byte[16];
+        hash.AsSpan(0, 16).CopyTo(guidBytes);
+        return new Guid(guidBytes);
     }
 }
