@@ -62,6 +62,25 @@ public sealed class MapContributionModerationServiceTests
     }
 
     [Fact]
+    public async Task NoLongerPendingContribution_WithholdsEvidenceEvenWithCurrentReviewerPermission()
+    {
+        var fixture = new Fixture
+        {
+            Evidence = new(Guid.NewGuid(), "private", "version", new string('C', 64))
+        };
+        var service = fixture.Service;
+        var scope = fixture.Item.Scope;
+        Assert.Equal(fixture.Evidence, await service.InspectPendingEvidenceAsync(scope));
+
+        fixture.Item = fixture.Item with { IsPending = false, Revision = 1 };
+
+        Assert.Null(await service.InspectPendingEvidenceAsync(scope));
+        Assert.Equal(2, fixture.Reads);
+        Assert.Equal(1, fixture.Inspections);
+        Assert.Null(fixture.Request);
+    }
+
+    [Fact]
     public async Task ForeignItemAndUnavailableMedia_BothWithholdEvidence()
     {
         var fixture = new Fixture { ReturnForeignItem = true };
