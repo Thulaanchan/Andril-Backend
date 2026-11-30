@@ -43,58 +43,71 @@ public sealed class ChatMatchAuthorizationVerifier : IChatMatchAuthorizationVeri
             return false;
         }
 
-        // 1. Authenticated caller identity verification
-        if (_currentUser is not null)
+        // 1. Authenticated caller identity verification - mandatory authority fails closed if unavailable
+        if (_currentUser is null || !_currentUser.IsAuthenticated || !_currentUser.UserId.HasValue || _currentUser.UserId.Value == Guid.Empty)
         {
+            return false;
+        }
+
+        // 2. Authoritative profile ownership verification - mandatory authority fails closed if unavailable
+        if (_currentProfileResolver is null)
+        {
+            return false;
+        }
+
+        try
+        {
+            var authorizedProfileId = await _currentProfileResolver(cancellationToken);
+            if (authorizedProfileId is null || authorizedProfileId == Guid.Empty || authorizedProfileId.Value != initiatorProfileId)
+            {
+                // Caller does not own the initiator profile or profile is inactive/mismatched
+                return false;
+            }
+
+            // Verify caller session freshness after awaited profile resolution
             if (!_currentUser.IsAuthenticated || !_currentUser.UserId.HasValue || _currentUser.UserId.Value == Guid.Empty)
             {
                 return false;
             }
         }
-
-        // 2. Authoritative profile ownership verification
-        if (_currentProfileResolver is not null)
+        catch (OperationCanceledException)
         {
-            try
+            throw;
+        }
+        catch (Exception)
+        {
+            // Fail closed on profile resolution or identity authority failure
+            return false;
+        }
+
+        // 3. Bidirectional block check - mandatory authority fails closed if unavailable
+        if (_bidirectionalBlockChecker is null)
+        {
+            return false;
+        }
+
+        try
+        {
+            var isBlocked = await _bidirectionalBlockChecker(initiatorProfileId, recipientProfileId, cancellationToken);
+            if (isBlocked)
             {
-                var authorizedProfileId = await _currentProfileResolver(cancellationToken);
-                if (authorizedProfileId is null || authorizedProfileId == Guid.Empty || authorizedProfileId.Value != initiatorProfileId)
-                {
-                    // Caller does not own the initiator profile or profile is inactive/mismatched
-                    return false;
-                }
+                return false;
             }
-            catch (OperationCanceledException)
+
+            // Verify caller session freshness after awaited block evaluation
+            if (!_currentUser.IsAuthenticated || !_currentUser.UserId.HasValue || _currentUser.UserId.Value == Guid.Empty)
             {
-                throw;
-            }
-            catch (Exception)
-            {
-                // Fail closed on profile resolution or identity authority failure
                 return false;
             }
         }
-
-        // 3. Bidirectional block check if explicit block checker is configured
-        if (_bidirectionalBlockChecker is not null)
+        catch (OperationCanceledException)
         {
-            try
-            {
-                var isBlocked = await _bidirectionalBlockChecker(initiatorProfileId, recipientProfileId, cancellationToken);
-                if (isBlocked)
-                {
-                    return false;
-                }
-            }
-            catch (OperationCanceledException)
-            {
-                throw;
-            }
-            catch (Exception)
-            {
-                // Fail closed on block check failure
-                return false;
-            }
+            throw;
+        }
+        catch (Exception)
+        {
+            // Fail closed on block check failure
+            return false;
         }
 
         // 4. Authoritative relationship and mutual match standing verification
@@ -105,6 +118,12 @@ public sealed class ChatMatchAuthorizationVerifier : IChatMatchAuthorizationVeri
                 pairKey,
                 initiatorProfileId,
                 cancellationToken);
+
+            // Verify caller session freshness after awaited repository evaluation
+            if (!_currentUser.IsAuthenticated || !_currentUser.UserId.HasValue || _currentUser.UserId.Value == Guid.Empty)
+            {
+                return false;
+            }
 
             return snapshot is not null && snapshot.State == SocialRelationshipState.Matched;
         }
