@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using Andril.AI.ChatBox;
@@ -21,20 +22,20 @@ namespace Andril.API.Integrations.AI;
 /// </summary>
 public sealed class SocialContextualRecommendationGenerator : IAiContextualRecommendationGenerator
 {
-    private readonly DbContextOptions<AccountsDbContext>? _accountsOptions;
-    private readonly DbContextOptions<SocialDbContext>? _socialOptions;
+    private readonly DbContextOptions<AccountsDbContext> _accountsOptions;
+    private readonly DbContextOptions<SocialDbContext> _socialOptions;
     private readonly IAiResponseProvider _responseProvider;
     private readonly IAiConversationRepository? _conversationRepository;
 
     public SocialContextualRecommendationGenerator(
-        DbContextOptions<AccountsDbContext>? accountsOptions = null,
-        DbContextOptions<SocialDbContext>? socialOptions = null,
-        IAiResponseProvider? responseProvider = null,
+        DbContextOptions<AccountsDbContext> accountsOptions,
+        DbContextOptions<SocialDbContext> socialOptions,
+        IAiResponseProvider responseProvider,
         IAiConversationRepository? conversationRepository = null)
     {
-        _accountsOptions = accountsOptions;
-        _socialOptions = socialOptions;
-        _responseProvider = responseProvider ?? new MockAiResponseProvider();
+        _accountsOptions = accountsOptions ?? throw new ArgumentNullException(nameof(accountsOptions));
+        _socialOptions = socialOptions ?? throw new ArgumentNullException(nameof(socialOptions));
+        _responseProvider = responseProvider ?? throw new ArgumentNullException(nameof(responseProvider));
         _conversationRepository = conversationRepository;
     }
 
@@ -63,54 +64,76 @@ public sealed class SocialContextualRecommendationGenerator : IAiContextualRecom
         }
 
         // 2. Authoritative Account and Age Verification (18+)
-        if (_accountsOptions is not null)
+        await using var accountsDb = new AccountsDbContext(_accountsOptions);
+        var account = await accountsDb.Accounts.AsNoTracking()
+            .SingleOrDefaultAsync(a => a.Id == actor.UserId, cancellationToken);
+        if (account is null)
         {
-            await using var accountsDb = new AccountsDbContext(_accountsOptions);
-            var account = await accountsDb.Accounts.AsNoTracking()
-                .SingleOrDefaultAsync(a => a.Id == actor.UserId, cancellationToken);
-            if (account is null)
-            {
-                throw new UnauthorizedAccessException("Authoritative account standing verification failed.");
-            }
+            throw new UnauthorizedAccessException("Authoritative account standing verification failed.");
+        }
 
-            var demographics = await accountsDb.Demographics.AsNoTracking()
-                .SingleOrDefaultAsync(d => d.AccountId == actor.UserId, cancellationToken);
-            if (demographics is null)
-            {
-                throw new UnauthorizedAccessException("Authoritative account demographics missing.");
-            }
+        var demographics = await accountsDb.Demographics.AsNoTracking()
+            .SingleOrDefaultAsync(d => d.AccountId == actor.UserId, cancellationToken);
+        if (demographics is null)
+        {
+            throw new UnauthorizedAccessException("Authoritative account demographics missing.");
+        }
 
-            var age = AgeEligibilityPolicy.CalculateAge(demographics.DateOfBirth, DateOnly.FromDateTime(DateTime.UtcNow));
-            if (age < 18)
-            {
-                throw new UnauthorizedAccessException("Contextual Social AI is restricted to verified adults (18+).");
-            }
+        var age = AgeEligibilityPolicy.CalculateAge(demographics.DateOfBirth, DateOnly.FromDateTime(DateTime.UtcNow));
+        if (age < 18)
+        {
+            throw new UnauthorizedAccessException("Contextual Social AI is restricted to verified adults (18+).");
         }
 
         // 3. Authoritative Social Profile and Safety Clearance
-        if (_socialOptions is not null)
-        {
-            await using var socialDb = new SocialDbContext(_socialOptions);
-            var safetyDecision = await socialDb.Database.SqlQuery<string>($"""
-                SELECT decision AS "Value" FROM andril_social.social_safety_decision({actor.ModuleProfileId}, {actor.ModuleProfileId})
-                """).SingleOrDefaultAsync(cancellationToken);
+        await using var socialDb = new SocialDbContext(_socialOptions);
+        var safetyDecision = await socialDb.Database.SqlQuery<string>($"""
+            SELECT decision AS "Value" FROM andril_social.social_safety_decision({actor.ModuleProfileId}, {actor.ModuleProfileId})
+            """).SingleOrDefaultAsync(cancellationToken);
 
-            if (safetyDecision is not null && safetyDecision != "allowed")
-            {
-                throw new UnauthorizedAccessException("Social safety standing check denied contextual generation.");
-            }
+        if (string.IsNullOrWhiteSpace(safetyDecision) || safetyDecision != "allowed")
+        {
+            throw new UnauthorizedAccessException("Social safety standing check denied contextual generation or missing safety evidence.");
         }
 
         // 4. Authorized Conversation Evidence (if scoped to conversation)
-        if (_conversationRepository is not null && purpose.ScopeId == "current-conversation")
+        string? contextSummary = null;
+        if (purpose.ScopeId == "current-conversation")
         {
-            await _conversationRepository.ListAsync(actor, limit: 1, cancellationToken);
+            if (_conversationRepository is null)
+            {
+                throw new UnauthorizedAccessException("Conversation repository authority required for conversation-scoped contextual generation.");
+            }
+
+            var conversations = await _conversationRepository.ListAsync(actor, limit: 1, cancellationToken);
+            if (conversations is not null && conversations.Count > 0)
+            {
+                var recentConversation = conversations[0];
+                var recentMessages = await _conversationRepository.ReadRecentMessagesAsync(actor, recentConversation.ConversationId, limit: 3, cancellationToken);
+                if (recentMessages is not null && recentMessages.Count > 0)
+                {
+                    var summaries = new List<string>();
+                    foreach (var msg in recentMessages)
+                    {
+                        if (!string.IsNullOrWhiteSpace(msg.Text))
+                        {
+                            summaries.Add($"[{msg.Role}]: {msg.Text}");
+                        }
+                    }
+                    if (summaries.Count > 0)
+                    {
+                        contextSummary = string.Join(" | ", summaries);
+                    }
+                }
+            }
         }
 
         cancellationToken.ThrowIfCancellationRequested();
 
         // 5. Approved Provider Dispatch Boundary
-        var promptText = $"Contextual recommendation for purpose '{purpose.Id}' (version {purpose.Version}, scope '{purpose.ScopeId}')";
+        var promptText = contextSummary is not null
+            ? $"Contextual recommendation for purpose '{purpose.Id}' (version {purpose.Version}, scope '{purpose.ScopeId}') with authorized context: {contextSummary}"
+            : $"Contextual recommendation for purpose '{purpose.Id}' (version {purpose.Version}, scope '{purpose.ScopeId}')";
         var prompt = new AiProviderPrompt(AiModule.Social, promptText);
 
         var response = await _responseProvider.GenerateAsync(prompt, cancellationToken);

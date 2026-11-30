@@ -101,7 +101,8 @@ public sealed class PostgresGroupLifecycleRepository(
         ExecuteAsync(group, GroupLifecycleOperation.CompleteDeletion, requestId, expectedRevision, cancellationToken);
 
     /// <summary>
-    /// Retrieves candidate active groups eligible for dormancy evaluation up to the specified bounded batch size.
+    /// Retrieves candidate groups eligible for dormancy or deletion evaluation (active or archived) up to the specified bounded batch size.
+    /// Fair bounded processing prioritizes overdue recovery deadlines, then archival timestamps, then revisions.
     /// </summary>
     public async Task<IReadOnlyList<GroupLifecycleSnapshot>> GetDormancyCandidatesAsync(
         int batchSize,
@@ -113,15 +114,47 @@ public sealed class PostgresGroupLifecycleRepository(
         await using var db = new GroupsDbContext(options);
         var records = await db.Set<GroupRecord>()
             .AsNoTracking()
-            .Where(r => r.IsActive && r.ArchivedAtUtc == null && r.DeletedAtUtc == null)
-            .OrderBy(r => r.Revision)
+            .Where(r => (r.IsActive && r.ArchivedAtUtc == null && r.DeletedAtUtc == null)
+                     || (!r.IsActive && r.ArchivedAtUtc != null && r.DeletedAtUtc == null))
+            .OrderBy(r => r.RecoveryExpiresAtUtc.HasValue ? 0 : 1)
+            .ThenBy(r => r.RecoveryExpiresAtUtc)
+            .ThenBy(r => r.Revision)
             .Take(bound)
             .ToListAsync(cancellationToken);
 
         return records.Select(r =>
         {
             var scope = new GroupLifecycleScope(r.Id, new GroupModuleScope(r.Module, (GroupKind)r.Kind));
-            return new GroupLifecycleSnapshot(scope, GroupLifecycleState.Active, r.Revision, r.ArchivedAtUtc, r.RecoveryExpiresAtUtc);
+            var state = r.DeletedAtUtc.HasValue
+                ? GroupLifecycleState.Deleted
+                : (r.ArchivedAtUtc.HasValue ? GroupLifecycleState.Archived : GroupLifecycleState.Active);
+            return new GroupLifecycleSnapshot(scope, state, r.Revision, r.ArchivedAtUtc, r.RecoveryExpiresAtUtc, r.DeletedAtUtc);
+        }).ToList();
+    }
+
+    /// <summary>
+    /// Retrieves candidate archived groups eligible for permanent deletion evaluation up to the specified bounded batch size.
+    /// </summary>
+    public async Task<IReadOnlyList<GroupLifecycleSnapshot>> GetArchivedCandidatesAsync(
+        int batchSize,
+        CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var bound = Math.Clamp(batchSize, 1, 200);
+        ArgumentNullException.ThrowIfNull(options);
+        await using var db = new GroupsDbContext(options);
+        var records = await db.Set<GroupRecord>()
+            .AsNoTracking()
+            .Where(r => !r.IsActive && r.ArchivedAtUtc != null && r.DeletedAtUtc == null)
+            .OrderBy(r => r.RecoveryExpiresAtUtc)
+            .ThenBy(r => r.Revision)
+            .Take(bound)
+            .ToListAsync(cancellationToken);
+
+        return records.Select(r =>
+        {
+            var scope = new GroupLifecycleScope(r.Id, new GroupModuleScope(r.Module, (GroupKind)r.Kind));
+            return new GroupLifecycleSnapshot(scope, GroupLifecycleState.Archived, r.Revision, r.ArchivedAtUtc, r.RecoveryExpiresAtUtc, r.DeletedAtUtc);
         }).ToList();
     }
 

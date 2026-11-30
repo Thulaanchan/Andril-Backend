@@ -103,7 +103,16 @@ public static class SharedGroupsRuntimeExtensions
                         await using var scope = scopeFactory.CreateAsyncScope();
                         var repo = scope.ServiceProvider.GetRequiredService<PostgresGroupLifecycleRepository>();
                         return await repo.ArchiveAsync(group, reqId, rev, ct);
-                    });
+                    },
+                    requestIdGenerator: null,
+                    deletionAction: async (group, reqId, rev, ct) =>
+                    {
+                        await using var scope = scopeFactory.CreateAsyncScope();
+                        var repo = scope.ServiceProvider.GetRequiredService<PostgresGroupLifecycleRepository>();
+                        return await repo.CompleteDeletionAsync(group, reqId, rev, ct);
+                    },
+                    holdChecker: null, // Fail closed: no deletion without genuine M6 hold authority
+                    cleanupChecker: null); // Fail closed: no deletion without genuine M2/M4 cleanup acceptance
             });
         }
 
