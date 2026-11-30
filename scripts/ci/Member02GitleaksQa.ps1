@@ -1,6 +1,25 @@
 function Get-QaSha256([string]$Value) {
-    [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData(
-        [Text.Encoding]::UTF8.GetBytes($Value))).ToLowerInvariant()
+    $sha256 = [Security.Cryptography.SHA256]::Create()
+    try {
+        [BitConverter]::ToString($sha256.ComputeHash([Text.Encoding]::UTF8.GetBytes($Value))).Replace('-', '').ToLowerInvariant()
+    } finally {
+        $sha256.Dispose()
+    }
+}
+
+function Read-QaJsonFile([string]$Path) {
+    $json = Get-Content -LiteralPath $Path -Raw
+    if ($json.TrimStart() -notmatch '^\[') { throw 'Invalid JSON array.' }
+    $parsed = ConvertFrom-Json -InputObject $json
+    $records = New-Object System.Collections.ArrayList
+    foreach ($item in @($parsed)) {
+        if ($null -eq $item) { continue }
+        if ($item -isnot [System.Management.Automation.PSCustomObject]) { throw 'Invalid JSON record.' }
+        $record = @{}
+        foreach ($property in $item.PSObject.Properties) { $record[$property.Name] = $property.Value }
+        $null = $records.Add($record)
+    }
+    return ,$records.ToArray()
 }
 
 function Test-QaPositiveInteger($Value) {
@@ -8,9 +27,9 @@ function Test-QaPositiveInteger($Value) {
 }
 
 function Read-QaHistoryDispositions([string]$Path) {
-    # Exact complete-record authorization: FIX03's eleven unchanged records and
-    # SEC01 D01/D02 only. Canonical field order is $fields below, LF-separated UTF-8.
-    # SEC01 decision: AND-M6-M2-PHASE05-SEC01-D01-D04-FINAL-ACCEPTANCE-20261129.
+    # Exact complete-record authorization: thirteen unchanged records plus three exact Catalogue dispositions.
+    # Canonical field order is $fields below, LF-separated UTF-8.
+    # Catalogue decision: AND-M6-M1-M2-M3-CATALOGUE-SEC06-FULL-AUTHORIZATION-20261130.
     # All metadata, including evidence, introducing commit and decision, is pinned.
     $approvedRecordHashes = @{
         '0d704324938e56a88527f137595b7b78d0057e0a:docs/M5_Frontend_API_Readiness_20261125.md:generic-api-key:47' = '59c2f3ff5abe79fb4378686d3502955eb24b0b3638d84380143e106eb7951780'
@@ -26,8 +45,11 @@ function Read-QaHistoryDispositions([string]$Path) {
         'a21f9256500b73fd1eea74ccf8af0792830cde52:tests/Andril.SecurityTests/Groups/GroupMembershipControllerTests.cs:generic-api-key:487' = '0e08c1d6afacb5d658a1079ec4a90b3416e8fd0554d580b42146524c72fbbc26'
         '326f9ababf98ee007f227e941ff2bd0396480235:tests/Andril.SecurityTests/Authentication/M2ApiInventoryAcceptanceTests.cs:generic-api-key:83' = '98a62d288199c9b2cb1fede9e0966fad528dda1e0de56eda6402d3c4501a8fb4'
         '326f9ababf98ee007f227e941ff2bd0396480235:tests/Andril.SecurityTests/Authentication/M2ApiInventoryAcceptanceTests.cs:generic-api-key:124' = '21201c272d9bccd2be789b8e162dbed4c09284e20e8644ffc85388459c996713'
+        '7acf83120a1b2bfcfc2f0e7e786c0680f6584d35:contracts/flutter/learning_catalogue_v1.g.dart:generic-api-key:2' = '53da087af2f4bbfb10840689c4427de974ad5a21491b7a7eab7805297ab30bce'
+        'f8f30f25cbb2501760d51e3b2a4941b9a4b45b2b:contracts/flutter/learning_catalogue_v1.g.dart:generic-api-key:2' = 'ae62624ebdb49136bc2baa79d942539bffc358a66b1f665751729fde9a6edce1'
+        '3238d4d28fc51eaebc9ba56443fe1d2e2abfb661:contracts/flutter/learning_catalogue_v1.g.dart:generic-api-key:2' = 'c6385cb8f41b6c6494c90964c387ad2f863e73c38e55f481c9e6e07d099d202d'
     }
-    $records = Get-Content -LiteralPath $Path -Raw | ConvertFrom-Json -AsHashtable -NoEnumerate
+    $records = Read-QaJsonFile $Path
     if ($records -isnot [array] -or $records.Count -eq 0) { throw 'Invalid historical disposition manifest.' }
     $entries = [Collections.Generic.Dictionary[string, object]]::new([StringComparer]::Ordinal)
     $fields = @('commit', 'introducingCommit', 'rule', 'path', 'line', 'endLine',
@@ -51,9 +73,10 @@ function Read-QaHistoryDispositions([string]$Path) {
             $record.decision -isnot [string] -or
             !$approvedRecordHashes.ContainsKey($record.fingerprint) -or
             (Get-QaSha256 (($fields | ForEach-Object { [string]$record[$_] }) -join "`n")) -cne $approvedRecordHashes[$record.fingerprint] -or
-            !$entries.TryAdd($record.fingerprint, $record)) {
+            $entries.ContainsKey($record.fingerprint)) {
             throw 'Invalid or duplicate historical disposition.'
         }
+        $entries.Add($record.fingerprint, $record)
     }
     return ,$entries
 }
@@ -63,7 +86,7 @@ function Get-QaGitleaksResult([string]$Mode, [int]$ExitCode, [string]$Report, $D
     $accepted = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     $reportValid = $false
     try {
-        $records = Get-Content -LiteralPath $Report -Raw | ConvertFrom-Json -AsHashtable -NoEnumerate
+        $records = Read-QaJsonFile $Report
         if ($records -isnot [array]) { throw 'Invalid scanner report.' }
         foreach ($record in $records) {
             if ($record -isnot [Collections.IDictionary] -or
