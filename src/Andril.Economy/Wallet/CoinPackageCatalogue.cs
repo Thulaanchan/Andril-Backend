@@ -29,7 +29,26 @@ public static class CoinPackageCatalogue
         new CoinPackageTier("coins-2500", "2,500 Coins (+25% Bonus)", 2500, 1999, 25)
     });
 
-    public static CoinPackageTier Find(string id) =>
-        Packages.SingleOrDefault(p => p.Id == id)
-        ?? throw new ArgumentException("Unsupported coin package tier.", nameof(id));
+    /// <summary>
+    /// Normalizes coin package identifiers (DEC-M2-FIN-01) across common alias formats.
+    /// </summary>
+    public static string NormalizeId(string id)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(id);
+        return id.Trim().ToLowerInvariant() switch
+        {
+            "100" or "coins-100" or "andril-coins-100" => "coins-100",
+            "550" or "coins-550" or "andril-coins-550" => "coins-550",
+            "1200" or "coins-1200" or "andril-coins-1200" => "coins-1200",
+            "2500" or "coins-2500" or "andril-coins-2500" => "coins-2500",
+            _ => id.Trim().ToLowerInvariant()
+        };
+    }
+
+    public static CoinPackageTier Find(string id)
+    {
+        var normalized = NormalizeId(id);
+        return Packages.SingleOrDefault(p => p.Id == normalized)
+            ?? throw new ArgumentException("Unsupported coin package tier.", nameof(id));
+    }
 }
