@@ -1,5 +1,6 @@
 using System.Data.Common;
 using Andril.API.Authorization.Social;
+using Andril.API.Integrations.RTC;
 using Andril.Common.Accounts.Onboarding;
 using Andril.Persistence.DbContexts;
 using Andril.Persistence.Repositories.Social;
@@ -128,6 +129,7 @@ public static class SocialMatchingRuntimeExtensions
                 profileResolver,
                 blockChecker);
         });
+        services.AddCommunicationAuthorizationAdapter();
         services.AddSingleton(new MatchingRuntime(runtimeRole, distances, interestSelections, personality, receivedLikes));
         services.AddHostedService<MatchingStartupCheck>();
         return services;
