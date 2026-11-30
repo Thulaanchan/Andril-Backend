@@ -85,8 +85,25 @@ public sealed class SocialContextualRecommendationGenerator : IAiContextualRecom
             throw new UnauthorizedAccessException("Contextual Social AI is restricted to verified adults (18+).");
         }
 
-        // 3. Authoritative Social Profile and Safety Clearance
+        // 3. Authoritative Social Profile, Safety Clearance, and Durable Consent
         await using var socialDb = new SocialDbContext(_socialOptions);
+
+        var consentState = await socialDb.Database.SqlQuery<int?>($"""
+            SELECT state AS "Value"
+            FROM andril_social_ai.consents
+            WHERE account_id = {actor.UserId}
+              AND profile_id = {actor.ModuleProfileId}
+              AND purpose_id = {purpose.Id}
+            ORDER BY offered_at_utc DESC
+            LIMIT 1
+            """).FirstOrDefaultAsync(cancellationToken);
+
+        // State 4 = Declined, 5 = Revoked, 6 = Invalidated
+        if (consentState is 4 or 5 or 6)
+        {
+            throw new UnauthorizedAccessException("Contextual AI consent has been declined, revoked, or invalidated.");
+        }
+
         var safetyDecision = await socialDb.Database.SqlQuery<string>($"""
             SELECT decision AS "Value" FROM andril_social.social_safety_decision({actor.ModuleProfileId}, {actor.ModuleProfileId})
             """).SingleOrDefaultAsync(cancellationToken);
@@ -109,6 +126,32 @@ public sealed class SocialContextualRecommendationGenerator : IAiContextualRecom
             if (conversations is not null && conversations.Count > 0)
             {
                 var recentConversation = conversations[0];
+
+                // Authoritative relationship standing check for direct conversation
+                var match = await socialDb.Database.SqlQuery<MatchPairRow>($"""
+                    SELECT first_profile_id AS "FirstProfileId", second_profile_id AS "SecondProfileId"
+                    FROM andril_social.social_matches
+                    WHERE id = {recentConversation.ConversationId} AND state = 1 AND revoked_at_utc IS NULL
+                      AND (first_profile_id = {actor.ModuleProfileId} OR second_profile_id = {actor.ModuleProfileId})
+                    """).FirstOrDefaultAsync(cancellationToken);
+
+                if (match is not null)
+                {
+                    var partnerProfileId = match.FirstProfileId == actor.ModuleProfileId
+                        ? match.SecondProfileId
+                        : match.FirstProfileId;
+
+                    var partnerSafety = await socialDb.Database.SqlQuery<string>($"""
+                        SELECT decision AS "Value"
+                        FROM andril_social.social_safety_decision({actor.ModuleProfileId}, {partnerProfileId})
+                        """).SingleOrDefaultAsync(cancellationToken);
+
+                    if (string.IsNullOrWhiteSpace(partnerSafety) || partnerSafety != "allowed")
+                    {
+                        throw new UnauthorizedAccessException("Relationship safety clearance failed for the selected conversation context.");
+                    }
+                }
+
                 var recentMessages = await _conversationRepository.ReadRecentMessagesAsync(actor, recentConversation.ConversationId, limit: 3, cancellationToken);
                 if (recentMessages is not null && recentMessages.Count > 0)
                 {
@@ -144,6 +187,18 @@ public sealed class SocialContextualRecommendationGenerator : IAiContextualRecom
             throw new InvalidOperationException("AI response provider returned empty content.");
         }
 
+        // Moderation: reject response if output exceeds permissible size boundaries
+        if (response.Text.Length > 4000)
+        {
+            throw new InvalidOperationException("AI response exceeded permissible output length boundaries.");
+        }
+
         return response.Text;
+    }
+
+    private sealed class MatchPairRow
+    {
+        public Guid FirstProfileId { get; init; }
+        public Guid SecondProfileId { get; init; }
     }
 }
