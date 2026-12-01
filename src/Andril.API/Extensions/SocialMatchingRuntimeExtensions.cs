@@ -2,11 +2,14 @@ using System.Data.Common;
 using Andril.API.Authorization.Social;
 using Andril.API.Integrations.RTC;
 using Andril.Common.Accounts.Onboarding;
+using Andril.Common.Accounts.Profiles;
 using Andril.Persistence.DbContexts;
 using Andril.Persistence.Repositories.Social;
 using Andril.Shared.Authentication;
 using Andril.Shared.Contracts;
+using Andril.Social.Entities;
 using Andril.Social.Interfaces;
+using Andril.Social.Matching;
 using Andril.Social.Services;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -81,9 +84,14 @@ public static class SocialMatchingRuntimeExtensions
         services.TryAddScoped<IChatMatchAuthorizationVerifier>(provider =>
         {
             var relationshipRepository = provider.GetRequiredService<ISocialRelationshipTransactionRepository>();
+            var profileService = provider.GetService<IPrivateProfileService>();
             var currentUser = provider.GetService<ICurrentUser>();
             var accountsDb = provider.GetService<AccountsDbContext>();
             var socialDbOptions = provider.GetService<DbContextOptions<SocialDbContext>>();
+
+            var composedRepository = (profileService is not null && accountsDb is not null)
+                ? new TransactionalSocialRelationshipReadAdapter(relationshipRepository, profileService, accountsDb)
+                : relationshipRepository;
 
             Func<CancellationToken, Task<Guid?>>? profileResolver = (currentUser is not null && accountsDb is not null)
                 ? async ct =>
@@ -111,10 +119,20 @@ public static class SocialMatchingRuntimeExtensions
                     try
                     {
                         await using var db = new SocialDbContext(socialDbOptions);
-                        var decision = await db.Database.SqlQuery<string>($"""
+                        await using var tx = await db.Database.BeginTransactionAsync(ct);
+                        await db.Database.ExecuteSqlInterpolatedAsync($"""
+                            SELECT set_config('role', {runtimeRole}, true)
+                            """, ct);
+                        var callerDecision = await db.Database.SqlQuery<string>($"""
                             SELECT decision AS "Value" FROM andril_social.social_safety_decision({initiator}, {recipient})
                             """).SingleOrDefaultAsync(ct);
-                        return decision != "allowed";
+                        if (!string.Equals(callerDecision, "allowed", StringComparison.OrdinalIgnoreCase))
+                            return true;
+
+                        var reciprocalDecision = await db.Database.SqlQuery<string>($"""
+                            SELECT decision AS "Value" FROM andril_social.social_safety_decision({recipient}, {initiator})
+                            """).SingleOrDefaultAsync(ct);
+                        return !string.Equals(reciprocalDecision, "allowed", StringComparison.OrdinalIgnoreCase);
                     }
                     catch
                     {
@@ -124,7 +142,7 @@ public static class SocialMatchingRuntimeExtensions
                 : null;
 
             return new ChatMatchAuthorizationVerifier(
-                relationshipRepository,
+                composedRepository,
                 currentUser,
                 profileResolver,
                 blockChecker);
@@ -133,6 +151,56 @@ public static class SocialMatchingRuntimeExtensions
         services.AddSingleton(new MatchingRuntime(runtimeRole, distances, interestSelections, personality, receivedLikes));
         services.AddHostedService<MatchingStartupCheck>();
         return services;
+    }
+
+    private sealed class TransactionalSocialRelationshipReadAdapter(
+        ISocialRelationshipTransactionRepository inner,
+        IPrivateProfileService profileService,
+        AccountsDbContext accountsDb) : ISocialRelationshipTransactionRepository
+    {
+        public Task<SocialRelationshipSnapshot> GetRelationshipStateAsync(
+            SocialProfilePairKey pairKey,
+            Guid requestingProfileId,
+            CancellationToken cancellationToken = default)
+        {
+            if (accountsDb.Database.CurrentTransaction is not null)
+                return inner.GetRelationshipStateAsync(pairKey, requestingProfileId, cancellationToken);
+
+            return profileService.WithAuthorizedProfileAsync("social", profile =>
+            {
+                if (profile.ProfileId != requestingProfileId)
+                    throw new ProfileAccessDeniedException();
+
+                return inner.GetRelationshipStateAsync(pairKey, requestingProfileId, cancellationToken);
+            }, cancellationToken);
+        }
+
+        public Task<SocialDirectionalInterest?> GetDirectionalInterestAsync(
+            SocialProfilePairKey pairKey,
+            Guid actingProfileId,
+            CancellationToken cancellationToken = default) =>
+            inner.GetDirectionalInterestAsync(pairKey, actingProfileId, cancellationToken);
+
+        public Task<SocialDirectionalInterest?> GetReciprocalInterestAsync(
+            SocialProfilePairKey pairKey,
+            Guid actingProfileId,
+            CancellationToken cancellationToken = default) =>
+            inner.GetReciprocalInterestAsync(pairKey, actingProfileId, cancellationToken);
+
+        public Task<SocialInterestTransactionResult> RecordInterestAndTryMatchAsync(
+            SocialProfilePairKey pairKey,
+            Guid actingProfileId,
+            bool isPositive,
+            DateTime timestampUtc,
+            CancellationToken cancellationToken = default) =>
+            inner.RecordInterestAndTryMatchAsync(pairKey, actingProfileId, isPositive, timestampUtc, cancellationToken);
+
+        public Task<SocialRevocationTransactionResult> RevokeMatchAsync(
+            SocialProfilePairKey pairKey,
+            Guid actingProfileId,
+            DateTime timestampUtc,
+            CancellationToken cancellationToken = default) =>
+            inner.RevokeMatchAsync(pairKey, actingProfileId, timestampUtc, cancellationToken);
     }
 
     private sealed record MatchingRuntime(string Role, bool Distances, bool Interests, bool Personality, bool ReceivedLikes);
