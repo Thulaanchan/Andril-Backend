@@ -6,6 +6,7 @@ using ModuleNames = Andril.Common.Accounts.StarterModules.StarterModules;
 [assembly: InternalsVisibleTo("Andril.UnitTests")]
 [assembly: InternalsVisibleTo("Andril.Persistence")]
 [assembly: InternalsVisibleTo("Andril.IntegrationTests")]
+[assembly: InternalsVisibleTo("Andril.SecurityTests")]
 
 namespace Andril.Common.Accounts.Lifecycle;
 
