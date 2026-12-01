@@ -101,6 +101,20 @@ public interface IAiContextualRecommendationGenerator
         AiAuthorizedActor actor,
         AiConsentPurpose purpose,
         CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Generates recommendation content bound directly to the admitted canonical pending consent reference.
+    /// Defaults to purpose-only delegation for existing test stubs until migrated.
+    /// </summary>
+    Task<string> GenerateRecommendationAsync(
+        AiModule module,
+        AiAuthorizedActor actor,
+        AiConsentPendingReference pendingConsent,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(pendingConsent);
+        return GenerateRecommendationAsync(module, actor, pendingConsent.Reference.Purpose, cancellationToken);
+    }
 }
 
 /// <summary>
@@ -178,7 +192,7 @@ public sealed class AiContextualRecommendationService
 
         // 5. Generate minimal contextual recommendation
         var content = await _generator.GenerateRecommendationAsync(
-            targetModule, currentActor, pendingConsent.Reference.Purpose, cancellationToken);
+            targetModule, currentActor, pendingConsent, cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();
 
         // 6. Re-verify consent continuation immediately before delivery
