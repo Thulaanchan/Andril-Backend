@@ -279,7 +279,15 @@ public sealed class SocialContextualConsentRepositoryPostgresTests
         var accountsOptions = new DbContextOptionsBuilder<AccountsDbContext>().UseNpgsql(fixture.ConnectionString).Options;
         var socialOptions = new DbContextOptionsBuilder<SocialDbContext>().UseNpgsql(fixture.ConnectionString).Options;
         var provider = new TestAiResponseProvider();
-        var generator = new SocialContextualRecommendationGenerator(accountsOptions, socialOptions, provider, consentRepository: fixture.Repository);
+        var dispatchBoundary = new TestProviderDispatchBoundary();
+        var safetyGateway = new TestSafetyReviewGateway();
+        var generator = new SocialContextualRecommendationGenerator(
+            accountsOptions,
+            socialOptions,
+            provider,
+            consentRepository: fixture.Repository,
+            dispatchBoundary: dispatchBoundary,
+            safetyGateway: safetyGateway);
 
         var purpose = new AiConsentPurpose("fixture-purpose", "v1", "self");
         var result = await generator.GenerateRecommendationAsync(AiModule.Social, fixture.Actor, purpose);
@@ -306,7 +314,15 @@ public sealed class SocialContextualConsentRepositoryPostgresTests
         var accountsOptions = new DbContextOptionsBuilder<AccountsDbContext>().UseNpgsql(fixture.ConnectionString).Options;
         var socialOptions = new DbContextOptionsBuilder<SocialDbContext>().UseNpgsql(fixture.ConnectionString).Options;
         var provider = new TestAiResponseProvider();
-        var generator = new SocialContextualRecommendationGenerator(accountsOptions, socialOptions, provider, consentRepository: fixture.Repository);
+        var dispatchBoundary = new TestProviderDispatchBoundary();
+        var safetyGateway = new TestSafetyReviewGateway();
+        var generator = new SocialContextualRecommendationGenerator(
+            accountsOptions,
+            socialOptions,
+            provider,
+            consentRepository: fixture.Repository,
+            dispatchBoundary: dispatchBoundary,
+            safetyGateway: safetyGateway);
 
         // Simulate withdrawal during provider execution
         provider.OnGenerate = async _ =>
@@ -339,7 +355,15 @@ public sealed class SocialContextualConsentRepositoryPostgresTests
         var accountsOptions = new DbContextOptionsBuilder<AccountsDbContext>().UseNpgsql(fixture.ConnectionString).Options;
         var socialOptions = new DbContextOptionsBuilder<SocialDbContext>().UseNpgsql(fixture.ConnectionString).Options;
         var provider = new TestAiResponseProvider();
-        var generator = new SocialContextualRecommendationGenerator(accountsOptions, socialOptions, provider, consentRepository: fixture.Repository);
+        var dispatchBoundary = new TestProviderDispatchBoundary();
+        var safetyGateway = new TestSafetyReviewGateway();
+        var generator = new SocialContextualRecommendationGenerator(
+            accountsOptions,
+            socialOptions,
+            provider,
+            consentRepository: fixture.Repository,
+            dispatchBoundary: dispatchBoundary,
+            safetyGateway: safetyGateway);
 
         // Simulate concurrent completion by another process during provider execution
         provider.OnGenerate = async _ =>
@@ -370,7 +394,15 @@ public sealed class SocialContextualConsentRepositoryPostgresTests
         var accountsOptions = new DbContextOptionsBuilder<AccountsDbContext>().UseNpgsql(fixture.ConnectionString).Options;
         var socialOptions = new DbContextOptionsBuilder<SocialDbContext>().UseNpgsql(fixture.ConnectionString).Options;
         var provider = new TestAiResponseProvider { Fail = true };
-        var generator = new SocialContextualRecommendationGenerator(accountsOptions, socialOptions, provider, consentRepository: fixture.Repository);
+        var dispatchBoundary = new TestProviderDispatchBoundary();
+        var safetyGateway = new TestSafetyReviewGateway();
+        var generator = new SocialContextualRecommendationGenerator(
+            accountsOptions,
+            socialOptions,
+            provider,
+            consentRepository: fixture.Repository,
+            dispatchBoundary: dispatchBoundary,
+            safetyGateway: safetyGateway);
 
         var purpose = new AiConsentPurpose("fixture-purpose", "v1", "self");
         await Assert.ThrowsAsync<InvalidOperationException>(() =>
@@ -396,7 +428,15 @@ public sealed class SocialContextualConsentRepositoryPostgresTests
         var accountsOptions = new DbContextOptionsBuilder<AccountsDbContext>().UseNpgsql(fixture.ConnectionString).Options;
         var socialOptions = new DbContextOptionsBuilder<SocialDbContext>().UseNpgsql(fixture.ConnectionString).Options;
         var provider = new TestAiResponseProvider { Fail = true };
-        var generator = new SocialContextualRecommendationGenerator(accountsOptions, socialOptions, provider, consentRepository: fixture.Repository);
+        var dispatchBoundary = new TestProviderDispatchBoundary();
+        var safetyGateway = new TestSafetyReviewGateway();
+        var generator = new SocialContextualRecommendationGenerator(
+            accountsOptions,
+            socialOptions,
+            provider,
+            consentRepository: fixture.Repository,
+            dispatchBoundary: dispatchBoundary,
+            safetyGateway: safetyGateway);
 
         var purpose = new AiConsentPurpose("fixture-purpose", "v1", "self");
         await Assert.ThrowsAsync<InvalidOperationException>(() =>
@@ -576,5 +616,95 @@ public sealed class SocialContextualConsentRepositoryPostgresTests
 
             return new AiProviderResponse(ResponseText, false);
         }
+    }
+
+    private sealed class TestProviderDispatchBoundary : IAiProviderDispatchBoundary
+    {
+        public AiProviderDispatchOutcome Outcome { get; set; } = AiProviderDispatchOutcome.Sent;
+        public List<AiProviderDispatchBinding> Bindings { get; } = [];
+
+        public async Task<AiProviderDispatchReceipt> DispatchAsync(
+            AiProviderDispatchBinding binding,
+            Func<CancellationToken, Task> send,
+            CancellationToken cancellationToken = default)
+        {
+            Bindings.Add(binding);
+            if (Outcome != AiProviderDispatchOutcome.Sent)
+            {
+                return new AiProviderDispatchReceipt(Outcome);
+            }
+
+            await send(cancellationToken);
+            return new AiProviderDispatchReceipt(AiProviderDispatchOutcome.Sent);
+        }
+    }
+
+    private sealed class TestSafetyReviewGateway : IAiSafetyReviewGateway
+    {
+        public AiSafetyOutcome InputOutcome { get; set; } = AiSafetyOutcome.ClearedForFurtherChecks;
+        public AiSafetyOutcome OutputOutcome { get; set; } = AiSafetyOutcome.ClearedForFurtherChecks;
+        public List<AiSafetyAssessmentRequest> Requests { get; } = [];
+
+        public Task<AiSafetyAssessmentResult> AssessAsync(
+            AiSafetyAssessmentRequest request,
+            CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            Requests.Add(request);
+            var outcome = request.Subject.Stage == AiSafetyStage.UserInput ? InputOutcome : OutputOutcome;
+            return Task.FromResult(new AiSafetyAssessmentResult(
+                request.Subject,
+                request.ContentDigest,
+                Guid.NewGuid(),
+                outcome));
+        }
+
+        public Task<AiReviewAcknowledgement> SubmitUserReportAsync(AiReviewRequestBinding request, CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+
+        public Task<AiValidatedSafetyFlag?> ValidateFlagAsync(AiSafetySubject subject, Guid flagId, CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+
+        public Task<AiReviewAcknowledgement> RouteValidatedFlagAsync(AiReviewRequestBinding request, AiValidatedSafetyFlag evidence, CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+    }
+
+    private sealed class TestPrivacyAcknowledgementRepository : IAiPrivacyAcknowledgementRepository
+    {
+        public AiAcknowledgementOutcome Outcome { get; set; } = AiAcknowledgementOutcome.Available;
+        public bool Acknowledged { get; set; } = true;
+        public long Version { get; set; } = 42L;
+        public string PolicyVersion { get; set; } = "v1";
+
+        public Task<AiAcknowledgementResult> ReadAsync(AiAuthorizedActor actor, CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (Outcome != AiAcknowledgementOutcome.Available)
+            {
+                return Task.FromResult(new AiAcknowledgementResult(Outcome));
+            }
+
+            return Task.FromResult(new AiAcknowledgementResult(
+                AiAcknowledgementOutcome.Available,
+                new AiAcknowledgementState(
+                    PolicyVersion,
+                    Acknowledged,
+                    new AiAcknowledgementRevision(actor.UserId, Version))));
+        }
+
+        public Task<AiAcknowledgementResult> AcknowledgeAsync(
+            AiAuthorizedActor actor,
+            string reviewedPolicyVersion,
+            Guid operationId,
+            AiAcknowledgementRevision? expectedRevision,
+            CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+
+        public Task<AiAcknowledgementResult> RevokeAsync(
+            AiAuthorizedActor actor,
+            Guid operationId,
+            AiAcknowledgementRevision? expectedRevision,
+            CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
     }
 }
