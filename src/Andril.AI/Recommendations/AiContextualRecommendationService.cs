@@ -113,7 +113,7 @@ public interface IAiContextualRecommendationGenerator
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(pendingConsent);
-        return GenerateRecommendationAsync(module, actor, pendingConsent.Reference.Purpose, cancellationToken);
+        return Task.FromException<string>(new UnauthorizedAccessException("Admitted-reference generation is unavailable."));
     }
 }
 
@@ -253,7 +253,7 @@ public sealed class AiContextualRecommendationService
         AiConsentResult deliveryConsentResult;
         try
         {
-            deliveryConsentResult = await _consentService.CheckPendingAsync(pendingConsent, cancellationToken);
+            deliveryConsentResult = await _consentService.CheckCompletedResultAsync(pendingConsent, content, cancellationToken);
         }
         catch (OperationCanceledException)
         {
@@ -274,7 +274,7 @@ public sealed class AiContextualRecommendationService
 
         cancellationToken.ThrowIfCancellationRequested();
 
-        if (deliveryConsentResult.Outcome != AiConsentOutcome.ContinuationVerified)
+        if (deliveryConsentResult.Outcome != AiConsentOutcome.DisclosureVerified)
         {
             if (deliveryConsentResult.Outcome is AiConsentOutcome.Revoked or AiConsentOutcome.Withdrawn or AiConsentOutcome.Expired)
             {
@@ -284,7 +284,7 @@ public sealed class AiContextualRecommendationService
             return AiContextualRecommendationDeliveryResult.Suppressed(AiContextualSuppressionReason.ConsentNotVerified);
         }
 
-        if (deliveryConsentResult.Snapshot is null || deliveryConsentResult.Snapshot.State != AiConsentState.Started)
+        if (deliveryConsentResult.Snapshot is null || deliveryConsentResult.Snapshot.State != AiConsentState.Completed)
         {
             if (deliveryConsentResult.Snapshot?.State is AiConsentState.Revoked or AiConsentState.Expired or AiConsentState.Declined)
             {
@@ -295,7 +295,6 @@ public sealed class AiContextualRecommendationService
         }
 
         if (deliveryConsentResult.Snapshot.AttemptId != pendingConsent.AttemptId ||
-            deliveryConsentResult.Snapshot.Revision != pendingConsent.ConsentRevision ||
             deliveryConsentResult.Snapshot.Reference != pendingConsent.Reference)
         {
             return AiContextualRecommendationDeliveryResult.Suppressed(AiContextualSuppressionReason.ConsentStateInvalid);

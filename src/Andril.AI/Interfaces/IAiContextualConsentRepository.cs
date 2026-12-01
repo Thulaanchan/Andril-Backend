@@ -72,6 +72,17 @@ public interface IAiContextualConsentRepository
     Task<AiConsentResult> FailAttemptAsync(AiConsentPendingReference pending, AiConsentLifecycle lifecycle, CancellationToken cancellationToken = default) =>
         Task.FromResult(new AiConsentResult(AiConsentOutcome.Denied));
 
+
+    /// <summary>One durable execution claim for the exact admitted attempt; duplicates never grant execution.</summary>
+    Task<AiConsentResult> ClaimExecutionAsync(AiConsentPendingReference pending, CancellationToken cancellationToken = default) =>
+        Task.FromResult(new AiConsentResult(AiConsentOutcome.Denied));
+    /// <summary>Atomically complete a claimed attempt and bind the exact UTF-8 SHA-256 result digest. No content is journaled.</summary>
+    Task<AiConsentResult> CompleteResultAsync(AiConsentPendingReference pending, string resultDigest, CancellationToken cancellationToken = default) =>
+        Task.FromResult(new AiConsentResult(AiConsentOutcome.Denied));
+    /// <summary>Fresh disclosure authorization, separate from settlement. Never authorizes execution or restores consent.</summary>
+    Task<AiConsentResult> CheckCompletedResultAsync(AiConsentPendingReference pending, string resultDigest, CancellationToken cancellationToken = default) =>
+        Task.FromResult(new AiConsentResult(AiConsentOutcome.Denied));
+
     /// <summary>PROTECTED SYSTEM boundary: independently authorize internal caller and verify exact
     /// event scope/reason/epoch in authoritative lifecycle event storage. No current end-user session
     /// required. A caller-provided ID/reason alone grants nothing. Persist revocation and work fences

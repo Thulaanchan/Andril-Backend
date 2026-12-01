@@ -661,17 +661,33 @@ public sealed class SocialContextualRecommendationControllerTests
         public Task<AiConsentResult> CheckPendingAsync(AiConsentPendingReference pending, AiConsentLifecycle lifecycle, CancellationToken cancellationToken = default) =>
             Task.FromResult(Result);
 
+        public Task<AiConsentResult> CheckCompletedResultAsync(AiConsentPendingReference pending, string digest, CancellationToken cancellationToken = default)
+        {
+            // Synthetic completion/disclosure evidence, distinct from the initial pending check.
+            var result = Result;
+            if (result.Outcome != AiConsentOutcome.ContinuationVerified || result.Snapshot?.State != AiConsentState.Started)
+                return Task.FromResult(result);
+            // Validate the ORIGINAL admitted lineage before simulating a canonical settlement revision change.
+            if (!AiContextualConsentPolicy.CanContinue(result.Snapshot, pending.Reference, result.Lifecycle,
+                pending.AttemptId, pending.ConsentRevision))
+                throw new InvalidOperationException("Synthetic disclosure lineage mismatch");
+            return Task.FromResult(result with { Outcome = AiConsentOutcome.DisclosureVerified,
+                Snapshot = result.Snapshot with { State = AiConsentState.Completed, Revision = Guid.NewGuid() } });
+        }
+
         public Task<AiConsentSystemResult> InvalidateFromSystemAsync(AiConsentSystemInvalidation evidence, CancellationToken cancellationToken = default) =>
             throw new NotImplementedException();
     }
 
     private sealed class StubRecommendationGenerator : IAiContextualRecommendationGenerator
     {
+        public Task<string> GenerateRecommendationAsync(AiModule module, AiAuthorizedActor actor, AiConsentPurpose purpose, CancellationToken cancellationToken = default) =>
+            Task.FromException<string>(new UnauthorizedAccessException("Synthetic purpose-only path denied"));
         public string Content { get; set; } = "Recommended: Connect with common interests";
         public bool GeneratorCalled { get; private set; }
         public Action? OnGenerate { get; set; }
 
-        public Task<string> GenerateRecommendationAsync(AiModule module, AiAuthorizedActor actor, AiConsentPurpose purpose, CancellationToken cancellationToken = default)
+        public Task<string> GenerateRecommendationAsync(AiModule module, AiAuthorizedActor actor, AiConsentPendingReference pending, CancellationToken cancellationToken = default)
         {
             GeneratorCalled = true;
             OnGenerate?.Invoke();

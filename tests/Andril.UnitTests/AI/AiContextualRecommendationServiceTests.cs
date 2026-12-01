@@ -81,17 +81,34 @@ public sealed class AiContextualRecommendationServiceTests
             return Task.FromResult(Result);
         }
 
+        public Task<AiConsentResult> CheckCompletedResultAsync(AiConsentPendingReference pending, string digest, CancellationToken cancellationToken = default)
+        {
+            // Synthetic completion/disclosure evidence, distinct from the initial pending check.
+            if (ShouldThrow) throw new InvalidOperationException("Synthetic disclosure unavailable");
+            var result = Results.Count > 0 ? Results.Dequeue() : Result;
+            if (result.Outcome != AiConsentOutcome.ContinuationVerified || result.Snapshot?.State != AiConsentState.Started)
+                return Task.FromResult(result);
+            // Validate the ORIGINAL admitted lineage before simulating a canonical settlement revision change.
+            if (!AiContextualConsentPolicy.CanContinue(result.Snapshot, pending.Reference, result.Lifecycle,
+                pending.AttemptId, pending.ConsentRevision))
+                throw new InvalidOperationException("Synthetic disclosure lineage mismatch");
+            return Task.FromResult(result with { Outcome = AiConsentOutcome.DisclosureVerified,
+                Snapshot = result.Snapshot with { State = AiConsentState.Completed, Revision = Guid.NewGuid() } });
+        }
+
         public Task<AiConsentSystemResult> InvalidateFromSystemAsync(AiConsentSystemInvalidation evidence, CancellationToken cancellationToken = default) =>
             throw new NotImplementedException();
     }
 
     private sealed class StubRecommendationGenerator : IAiContextualRecommendationGenerator
     {
+        public Task<string> GenerateRecommendationAsync(AiModule module, AiAuthorizedActor actor, AiConsentPurpose purpose, CancellationToken cancellationToken = default) =>
+            Task.FromException<string>(new UnauthorizedAccessException("Synthetic purpose-only path denied"));
         public string Content { get; set; } = "Recommended: Review Chapter 4 Exercises";
         public bool GeneratorCalled { get; private set; }
         public Action? OnGenerate { get; set; }
 
-        public Task<string> GenerateRecommendationAsync(AiModule module, AiAuthorizedActor actor, AiConsentPurpose purpose, CancellationToken cancellationToken = default)
+        public Task<string> GenerateRecommendationAsync(AiModule module, AiAuthorizedActor actor, AiConsentPendingReference pending, CancellationToken cancellationToken = default)
         {
             GeneratorCalled = true;
             OnGenerate?.Invoke();
@@ -110,6 +127,39 @@ public sealed class AiContextualRecommendationServiceTests
 
         var service = new AiContextualRecommendationService(auth, privacyGuard, consentService, generator);
         return (service, auth, gate, repo, generator);
+    }
+
+    [Fact]
+    public async Task SyntheticDisclosurePreservesLineageAndAllowsCanonicalSettlementRevisionChange()
+    {
+        var reference = CreateReference();
+        var pending = new AiConsentPendingReference(reference, Id(7), Id(8));
+        var repo = new StubConsentRepository { Result = new(AiConsentOutcome.ContinuationVerified,
+            CreateSnapshot(AiConsentState.Started, pending.AttemptId, pending.ConsentRevision), CreateLifecycle()) };
+        var result = await repo.CheckCompletedResultAsync(pending, new string('A', 64));
+        Assert.Equal(AiConsentOutcome.DisclosureVerified, result.Outcome);
+        Assert.Equal(AiConsentState.Completed, result.Snapshot!.State);
+        Assert.Equal(pending.Reference, result.Snapshot.Reference);
+        Assert.Equal(pending.AttemptId, result.Snapshot.AttemptId);
+        Assert.NotEqual(pending.ConsentRevision, result.Snapshot.Revision);
+    }
+
+    [Theory]
+    [InlineData("revision")]
+    [InlineData("attempt")]
+    [InlineData("operation")]
+    public async Task SyntheticDisclosureRejectsMismatchedAdmittedLineage(string mismatch)
+    {
+        var pending = new AiConsentPendingReference(CreateReference(), Id(7), Id(8));
+        var snapshot = CreateSnapshot(AiConsentState.Started, pending.AttemptId, pending.ConsentRevision);
+        snapshot = mismatch switch
+        {
+            "revision" => snapshot with { Revision = Guid.NewGuid() },
+            "attempt" => snapshot with { AttemptId = Guid.NewGuid() },
+            _ => snapshot with { Reference = snapshot.Reference with { Operation = snapshot.Reference.Operation with { OperationId = Guid.NewGuid() } } }
+        };
+        var repo = new StubConsentRepository { Result = new(AiConsentOutcome.ContinuationVerified, snapshot, CreateLifecycle()) };
+        await Assert.ThrowsAsync<InvalidOperationException>(() => repo.CheckCompletedResultAsync(pending, new string('A', 64)));
     }
 
     [Fact]

@@ -13,6 +13,8 @@ public static class AuthenticationServiceCollectionExtensions
     public static IServiceCollection AddSupabaseAuthentication(
         this IServiceCollection services, IConfiguration configuration, bool isDevelopment)
     {
+        if (!isDevelopment && configuration.GetValue<bool>("SupabaseAuth:AllowLoopbackQaIssuer"))
+            throw new InvalidOperationException("Development issuer configuration is prohibited in deployed environments.");
         services.AddHttpContextAccessor();
         services.AddScoped<ICurrentUser, HttpCurrentUser>();
         services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme).AddJwtBearer(options =>
