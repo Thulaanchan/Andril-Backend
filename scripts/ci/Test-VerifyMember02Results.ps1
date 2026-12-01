@@ -140,7 +140,7 @@ function Test-DiagnosticScenarios {
 }
 
 function Test-ConsolidatedFailurePropagation {
-    $workflow = Get-Content -LiteralPath "$PSScriptRoot/../../.github/workflows/member-02-qa.yml" -Raw
+    $workflow = Get-Content -LiteralPath "$PSScriptRoot/../../.github/workflows/member-02-qa.yml" -Raw -Encoding utf8
     $pattern = '(?s)      - name: Summarize and enforce all required jobs\r?\n        run: \|\r?\n(.*?)      - name: Upload consolidated summary'
     if ($workflow -notmatch $pattern) { throw 'Could not locate the consolidated gate.' }
     $gate = [scriptblock]::Create(($Matches[1] -replace '(?m)^          ', ''))
@@ -183,7 +183,7 @@ function Assert-RelationalCheck([bool]$Condition, [string]$Description) {
 }
 
 function Test-RelationalPartitions {
-    $inventory = Get-Content -LiteralPath "$PSScriptRoot/member-02-required-db-tests.json" -Raw | ConvertFrom-Json
+    $inventory = Get-Content -LiteralPath "$PSScriptRoot/member-02-required-db-tests.json" -Raw -Encoding utf8 | ConvertFrom-Json
     $required = Get-QaExpectedCases $inventory.requiredM2
     $parts = Get-QaRelationalPartitions $required
     Assert-QaRelationalPartitions $required $parts
