@@ -12,6 +12,7 @@ using Andril.Social.Interfaces;
 using Andril.Social.Matching;
 using Andril.Social.Services;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Npgsql;
 
@@ -86,60 +87,192 @@ public static class SocialMatchingRuntimeExtensions
             var relationshipRepository = provider.GetRequiredService<ISocialRelationshipTransactionRepository>();
             var profileService = provider.GetService<IPrivateProfileService>();
             var currentUser = provider.GetService<ICurrentUser>();
+            var onboardingIdentity = provider.GetService<IOnboardingIdentity>();
             var accountsDb = provider.GetService<AccountsDbContext>();
             var socialDbOptions = provider.GetService<DbContextOptions<SocialDbContext>>();
 
-            var composedRepository = (profileService is not null && accountsDb is not null)
-                ? new TransactionalSocialRelationshipReadAdapter(relationshipRepository, profileService, accountsDb)
+            var composedRepository = (profileService is not null && onboardingIdentity is not null && currentUser is not null && accountsDb is not null)
+                ? new TransactionalSocialRelationshipReadAdapter(relationshipRepository, profileService, onboardingIdentity, currentUser, accountsDb)
                 : relationshipRepository;
 
-            Func<CancellationToken, Task<Guid?>>? profileResolver = (currentUser is not null && accountsDb is not null)
-                ? async ct =>
-                {
-                    try
+            Func<CancellationToken, Task<Guid?>>? profileResolver =
+                (profileService is not null && onboardingIdentity is not null && currentUser is not null && accountsDb is not null)
+                    ? async ct =>
                     {
-                        if (!currentUser.IsAuthenticated || currentUser.UserId is not Guid subject || subject == Guid.Empty)
+                        ct.ThrowIfCancellationRequested();
+                        try
+                        {
+                            if (!currentUser.IsAuthenticated ||
+                                currentUser.UserId is not Guid subject ||
+                                subject == Guid.Empty ||
+                                !onboardingIdentity.IsConfirmedFor(subject))
+                            {
+                                return null;
+                            }
+
+                            var profile = await profileService.GetAsync("social", ct);
+                            if (profile is null ||
+                                profile.ProfileId == Guid.Empty ||
+                                !string.Equals(profile.Module, "social", StringComparison.Ordinal))
+                            {
+                                return null;
+                            }
+
+                            var ownedProfileId = await (from row in accountsDb.PrivateProfiles.AsNoTracking()
+                                                        join account in accountsDb.Accounts.AsNoTracking() on row.AccountId equals account.Id
+                                                        where account.SupabaseUserId == subject && row.Id == profile.ProfileId && row.Module == "social"
+                                                        select (Guid?)row.Id).SingleOrDefaultAsync(ct);
+
+                            if (ownedProfileId != profile.ProfileId ||
+                                !currentUser.IsAuthenticated ||
+                                currentUser.UserId != subject ||
+                                !onboardingIdentity.IsConfirmedFor(subject))
+                            {
+                                return null;
+                            }
+
+                            return ownedProfileId;
+                        }
+                        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                        {
+                            throw;
+                        }
+                        catch
+                        {
                             return null;
-
-                        return await (from profile in accountsDb.PrivateProfiles.AsNoTracking()
-                                      join account in accountsDb.Accounts.AsNoTracking() on profile.AccountId equals account.Id
-                                      where account.SupabaseUserId == subject && profile.Module == "social"
-                                      select (Guid?)profile.Id).SingleOrDefaultAsync(ct);
+                        }
                     }
-                    catch
-                    {
-                        return null;
-                    }
-                }
-                : null;
+                    : null;
 
-            Func<Guid, Guid, CancellationToken, Task<bool>>? blockChecker = socialDbOptions is not null
-                ? async (initiator, recipient, ct) =>
-                {
-                    try
+            Func<Guid, Guid, CancellationToken, Task<bool>>? blockChecker =
+                (profileService is not null && onboardingIdentity is not null && currentUser is not null && accountsDb is not null && socialDbOptions is not null)
+                    ? async (initiator, recipient, ct) =>
                     {
-                        await using var db = new SocialDbContext(socialDbOptions);
-                        await using var tx = await db.Database.BeginTransactionAsync(ct);
-                        await db.Database.ExecuteSqlInterpolatedAsync($"""
-                            SELECT set_config('role', {runtimeRole}, true)
-                            """, ct);
-                        var callerDecision = await db.Database.SqlQuery<string>($"""
-                            SELECT decision AS "Value" FROM andril_social.social_safety_decision({initiator}, {recipient})
-                            """).SingleOrDefaultAsync(ct);
-                        if (!string.Equals(callerDecision, "allowed", StringComparison.OrdinalIgnoreCase))
+                        ct.ThrowIfCancellationRequested();
+                        if (initiator == Guid.Empty || recipient == Guid.Empty || initiator == recipient)
+                        {
                             return true;
+                        }
 
-                        var reciprocalDecision = await db.Database.SqlQuery<string>($"""
-                            SELECT decision AS "Value" FROM andril_social.social_safety_decision({recipient}, {initiator})
-                            """).SingleOrDefaultAsync(ct);
-                        return !string.Equals(reciprocalDecision, "allowed", StringComparison.OrdinalIgnoreCase);
+                        if (!currentUser.IsAuthenticated ||
+                            currentUser.UserId is not Guid subject ||
+                            subject == Guid.Empty ||
+                            !onboardingIdentity.IsConfirmedFor(subject))
+                        {
+                            return true;
+                        }
+
+                        try
+                        {
+                            async Task<bool> EvaluateDecisionAsync(PrivateProfileDto authorizedProfile)
+                            {
+                                ct.ThrowIfCancellationRequested();
+                                if (authorizedProfile.ProfileId != initiator ||
+                                    !string.Equals(authorizedProfile.Module, "social", StringComparison.Ordinal) ||
+                                    !currentUser.IsAuthenticated ||
+                                    currentUser.UserId != subject ||
+                                    !onboardingIdentity.IsConfirmedFor(subject))
+                                {
+                                    return true;
+                                }
+
+                                var accountId = await accountsDb.Accounts.AsNoTracking()
+                                    .Where(row => row.SupabaseUserId == subject)
+                                    .Select(row => row.Id)
+                                    .SingleOrDefaultAsync(ct);
+
+                                if (accountId == Guid.Empty)
+                                {
+                                    return true;
+                                }
+
+                                if (accountsDb.Database.CurrentTransaction is not { SupportsSavepoints: true } transaction)
+                                {
+                                    return true;
+                                }
+
+                                var scopedOptions = new DbContextOptionsBuilder<SocialDbContext>(socialDbOptions)
+                                    .UseNpgsql(accountsDb.Database.GetDbConnection())
+                                    .Options;
+                                await using var db = new SocialDbContext(scopedOptions);
+                                await db.Database.UseTransactionAsync(transaction.GetDbTransaction(), ct);
+
+                                const string savepointName = "andril_social_safety_decision";
+                                await transaction.CreateSavepointAsync(savepointName, ct);
+                                try
+                                {
+                                    var previous = await db.Database.SqlQueryRaw<SafetySessionScope>("""
+                                        SELECT current_setting('role') AS "Role",
+                                            coalesce(current_setting('andril.subject', true), '') AS "Subject",
+                                            coalesce(current_setting('andril.account', true), '') AS "Account",
+                                            coalesce(current_setting('andril.module', true), '') AS "Module"
+                                        """).SingleAsync(ct);
+
+                                    await db.Database.ExecuteSqlInterpolatedAsync($"""
+                                        SELECT set_config('andril.subject', {subject.ToString()}, true),
+                                            set_config('andril.account', {accountId.ToString()}, true),
+                                            set_config('andril.module', 'social', true),
+                                            set_config('role', {runtimeRole}, true)
+                                        """, ct);
+
+                                    var restrictedRole = await db.Database.SqlQueryRaw<bool>("""
+                                        SELECT (current_user <> session_user AND NOT rolsuper AND NOT rolbypassrls
+                                            AND NOT rolcreatedb AND NOT rolcreaterole) AS "Value"
+                                        FROM pg_roles WHERE rolname = current_user
+                                        """).SingleAsync(ct);
+
+                                    if (!restrictedRole)
+                                    {
+                                        await db.Database.ExecuteSqlInterpolatedAsync($"""
+                                            SELECT set_config('role', {previous.Role}, true),
+                                                set_config('andril.subject', {previous.Subject}, true),
+                                                set_config('andril.account', {previous.Account}, true),
+                                                set_config('andril.module', {previous.Module}, true)
+                                            """, ct);
+                                        await transaction.ReleaseSavepointAsync(savepointName, ct);
+                                        return true;
+                                    }
+
+                                    var decision = await db.Database.SqlQuery<string>($"""
+                                        SELECT decision AS "Value" FROM andril_social.social_safety_decision({initiator}, {recipient})
+                                        """).SingleOrDefaultAsync(ct);
+
+                                    await db.Database.ExecuteSqlInterpolatedAsync($"""
+                                        SELECT set_config('role', {previous.Role}, true),
+                                            set_config('andril.subject', {previous.Subject}, true),
+                                            set_config('andril.account', {previous.Account}, true),
+                                            set_config('andril.module', {previous.Module}, true)
+                                        """, ct);
+                                    await transaction.ReleaseSavepointAsync(savepointName, ct);
+
+                                    return !string.Equals(decision, "allowed", StringComparison.Ordinal);
+                                }
+                                catch
+                                {
+                                    await transaction.RollbackToSavepointAsync(savepointName, CancellationToken.None);
+                                    await transaction.ReleaseSavepointAsync(savepointName, CancellationToken.None);
+                                    throw;
+                                }
+                            }
+
+                            if (accountsDb.Database.CurrentTransaction is null)
+                            {
+                                return await profileService.WithAuthorizedProfileAsync("social", EvaluateDecisionAsync, ct);
+                            }
+
+                            var verifiedProfile = await profileService.GetAsync("social", ct);
+                            return await EvaluateDecisionAsync(verifiedProfile);
+                        }
+                        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                        {
+                            throw;
+                        }
+                        catch
+                        {
+                            return true;
+                        }
                     }
-                    catch
-                    {
-                        return true;
-                    }
-                }
-                : null;
+                    : null;
 
             return new ChatMatchAuthorizationVerifier(
                 composedRepository,
@@ -153,26 +286,61 @@ public static class SocialMatchingRuntimeExtensions
         return services;
     }
 
+    private sealed record SafetySessionScope(string Role, string Subject, string Account, string Module);
+
     private sealed class TransactionalSocialRelationshipReadAdapter(
         ISocialRelationshipTransactionRepository inner,
         IPrivateProfileService profileService,
+        IOnboardingIdentity onboardingIdentity,
+        ICurrentUser currentUser,
         AccountsDbContext accountsDb) : ISocialRelationshipTransactionRepository
     {
-        public Task<SocialRelationshipSnapshot> GetRelationshipStateAsync(
+        public async Task<SocialRelationshipSnapshot> GetRelationshipStateAsync(
             SocialProfilePairKey pairKey,
             Guid requestingProfileId,
             CancellationToken cancellationToken = default)
         {
-            if (accountsDb.Database.CurrentTransaction is not null)
-                return inner.GetRelationshipStateAsync(pairKey, requestingProfileId, cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
 
-            return profileService.WithAuthorizedProfileAsync("social", profile =>
+            if (!pairKey.Contains(requestingProfileId))
+                throw new ProfileAccessDeniedException();
+
+            if (!currentUser.IsAuthenticated ||
+                currentUser.UserId is not Guid subject ||
+                subject == Guid.Empty ||
+                !onboardingIdentity.IsConfirmedFor(subject))
             {
-                if (profile.ProfileId != requestingProfileId)
-                    throw new ProfileAccessDeniedException();
+                throw new ProfileAccessDeniedException();
+            }
 
-                return inner.GetRelationshipStateAsync(pairKey, requestingProfileId, cancellationToken);
-            }, cancellationToken);
+            if (accountsDb.Database.CurrentTransaction is null)
+            {
+                return await profileService.WithAuthorizedProfileAsync("social", profile =>
+                {
+                    if (profile.ProfileId != requestingProfileId ||
+                        !string.Equals(profile.Module, "social", StringComparison.Ordinal) ||
+                        !currentUser.IsAuthenticated ||
+                        currentUser.UserId != subject ||
+                        !onboardingIdentity.IsConfirmedFor(subject))
+                    {
+                        throw new ProfileAccessDeniedException();
+                    }
+
+                    return inner.GetRelationshipStateAsync(pairKey, requestingProfileId, cancellationToken);
+                }, cancellationToken);
+            }
+
+            var currentProfile = await profileService.GetAsync("social", cancellationToken);
+            if (currentProfile.ProfileId != requestingProfileId ||
+                !string.Equals(currentProfile.Module, "social", StringComparison.Ordinal) ||
+                !currentUser.IsAuthenticated ||
+                currentUser.UserId != subject ||
+                !onboardingIdentity.IsConfirmedFor(subject))
+            {
+                throw new ProfileAccessDeniedException();
+            }
+
+            return await inner.GetRelationshipStateAsync(pairKey, requestingProfileId, cancellationToken);
         }
 
         public Task<SocialDirectionalInterest?> GetDirectionalInterestAsync(
