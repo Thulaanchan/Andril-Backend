@@ -11,13 +11,19 @@ public enum AiReviewAcknowledgementOutcome { Unknown, Accepted, Queued, Denied, 
 /// <summary>Trusted persisted subject revision and request binding, not credentials. Gateway must
 /// verify the message/content revision and CURRENT operation/attempt; no invented expiry duration.</summary>
 public sealed record AiSafetySubject(AiGenerationAttemptReference Attempt, Guid MessageId,
-    Guid ContentRevision, AiSafetyStage Stage, string RequestFingerprint);
+    Guid ContentRevision, AiSafetyStage Stage, string RequestFingerprint)
+{
+    public override string ToString() => $"AI safety subject ({Stage})";
+}
 public sealed record AiSafetyAssessmentRequest(AiSafetySubject Subject, string Text, string ContentDigest)
 {
     public override string ToString() => "AI safety assessment request [private content omitted]";
 }
 public sealed record AiSafetyAssessmentResult(AiSafetySubject Subject, string ContentDigest,
-    Guid AssessmentId, AiSafetyOutcome Outcome);
+    Guid AssessmentId, AiSafetyOutcome Outcome)
+{
+    public override string ToString() => $"AI safety assessment ({Outcome})";
+}
 
 /// <summary>No raw history. Report trigger uses stable request ID; flag trigger uses validated
 /// flag ID. Subject is absent for reports, which require no new generation or paid attempt.</summary>
@@ -28,7 +34,10 @@ public sealed record AiReviewRequestBinding(AiAuthorizedActor Actor, Guid Conver
 }
 public sealed record AiValidatedSafetyFlag(AiSafetySubject Subject, Guid FlagId, Guid EvidenceRevision,
     bool Validated, bool SeriousRoutingPolicyVerified, bool PurposeApproved,
-    bool EvidenceHandlingPermissionVerified, bool LifecyclePermits);
+    bool EvidenceHandlingPermissionVerified, bool LifecyclePermits)
+{
+    public override string ToString() => "AI safety flag";
+}
 /// <summary>Opaque minimal receipt, NOT reviewer access, human contact/review or emergency notice.</summary>
 public sealed record AiReviewAcknowledgement(AiReviewRequestBinding Request,
     AiReviewAcknowledgementOutcome Outcome, Guid? ReceiptId = null)

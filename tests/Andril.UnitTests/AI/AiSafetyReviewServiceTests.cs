@@ -336,6 +336,23 @@ public sealed class AiSafetyReviewServiceTests
     }
 
     [Theory]
+    [InlineData(AiSafetyStage.UserInput, AiSafetyOutcome.ClearedForFurtherChecks, true)]
+    [InlineData(AiSafetyStage.AssistantOutput, AiSafetyOutcome.WithholdPendingAssessment, false)]
+    public void SafetyDiagnosticStringsContainOnlyApprovedLabels(
+        AiSafetyStage stage, AiSafetyOutcome outcome, bool validated)
+    {
+        var subject = Subject(stage: stage) with { RequestFingerprint = "synthetic-private-fingerprint" };
+        var request = new AiSafetyAssessmentRequest(subject, "synthetic-private-content", "synthetic-private-digest");
+        var result = new AiSafetyAssessmentResult(subject, request.ContentDigest, Id(40), outcome);
+        var flag = Flag(subject) with { Validated = validated };
+
+        Assert.Equal($"AI safety subject ({stage})", subject.ToString());
+        Assert.Equal("AI safety assessment request [private content omitted]", request.ToString());
+        Assert.Equal($"AI safety assessment ({outcome})", result.ToString());
+        Assert.Equal("AI safety flag", flag.ToString());
+    }
+
+    [Theory]
     [InlineData(AiReviewOrigin.UserReport, AiReviewAcknowledgementOutcome.Accepted)]
     [InlineData(AiReviewOrigin.ValidatedFlag, AiReviewAcknowledgementOutcome.Queued)]
     public async Task ReviewDiagnosticsExposeOnlyOriginAndRoutingOutcome(
