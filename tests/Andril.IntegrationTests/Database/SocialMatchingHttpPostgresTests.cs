@@ -5,7 +5,10 @@ using System.Net.Http.Json;
 using System.Text;
 using System.Text.Json;
 using Andril.API.Authentication;
+using Andril.Common.Accounts.Onboarding;
 using Andril.Persistence.DbContexts;
+using Andril.Shared.Authentication;
+using Andril.Shared.Contracts;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
@@ -100,6 +103,63 @@ public sealed partial class SocialMatchingHttpPostgresTests
         Assert.False((await Json(await b.DeleteAsync($"{Relationships}/{first.Profile}"))).GetProperty("matchRevoked").GetBoolean());
         Assert.False((await Json(await b.GetAsync(Status(first)))).GetProperty("hasActiveMatch").GetBoolean());
         Assert.Equal((2L, 0L), await RelationshipCounts(database));
+    }
+
+    [LocalPostgresFact]
+    public async Task CommittedUnmatchAndBlockImmediatelyRevokeChatMatchAuthorizationOnPostgres()
+    {
+        await using var database = await OpenAsync();
+        var first = await SeedAsync(database);
+        var second = await SeedAsync(database);
+        var third = await SeedAsync(database);
+        var fourth = await SeedAsync(database);
+        using var host = new Host(database);
+        using var a = Client(host, first);
+        using var b = Client(host, second);
+        using var c = Client(host, third);
+        using var d = Client(host, fourth);
+        await SetPreferencesAsync(a);
+        await SetPreferencesAsync(b);
+        await SetPreferencesAsync(c);
+        await SetPreferencesAsync(d);
+
+        // Form active match 1 (first <-> second) and match 2 (third <-> fourth)
+        Assert.True((await Json(await Like(a, second))).GetProperty("success").GetBoolean());
+        Assert.True((await Json(await Like(b, first))).GetProperty("matchCreated").GetBoolean());
+        Assert.True((await Json(await Like(c, fourth))).GetProperty("success").GetBoolean());
+        Assert.True((await Json(await Like(d, third))).GetProperty("matchCreated").GetBoolean());
+
+        var auth = new MutableVerifierIdentity();
+        using var verifierHost = host.WithWebHostBuilder(builder => builder.ConfigureTestServices(services =>
+        {
+            services.RemoveAll<ICurrentUser>();
+            services.RemoveAll<IOnboardingIdentity>();
+            services.AddSingleton<ICurrentUser>(auth);
+            services.AddSingleton<IOnboardingIdentity>(auth);
+        }));
+
+        async Task<bool> CheckMatchAsync(Guid subject, Guid initiatorProfile, Guid recipientProfile)
+        {
+            auth.Subject = subject;
+            await using var scope = verifierHost.Services.CreateAsyncScope();
+            var verifier = scope.ServiceProvider.GetRequiredService<IChatMatchAuthorizationVerifier>();
+            return await verifier.VerifyActiveMatchAsync(initiatorProfile, recipientProfile);
+        }
+
+        // Active matches authorize both participants via transactional PostgreSQL composition
+        Assert.True(await CheckMatchAsync(first.Subject, first.Profile, second.Profile));
+        Assert.True(await CheckMatchAsync(second.Subject, second.Profile, first.Profile));
+        Assert.True(await CheckMatchAsync(third.Subject, third.Profile, fourth.Profile));
+
+        // Committed unmatch immediately revokes match standing for both participants
+        Assert.True((await Json(await a.PostAsync($"{Relationships}/{second.Profile}/revoke", null))).GetProperty("matchRevoked").GetBoolean());
+        Assert.False(await CheckMatchAsync(first.Subject, first.Profile, second.Profile));
+        Assert.False(await CheckMatchAsync(second.Subject, second.Profile, first.Profile));
+
+        // Committed block on active match immediately revokes communication standing for both participants
+        await Expect(await c.PutAsync($"{Social}/safety/blocks/{fourth.Profile}", null), HttpStatusCode.NoContent);
+        Assert.False(await CheckMatchAsync(third.Subject, third.Profile, fourth.Profile));
+        Assert.False(await CheckMatchAsync(fourth.Subject, fourth.Profile, third.Profile));
     }
 
     [LocalPostgresFact]
@@ -373,5 +433,13 @@ public sealed partial class SocialMatchingHttpPostgresTests
             }
             return result;
         }
+    }
+
+    private sealed class MutableVerifierIdentity : ICurrentUser, IOnboardingIdentity
+    {
+        public Guid? Subject { get; set; }
+        public Guid? UserId => Subject;
+        public bool IsAuthenticated => Subject is Guid id && id != Guid.Empty;
+        public bool IsConfirmedFor(Guid subject) => subject != Guid.Empty && Subject == subject;
     }
 }
