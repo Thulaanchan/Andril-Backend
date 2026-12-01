@@ -107,39 +107,76 @@ public sealed class AdminGrantFoundationPostgresTests
         });
     }
 
+    [Fact]
+    public async Task RejectsNonLoopbackAndNonDisposableConnectionTargets()
+    {
+        foreach (var valid in new[]
+        {
+            "Host=127.0.0.1;Port=5432;Database=postgres;Username=postgres",
+            "Host=localhost;Port=54320;Database=postgres;Username=postgres",
+            "Host=::1;Port=5432;Database=postgres;Username=postgres"
+        })
+        {
+            var builder = ValidateLoopbackMaintenanceConnection(valid);
+            Assert.False(builder.Pooling);
+            Assert.False(builder.IncludeErrorDetail);
+        }
+
+        foreach (var unsafeTarget in new[]
+        {
+            null,
+            "",
+            "Host=db.example.invalid;Port=5432;Database=postgres;Username=postgres",
+            "Host=172.17.0.2;Port=5432;Database=postgres;Username=postgres",
+            "Host=127.0.0.1;Port=5432;Database=andril_prod;Username=postgres",
+            "Host=127.0.0.1;Port=5432;Database=postgres"
+        })
+        {
+            Assert.Throws<InvalidOperationException>(() => ValidateLoopbackMaintenanceConnection(unsafeTarget));
+        }
+
+        await Assert.ThrowsAsync<ArgumentException>(() => DisposablePostgresCleanup.DrainAndDropAsync(
+            "Host=127.0.0.1;Port=5432;Database=postgres;Username=postgres",
+            "andril_m6_admin_test_unexpected"));
+    }
+
+    internal static NpgsqlConnectionStringBuilder ValidateLoopbackMaintenanceConnection(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+            throw new InvalidOperationException("Explicit M2 disposable PostgreSQL is required.");
+        var settings = new NpgsqlConnectionStringBuilder(raw);
+        if (settings.Host is not ("127.0.0.1" or "localhost" or "::1") ||
+            settings.Database != "postgres" ||
+            string.IsNullOrWhiteSpace(settings.Username))
+            throw new InvalidOperationException("Only loopback postgres maintenance database is allowed.");
+        settings.Pooling = false;
+        settings.IncludeErrorDetail = false;
+        return settings;
+    }
+
     private static async Task WithDisposableDatabase(Func<string,Task> body)
     {
-        var raw=Environment.GetEnvironmentVariable("ANDRIL_M2_TEST_POSTGRES")
-            ?? throw new InvalidOperationException("Explicit M2 disposable PostgreSQL is required.");
-        var settings=new NpgsqlConnectionStringBuilder(raw);
-        if (settings.Host is not ("127.0.0.1" or "localhost" or "::1") ||
-            settings.Database != "postgres")
-            throw new InvalidOperationException("Only loopback postgres maintenance database is allowed.");
-        settings.Host="127.0.0.1";
-        settings.Pooling=false;
-        settings.IncludeErrorDetail=false;
-        await using var admin=new NpgsqlConnection(settings.ConnectionString);
-        await admin.OpenAsync();
-        await using(var guard=new NpgsqlCommand(
-            "SELECT inet_server_addr() IN ('127.0.0.1'::inet, '::1'::inet)",admin))
-            if(await guard.ExecuteScalarAsync() is not true)
-                throw new InvalidOperationException("Non-loopback PostgreSQL rejected.");
-        var dbname="andril_m6_admin_test_"+Guid.NewGuid().ToString("N");
-        await using(var create=new NpgsqlCommand($"CREATE DATABASE \"{dbname}\" TEMPLATE template0",admin))
+        var settings = ValidateLoopbackMaintenanceConnection(Environment.GetEnvironmentVariable("ANDRIL_M2_TEST_POSTGRES"));
+        var adminConnection = settings.ConnectionString;
+        var dbname = "andril_m2_test_" + Guid.NewGuid().ToString("N");
+        await using (var admin = new NpgsqlConnection(adminConnection))
+        {
+            await admin.OpenAsync();
+            await using var create = new NpgsqlCommand($"CREATE DATABASE \"{dbname}\" TEMPLATE template0", admin);
             await create.ExecuteNonQueryAsync();
+        }
         try
         {
-            settings.Database=dbname;
-            var conn=settings.ConnectionString;
-            await using(var ctx=new AccountsDbContext(new DbContextOptionsBuilder<AccountsDbContext>()
-                .UseNpgsql(conn,o=>o.MigrationsHistoryTable("__EFMigrationsHistory","andril_identity")).Options))
+            settings.Database = dbname;
+            var conn = settings.ConnectionString;
+            await using (var ctx = new AccountsDbContext(new DbContextOptionsBuilder<AccountsDbContext>()
+                .UseNpgsql(conn, o => o.MigrationsHistoryTable("__EFMigrationsHistory", "andril_identity")).Options))
                 await ctx.Database.MigrateAsync();
             await body(conn);
         }
         finally
         {
-            await using var cleanup=new NpgsqlCommand($"DROP DATABASE \"{dbname}\"",admin);
-            await cleanup.ExecuteNonQueryAsync();
+            await DisposablePostgresCleanup.DrainAndDropAsync(adminConnection, dbname);
         }
     }
 }
