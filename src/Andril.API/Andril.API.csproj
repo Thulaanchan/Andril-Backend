@@ -2,6 +2,9 @@
   <PropertyGroup>
     <AssemblyName>Andril.API</AssemblyName>
   </PropertyGroup>
+  <PropertyGroup Condition="'$(SixLaborsLicenseFile)' != '' or '$(SixLaborsLicenseKey)' != ''">
+    <DefineConstants>$(DefineConstants);ANDRIL_PROFILE_PHOTO_PROCESSOR</DefineConstants>
+  </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\Andril.Shared\Andril.Shared.csproj" />
     <ProjectReference Include="..\Andril.Common\Andril.Common.csproj" />
@@ -13,6 +16,9 @@
     <ProjectReference Include="..\Andril.Economy\Andril.Economy.csproj" />
     <ProjectReference Include="..\Andril.AI\Andril.AI.csproj" />
     <ProjectReference Include="..\Andril.Persistence\Andril.Persistence.csproj" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(SixLaborsLicenseFile)' != '' or '$(SixLaborsLicenseKey)' != ''">
+    <ProjectReference Include="..\Andril.ProfilePhotoProcessor\Andril.ProfilePhotoProcessor.csproj" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" Version="10.0.11" />

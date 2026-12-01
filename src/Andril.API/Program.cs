@@ -32,6 +32,8 @@ builder.Services.AddVerifiedLearningCatalogueAdministration(builder.Configuratio
 builder.Services.AddVerifiedLearningHome(builder.Configuration);
 builder.Services.AddVerifiedLearningSetup(builder.Configuration);
 builder.Services.AddVerifiedLearningAiHistory(builder.Configuration);
+builder.Services.AddVerifiedHobbiesGallery(builder.Configuration);
+builder.Services.AddVerifiedHobbiesMap(builder.Configuration);
 builder.Services.AddNotifications();
 builder.Services.AddSupabaseIdentityVerification(builder.Configuration);
 builder.Services.AddSocialQuestionnaireServices();
@@ -109,6 +111,8 @@ app.MapVerifiedLearningCatalogueAdministration();
 app.MapVerifiedLearningHome();
 app.MapVerifiedLearningSetup();
 app.MapVerifiedLearningAiHistory();
+app.MapVerifiedHobbiesGallery();
+app.MapVerifiedHobbiesMap();
 app.MapGet("/health", () => Results.Ok(new { status = "ok" }))
    .WithName("HealthCheck")
    .AllowAnonymous();

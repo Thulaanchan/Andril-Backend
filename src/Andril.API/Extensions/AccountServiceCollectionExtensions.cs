@@ -26,7 +26,20 @@ public static class AccountServiceCollectionExtensions
         services.AddScoped<IProfilePhotoService, ProfilePhotoService>();
         services.AddScoped<IPrivateProfilePhotoStore, PrivateProfilePhotoStore>();
         services.AddSingleton<IPhotoUploadPolicy, ConfiguredPhotoUploadPolicy>();
+#if ANDRIL_PROFILE_PHOTO_PROCESSOR
+        if (configuration.GetValue<bool>("ProfilePhotos:Enabled")
+            && configuration.GetValue<bool>("ProfilePhotos:ProcessorApproved"))
+        {
+            services.AddSingleton<IProfileImageInspector>(_ =>
+                new Andril.ProfilePhotoProcessor.ProfileImageNormalizer(isApproved: true));
+        }
+        else
+        {
+            services.AddSingleton<IProfileImageInspector, UnavailableProfilePhotos>();
+        }
+#else
         services.AddSingleton<IProfileImageInspector, UnavailableProfilePhotos>();
+#endif
         services.AddHttpClient<IPrivateProfilePhotoObjectStorage, SupabaseProfilePhotoObjectStorage>()
             .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler
             {
