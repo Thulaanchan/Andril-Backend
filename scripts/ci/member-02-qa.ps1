@@ -76,10 +76,8 @@ function Invoke-QaRestore([string]$Project, [string]$Gate, [string]$PackageCache
     if ($LASTEXITCODE -ne 0) { throw 'Could not inspect repository audit settings.' }
     $bypass = Select-String -LiteralPath $settings -Pattern 'NuGetAuditSuppress|<NuGetAudit>\s*false|<(NoWarn|WarningsNotAsErrors)>[^<]*NU190[0345]|RestoreAuditSources'
     if ($bypass) { throw 'Review repository settings that override the required NuGet audit.' }
-    # Separate from the safe report directory. This package cache lives until the job ends.
-    $packages = Join-Path $env:RUNNER_TEMP $PackageCache
     Invoke-CheckedDotnet @('restore', $Project, '--configfile', "$PSScriptRoot/NuGet.Member02.config",
-        '--packages', $packages, '--no-http-cache', '--force', '-p:NuGetAudit=true', '-p:NuGetAuditMode=all',
+        '--no-http-cache', '-p:NuGetAudit=true', '-p:NuGetAuditMode=all',
         '-p:NuGetAuditLevel=low', '-warnAsError:NU1900,NU1903,NU1904,NU1905', '-clp:NoSummary') $Gate -Audit
 }
 
