@@ -73,7 +73,7 @@ try {
     $invalid = $false
     try { $null = Read-QaHistoryDispositions $manifest } catch { $invalid = $true }
     Assert-Result $invalid 'A duplicate disposition was accepted.'
-    Assert-Result ($approved.Count -eq 19) 'Unexpected approved inventory.'
+    Assert-Result ($approved.Count -eq 20) 'Unexpected approved inventory.'
     $catalogue = @($approved | Where-Object decision -CEQ 'AND-M6-M1-M2-M3-CATALOGUE-SEC06-FULL-AUTHORIZATION-20261130')
     $expectedCatalogue = @('3238d4d28fc51eaebc9ba56443fe1d2e2abfb661:contracts/flutter/learning_catalogue_v1.g.dart:generic-api-key:2', '7acf83120a1b2bfcfc2f0e7e786c0680f6584d35:contracts/flutter/learning_catalogue_v1.g.dart:generic-api-key:2', 'f8f30f25cbb2501760d51e3b2a4941b9a4b45b2b:contracts/flutter/learning_catalogue_v1.g.dart:generic-api-key:2')
     Assert-Result ($catalogue.Count -eq 3 -and (@($catalogue.fingerprint | Sort-Object) -join "`n") -ceq (@($expectedCatalogue | Sort-Object) -join "`n")) 'Catalogue fingerprint inventory changed.'
@@ -89,6 +89,10 @@ try {
     )
     Assert-Result ($step54.Count -eq 2 -and (@($step54.fingerprint | Sort-Object) -join "`n") -ceq (@($expectedStep54 | Sort-Object) -join "`n")) 'STEP54 exact fingerprint inventory changed.'
     Assert-Result ((@($step54 | Where-Object classification -CEQ 'false-positive')).Count -eq 1 -and (@($step54 | Where-Object classification -CEQ 'synthetic-fixture')).Count -eq 1) 'STEP54 classifications changed.'
+    $pub06 = @($approved | Where-Object decision -CEQ 'ANDRIL-M6-M4-PUB06-2B-FINAL-INDEPENDENT-VERIFICATION-20261201')
+    $expectedPub06 = @('0fca296724e42f3cfb2be04835746ac296a9acfe:contracts/flutter/learning_catalogue_v1.g.dart:generic-api-key:2')
+    Assert-Result ($pub06.Count -eq 1 -and (@($pub06.fingerprint | Sort-Object) -join ([string][char]10)) -ceq (@($expectedPub06 | Sort-Object) -join ([string][char]10))) 'PUB-06 exact fingerprint inventory changed.'
+    Assert-Result ($pub06[0].classification -CEQ 'false-positive' -and $pub06[0].introducingCommit -CEQ 'f8f30f25cbb2501760d51e3b2a4941b9a4b45b2b') 'PUB-06 classification or provenance binding changed.'
     foreach ($record in $step54) {
         $single = @{} + $record
         Write-TestArray @($single) $manifest
@@ -105,7 +109,7 @@ try {
         Write-TestArray @($singleFinding, $singleFinding) $report
         Assert-Result ((Get-QaGitleaksResult git 42 $report $singleApproved).status -ceq 'findings') 'Duplicate STEP54 finding was accepted.'
     }
-    foreach ($record in @($approved[0], $catalogue[0], $catalogue[1], $f01[0], $step54[0], $step54[1])) {
+    foreach ($record in @($approved[0], $catalogue[0], $catalogue[1], $f01[0], $step54[0], $step54[1], $pub06[0])) {
         foreach ($field in @('commit', 'introducingCommit', 'rule', 'path', 'line', 'endLine', 'startColumn', 'endColumn', 'fingerprint', 'classification', 'evidence', 'decision')) {
             $changed = @{} + $record
             if ($field -in @('line', 'endLine', 'startColumn', 'endColumn')) { $changed[$field]++ }
@@ -122,19 +126,44 @@ try {
     })
     Write-TestArray $approved $manifest
     $allDispositions = Read-QaHistoryDispositions $manifest -RequireComplete
+    $pub06Finding = @{
+        Commit = $pub06[0].commit; File = $pub06[0].path; RuleID = $pub06[0].rule
+        StartLine = $pub06[0].line; EndLine = $pub06[0].endLine
+        StartColumn = $pub06[0].startColumn; EndColumn = $pub06[0].endColumn
+        Fingerprint = $pub06[0].fingerprint
+    }
+    Write-TestArray @($pub06[0]) $manifest
+    $pub06Dispositions = Read-QaHistoryDispositions $manifest
+    Write-TestArray @($pub06Finding) $report
+    $pub06Result = Get-QaGitleaksResult git 42 $report $pub06Dispositions
+    Assert-Result ($pub06Result.status -ceq 'passed' -and $pub06Result.acceptedHistory -eq 1) 'Exact PUB-06 occurrence was not accepted.'
+    foreach ($mismatch in @('commit','path','rule','line','span')) {
+        $wrong = @{} + $pub06Finding
+        switch ($mismatch) {
+            'commit' { $wrong.Commit = '0123456789abcdef0123456789abcdef01234567' }
+            'path' { $wrong.File = 'contracts/openapi/learning-catalogue.v1.json' }
+            'rule' { $wrong.RuleID = 'different-rule' }
+            'line' { $wrong.StartLine = 3; $wrong.EndLine = 3 }
+            'span' { $wrong.EndColumn++ }
+        }
+        $wrong.Fingerprint = '{0}:{1}:{2}:{3}' -f $wrong.Commit, $wrong.File, $wrong.RuleID, $wrong.StartLine
+        Write-TestArray @($wrong) $report
+        $wrongResult = Get-QaGitleaksResult git 42 $report $pub06Dispositions
+        Assert-Result ($wrongResult.status -ceq 'findings' -and $wrongResult.unresolvedHistory -eq 1) "Mismatched PUB-06 $mismatch was accepted."
+    }
     Write-TestArray $allFindings $report
     $result = Get-QaGitleaksResult git 42 $report $allDispositions
-    Assert-Result ($result.status -ceq 'passed' -and $result.acceptedHistory -eq 19 -and $result.missingDispositions -eq 0) 'Nineteen exact records did not pass.'
-    Write-TestArray @($allFindings[0..17]) $report
+    Assert-Result ($result.status -ceq 'passed' -and $result.acceptedHistory -eq 20 -and $result.missingDispositions -eq 0) 'Twenty exact records did not pass.'
+    Write-TestArray @($allFindings[0..18]) $report
     Assert-Result ((Get-QaGitleaksResult git 42 $report $allDispositions).missingDispositions -eq 1) 'Missing expected occurrence was accepted.'
-    Write-TestArray @($approved[0..17]) $manifest
+    Write-TestArray @($approved[0..18]) $manifest
     $incomplete = Read-QaHistoryDispositions $manifest
     $invalid = $false
     try { $null = Read-QaHistoryDispositions $manifest -RequireComplete } catch { $invalid = $true }
     Assert-Result $invalid 'The mandatory gate accepted an incomplete manifest.'
     Write-TestArray $allFindings $report
     Assert-Result ((Get-QaGitleaksResult git 42 $report $incomplete).unresolvedHistory -eq 1) 'Missing expected disposition was accepted.'
-    foreach ($record in (@($catalogue) + @($f01) + @($step54))) {
+    foreach ($record in (@($catalogue) + @($f01) + @($step54) + @($pub06))) {
         $unknown = @{} + $record
         $unknown.commit = '0123456789abcdef0123456789abcdef01234567'
         $unknown.introducingCommit = $unknown.commit
