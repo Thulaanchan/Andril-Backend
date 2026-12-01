@@ -91,7 +91,8 @@ public sealed class ThreeModuleHomeAdmissionPostgresTests
         Assert.True(readyStatus.ModuleHomeAuthorized);
         Assert.Null(readyStatus.BlockingDependency);
 
-        var okResult = Assert.IsType<OkObjectResult>(await controller.GetModuleAdmission(ModuleNames.Learning, CancellationToken.None));
+        var actionResult = await controller.GetModuleAdmission(ModuleNames.Learning, CancellationToken.None);
+        var okResult = Assert.IsType<OkObjectResult>(actionResult.Result);
         var payload = Assert.IsType<ModuleHomeAdmissionResponse>(okResult.Value);
         Assert.True(payload.Admitted);
         Assert.True(payload.ModuleHomeAuthorized);
