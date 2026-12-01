@@ -83,7 +83,7 @@ public sealed class Phase04FinancialPostgresTests
     }
 
     [LocalPostgresFact]
-    public async Task AllThreeModuleGiftsCreditOneHundredPercentWithPrivateHistoryAndPendingNotification()
+    public async Task AllThreeModuleGiftsDebitSenderWithoutTransferableRecipientCreditAndPreservePrivateHistoryAndPendingNotification()
     {
         await using var f = await Fixture.Create(); await f.Credit(f.A, 1000);
         foreach (var module in new[] { "learning", "hobbies", "social" })
@@ -95,9 +95,11 @@ public sealed class Phase04FinancialPostgresTests
             var received = Assert.Single(await f.With(s => s.ReadModuleHistoryAsync(f.B, module)));
             Assert.True(sent.Sent); Assert.False(received.Sent); Assert.Equal(f.ProfileFor(module, false), sent.RecipientProfile); Assert.Equal(module, sent.Module);
         }
-        Assert.Equal(970, await f.Balance(f.A)); Assert.Equal(30, await f.Balance(f.B));
+        Assert.Equal(970, await f.Balance(f.A)); Assert.Equal(0, await f.Balance(f.B));
         Assert.Equal(3, await f.Count("coin_settlements")); Assert.Equal(3, await f.Count("gift_transactions"));
-        await using var db = f.Open(); Assert.Equal(0, await db.CoinTransactions.Where(r => r.Type != CoinTransactionType.PurchaseCredit).SumAsync(r => r.Amount));
+        await using var db = f.Open();
+        Assert.Equal(0, await db.CoinTransactions.CountAsync(r => r.Type == CoinTransactionType.VirtualGiftReceivedCredit));
+        Assert.Equal(-30, await db.CoinTransactions.Where(r => r.Type == CoinTransactionType.VirtualGiftSentDebit).SumAsync(r => r.Amount));
         await using var tx = await db.Database.BeginTransactionAsync(); var sql = new FinanceSql(db); await sql.LockAccounts([f.A, f.B], default);
         Assert.Equal(3, await sql.Scalar<long>("SELECT count(*) FROM andril_economy.coin_settlements WHERE notification_pending", default));
     }
@@ -167,9 +169,16 @@ public sealed class Phase04FinancialPostgresTests
             catch (InsufficientCoinBalanceException) { return false; }
         }));
         Assert.Equal(5, results.Count(passed => passed)); Assert.Equal(7, results.Count(passed => !passed));
-        Assert.Equal(0, await f.Balance(f.A)); Assert.Equal(50, await f.Balance(f.B)); Assert.Equal(5, await f.Count("coin_settlements"));
-        await using var check = f.Open(); Assert.Equal(11, await check.CoinTransactions.CountAsync());
-        Assert.Equal(0, await check.CoinTransactions.Where(r => r.Type != CoinTransactionType.PurchaseCredit).SumAsync(r => r.Amount));
+        Assert.Equal(0, await f.Balance(f.A)); Assert.Equal(5, await f.Count("coin_settlements"));
+        await using var check = f.Open();
+        var transferCount = await check.CoinTransactions.CountAsync(r => r.Type == CoinTransactionType.TransferCredit);
+        var giftCount = await check.CoinTransactions.CountAsync(r => r.Type == CoinTransactionType.VirtualGiftSentDebit);
+        Assert.Equal(5, transferCount + giftCount);
+        Assert.Equal(transferCount * 10, await f.Balance(f.B));
+        Assert.Equal(0, await check.CoinTransactions.CountAsync(r => r.Type == CoinTransactionType.VirtualGiftReceivedCredit));
+        Assert.Equal(1 + 5 + transferCount, await check.CoinTransactions.CountAsync());
+        Assert.Equal(0, await check.CoinTransactions.Where(r => r.Type == CoinTransactionType.TransferDebit || r.Type == CoinTransactionType.TransferCredit).SumAsync(r => r.Amount));
+        Assert.Equal(-10 * giftCount, await check.CoinTransactions.Where(r => r.Type == CoinTransactionType.VirtualGiftSentDebit).SumAsync(r => r.Amount));
     }
 
     [LocalPostgresFact]
@@ -312,7 +321,8 @@ public sealed class Phase04FinancialPostgresTests
         var history = (await client.GetFromJsonAsync<ModuleFinancialHistory[]>("/api/v1/economy/modules/learning/transactions"))!;
         Assert.Equal("Gift", Assert.Single(history).Kind);
         Assert.Empty((await client.GetFromJsonAsync<ModuleFinancialHistory[]>("/api/v1/economy/modules/hobbies/transactions"))!);
-        Assert.Equal(200, await f.Balance(f.A) + await f.Balance(f.B));
+        Assert.Equal(190, await f.Balance(f.A));
+        Assert.Equal(0, await f.Balance(f.B));
         Assert.Equal(1, await f.Count("coin_settlements"));
         Assert.Equal(HttpStatusCode.ServiceUnavailable, (await client.PostAsJsonAsync("/api/v1/economy/premium/upgrade-quotes", new { fullPlan = "full-monthly" })).StatusCode);
     }
