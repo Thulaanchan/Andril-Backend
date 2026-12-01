@@ -974,6 +974,7 @@ public sealed class CommunicationAuthorizationAdapter : IChatAccessAuthorizer
         CancellationToken cancellationToken = default) =>
         AuthorizeCallOperationAsync(module, conversationId, "Signal", cancellationToken);
 
+    private static readonly TimeSpan DefaultCleanupClaimLease = TimeSpan.FromSeconds(30);
     private static readonly ConditionalWeakTable<DevelopmentCallRepository, CleanupClaimRegistry> CleanupClaims = new();
 
     /// <summary>
@@ -984,11 +985,50 @@ public sealed class CommunicationAuthorizationAdapter : IChatAccessAuthorizer
     /// across asynchronous or external authority/provider calls.
     /// Missing canonical authority or HTTP claims-only fallback strictly denies.
     /// </summary>
-    public async Task<bool> AuthorizeServerCleanupAsync(
+    public Task<bool> AuthorizeServerCleanupAsync(
         ChatModule module,
         Guid conversationId,
         Guid callId,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        ExecuteServerCleanupClaimOperationAsync(
+            module,
+            conversationId,
+            callId,
+            preflightCheck: (repository, version, nowUtc) =>
+                !CleanupClaims.TryGetValue(repository, out var existingRegistry) ||
+                !existingRegistry.IsClaimed(callId, version, nowUtc),
+            commitAction: (repository, version, nowUtc) =>
+                CleanupClaims.GetOrCreateValue(repository).TryClaim(callId, version, nowUtc, DefaultCleanupClaimLease),
+            cancellationToken);
+
+    /// <summary>
+    /// Releases an active cleanup claim when downstream provider cleanup fails or is cancelled before completion,
+    /// allowing authorized cleanup recovery without holding repository locks across async authority verification.
+    /// </summary>
+    public Task<bool> ReleaseServerCleanupClaimAsync(
+        ChatModule module,
+        Guid conversationId,
+        Guid callId,
+        CancellationToken cancellationToken = default) =>
+        ExecuteServerCleanupClaimOperationAsync(
+            module,
+            conversationId,
+            callId,
+            preflightCheck: (repository, version, nowUtc) =>
+                CleanupClaims.TryGetValue(repository, out var existingRegistry) &&
+                existingRegistry.IsClaimed(callId, version, nowUtc),
+            commitAction: (repository, version, _) =>
+                CleanupClaims.TryGetValue(repository, out var registry) &&
+                registry.Release(callId, version),
+            cancellationToken);
+
+    private async Task<bool> ExecuteServerCleanupClaimOperationAsync(
+        ChatModule module,
+        Guid conversationId,
+        Guid callId,
+        Func<DevelopmentCallRepository, long, DateTimeOffset, bool> preflightCheck,
+        Func<DevelopmentCallRepository, long, DateTimeOffset, bool> commitAction,
+        CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
 
@@ -1012,13 +1052,8 @@ public sealed class CommunicationAuthorizationAdapter : IChatAccessAuthorizer
                 return false;
             }
 
-            if (!IsCleanupEligible(snapshot, module, conversationId))
-            {
-                return false;
-            }
-
-            if (CleanupClaims.TryGetValue(_callRepository, out var existingRegistry) &&
-                existingRegistry.IsClaimed(callId, snapshot.Version))
+            if (!IsCleanupEligible(snapshot, module, conversationId) ||
+                !preflightCheck(_callRepository, snapshot.Version, _clock.GetUtcNow()))
             {
                 return false;
             }
@@ -1054,7 +1089,7 @@ public sealed class CommunicationAuthorizationAdapter : IChatAccessAuthorizer
             return false;
         }
 
-        // Phase 3: Atomically re-verify exact call revision and acquire revision-bound cleanup claim under repository gate
+        // Phase 3: Atomically re-verify exact call revision and apply claim mutation under repository gate
         await _callRepository.Gate.WaitAsync(cancellationToken);
         try
         {
@@ -1068,8 +1103,7 @@ public sealed class CommunicationAuthorizationAdapter : IChatAccessAuthorizer
                 return false;
             }
 
-            var registry = CleanupClaims.GetOrCreateValue(_callRepository);
-            return registry.TryClaim(callId, current.Version);
+            return commitAction(_callRepository, current.Version, _clock.GetUtcNow());
         }
         finally
         {
@@ -1086,20 +1120,33 @@ public sealed class CommunicationAuthorizationAdapter : IChatAccessAuthorizer
 
     private sealed class CleanupClaimRegistry
     {
-        private readonly Dictionary<Guid, long> _claimedVersions = new();
+        private readonly Dictionary<Guid, (long Version, DateTimeOffset ExpiresAtUtc)> _claims = new();
 
-        public bool IsClaimed(Guid callId, long version) =>
-            _claimedVersions.TryGetValue(callId, out var claimedVersion) && claimedVersion == version;
+        public bool IsClaimed(Guid callId, long version, DateTimeOffset nowUtc) =>
+            _claims.TryGetValue(callId, out var claim) &&
+            claim.Version == version &&
+            claim.ExpiresAtUtc > nowUtc;
 
-        public bool TryClaim(Guid callId, long version)
+        public bool TryClaim(Guid callId, long version, DateTimeOffset nowUtc, TimeSpan lease)
         {
-            if (_claimedVersions.TryGetValue(callId, out var claimedVersion) && claimedVersion == version)
+            if (IsClaimed(callId, version, nowUtc))
             {
                 return false;
             }
 
-            _claimedVersions[callId] = version;
+            _claims[callId] = (version, nowUtc.Add(lease));
             return true;
+        }
+
+        public bool Release(Guid callId, long version)
+        {
+            if (_claims.TryGetValue(callId, out var claim) && claim.Version == version)
+            {
+                _claims.Remove(callId);
+                return true;
+            }
+
+            return false;
         }
     }
 
