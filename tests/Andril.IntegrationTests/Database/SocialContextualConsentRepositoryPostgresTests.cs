@@ -432,6 +432,12 @@ public sealed class SocialContextualConsentRepositoryPostgresTests
             try
             {
                 var owner = await SocialQuestionnaireHttpPostgresTests.SeedAsync(database);
+                await using var accounts = database.Database.OpenAccounts();
+                await accounts.Database.ExecuteSqlInterpolatedAsync($"""
+                    INSERT INTO andril_identity.account_owner_states (account_id, state, revision, changed_at_utc)
+                    VALUES ({owner.Account}, 'Active', 1, clock_timestamp())
+                    ON CONFLICT (account_id) DO UPDATE SET state = 'Active';
+                    """);
                 var fixture = new ConsentFixture(database, new AiAuthorizedActor(owner.Account, owner.Profile, AiModule.Social));
                 await using var db = fixture.Open();
                 await db.Database.ExecuteSqlRawAsync("""
