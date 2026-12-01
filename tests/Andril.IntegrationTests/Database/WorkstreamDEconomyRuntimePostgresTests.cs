@@ -17,6 +17,7 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using Npgsql;
 using Xunit;
 
 namespace Andril.IntegrationTests.Database;
@@ -65,12 +66,21 @@ public sealed class WorkstreamDEconomyRuntimePostgresTests
         await using var f = await Phase04FinancialPostgresTests.Fixture.Create();
         await f.Premium("full-monthly");
 
-        // Persist a distinct entitlement on canonical Account B so cross-account mismatch would be detected immediately.
+        // Install canonical entitlement table (excluded from EF migrations) and seed distinct entitlement on Account B.
+        var entitlementSql = await File.ReadAllTextAsync(
+            Path.Combine(AppContext.BaseDirectory, "install-canonical-entitlements.sql"));
+        await using (var conn = new NpgsqlConnection(f.Connection))
+        {
+            await conn.OpenAsync();
+            await using var cmd = new NpgsqlCommand(entitlementSql, conn);
+            await cmd.ExecuteNonQueryAsync();
+        }
+
         await using (var eco = f.Open())
         {
             var repo = new PostgresEntitlementRepository(eco);
             var recB = EntitlementRecord.CreateDefault(f.B, f.Clock.GetUtcNow());
-            recB.ActivateSubscription(SubscriptionTier.PremiumAnnual, f.Clock.GetUtcNow().AddDays(90), "apple", "ext_b", f.Clock.GetUtcNow());
+            recB.ActivateSubscription(SubscriptionTier.PremiumAnnual, f.Clock.GetUtcNow().AddDays(90), "stripe", "ext_b", f.Clock.GetUtcNow());
             await repo.UpsertAsync(recB);
         }
 
@@ -104,7 +114,7 @@ public sealed class WorkstreamDEconomyRuntimePostgresTests
         var body = await res.Content.ReadAsStringAsync();
         Assert.DoesNotContain(f.A.ToString(), body);
         Assert.DoesNotContain(f.SubjectA.ToString(), body);
-        Assert.DoesNotContain("apple", body);
+        Assert.DoesNotContain("stripe", body);
 
         var payload = await res.Content.ReadFromJsonAsync<EntitlementProjection>();
         Assert.NotNull(payload);
