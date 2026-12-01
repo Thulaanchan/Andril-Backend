@@ -336,6 +336,23 @@ public sealed class AiSafetyReviewServiceTests
     }
 
     [Theory]
+    [InlineData(AiReviewOrigin.UserReport, AiReviewAcknowledgementOutcome.Accepted)]
+    [InlineData(AiReviewOrigin.ValidatedFlag, AiReviewAcknowledgementOutcome.Queued)]
+    public async Task ReviewDiagnosticsExposeOnlyOriginAndRoutingOutcome(
+        AiReviewOrigin origin, AiReviewAcknowledgementOutcome outcome)
+    {
+        var s = new Setup();
+        s.Gateway.Acknowledge = request => Ack(request, outcome);
+        var acknowledgement = origin == AiReviewOrigin.UserReport
+            ? await s.Service.SubmitUserReportAsync(Report())
+            : await s.Service.RouteValidatedFlagAsync(Subject(), Id(30), Id(25));
+
+        Assert.NotNull(acknowledgement.ReceiptId);
+        Assert.Equal($"AI review acknowledgement ({outcome})", acknowledgement.ToString());
+        Assert.Equal($"AI review request ({origin})", acknowledgement.Request.ToString());
+    }
+
+    [Theory]
     [InlineData("authorization")]
     [InlineData("privacy")]
     [InlineData("assessment")]

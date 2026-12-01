@@ -22,13 +22,19 @@ public sealed record AiSafetyAssessmentResult(AiSafetySubject Subject, string Co
 /// <summary>No raw history. Report trigger uses stable request ID; flag trigger uses validated
 /// flag ID. Subject is absent for reports, which require no new generation or paid attempt.</summary>
 public sealed record AiReviewRequestBinding(AiAuthorizedActor Actor, Guid ConversationId, Guid MessageId,
-    Guid RequestId, AiReviewOrigin Origin, Guid TriggerId, AiSafetySubject? Subject = null);
+    Guid RequestId, AiReviewOrigin Origin, Guid TriggerId, AiSafetySubject? Subject = null)
+{
+    public override string ToString() => $"AI review request ({Origin})";
+}
 public sealed record AiValidatedSafetyFlag(AiSafetySubject Subject, Guid FlagId, Guid EvidenceRevision,
     bool Validated, bool SeriousRoutingPolicyVerified, bool PurposeApproved,
     bool EvidenceHandlingPermissionVerified, bool LifecyclePermits);
 /// <summary>Opaque minimal receipt, NOT reviewer access, human contact/review or emergency notice.</summary>
 public sealed record AiReviewAcknowledgement(AiReviewRequestBinding Request,
-    AiReviewAcknowledgementOutcome Outcome, Guid? ReceiptId = null);
+    AiReviewAcknowledgementOutcome Outcome, Guid? ReceiptId = null)
+{
+    public override string ToString() => $"AI review acknowledgement ({Outcome})";
+}
 
 /// <summary>M1/M6 integration only; no real implementation or permissive fallback supplied.
 /// Every call independently verifies internal caller permissions, trusted identity, exact
