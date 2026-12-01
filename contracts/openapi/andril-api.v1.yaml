@@ -1376,3 +1376,200 @@ paths:
                 $ref: '#/components/schemas/AccountProblem'
         '503':
           $ref: '#/components/responses/AccountUnavailable'
+  /api/v1/hobbies/gallery:
+    get:
+      summary: List authenticated Hobbies owner Gallery media (opt-in runtime)
+      operationId: hobbiesGalleryList
+      description: >-
+        Opt-in runtime route gated by Hobbies:Gallery:Enabled and restricted database role
+        session binding (andril.hobbies_profile). Requires confirmed Supabase identity and
+        complete Hobbies C04 profile; all responses are no-store.
+      responses:
+        '200':
+          description: Owner Gallery items returned cleanly (no-store).
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/EmailConfirmationRequired'
+        '503':
+          $ref: '#/components/responses/AccountUnavailable'
+  /api/v1/hobbies/gallery/{mediaId}:
+    get:
+      summary: Get one owned Gallery item by ID (opt-in runtime)
+      operationId: hobbiesGalleryGetById
+      parameters:
+        - name: mediaId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Owned Gallery item returned cleanly.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/EmailConfirmationRequired'
+        '404':
+          description: Item missing or outside verified owner scope.
+        '503':
+          $ref: '#/components/responses/AccountUnavailable'
+    delete:
+      summary: Logically delete one owned non-cover Gallery item (opt-in runtime)
+      operationId: hobbiesGalleryDeleteMedia
+      parameters:
+        - name: mediaId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '204':
+          description: Item logically deleted.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/EmailConfirmationRequired'
+        '409':
+          description: Selected cover item cannot be deleted until cover changes.
+        '503':
+          $ref: '#/components/responses/AccountUnavailable'
+  /api/v1/hobbies/gallery/{mediaId}/title:
+    patch:
+      summary: Update owned Gallery item title (opt-in runtime)
+      operationId: hobbiesGalleryUpdateTitle
+      parameters:
+        - name: mediaId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '204':
+          description: Title updated cleanly.
+        '400':
+          description: Invalid or empty title payload.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/EmailConfirmationRequired'
+        '404':
+          description: Item missing or outside verified owner scope.
+        '503':
+          $ref: '#/components/responses/AccountUnavailable'
+  /api/v1/hobbies/gallery/{mediaId}/cover:
+    put:
+      summary: Select owned Gallery item as cover media (opt-in runtime)
+      operationId: hobbiesGallerySelectCover
+      parameters:
+        - name: mediaId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '204':
+          description: Cover media updated cleanly.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/EmailConfirmationRequired'
+        '404':
+          description: Item missing or outside verified owner scope.
+        '503':
+          $ref: '#/components/responses/AccountUnavailable'
+  /api/v1/hobbies/map/capture-sessions:
+    post:
+      summary: Start verified Map capture session (opt-in runtime)
+      operationId: hobbiesMapStartCaptureSession
+      description: >-
+        Opt-in runtime route gated by Hobbies:Map:Enabled and restricted database role
+        session binding (andril.hobbies_profile). Derives Hobbies profile strictly from
+        verified server-side identity; never reads X-Profile-Id or fabricates GPS precision.
+      responses:
+        '200':
+          description: Capture session started cleanly.
+        '400':
+          description: Invalid attraction request.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/EmailConfirmationRequired'
+        '503':
+          $ref: '#/components/responses/AccountUnavailable'
+  /api/v1/hobbies/map/capture-sessions/{sessionId}/complete:
+    post:
+      summary: Complete verified Map capture session (opt-in runtime)
+      operationId: hobbiesMapCompleteCaptureSession
+      parameters:
+        - name: sessionId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '204':
+          description: Capture session completed cleanly.
+        '400':
+          description: Invalid request.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/EmailConfirmationRequired'
+        '503':
+          $ref: '#/components/responses/AccountUnavailable'
+  /api/v1/hobbies/map/attractions:
+    get:
+      summary: Discover authorized visible Map attractions (opt-in runtime)
+      operationId: hobbiesMapDiscoverAttractions
+      responses:
+        '200':
+          description: Visible attractions returned cleanly (fail-closed empty when visibility unapproved).
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/EmailConfirmationRequired'
+        '503':
+          $ref: '#/components/responses/AccountUnavailable'
+  /api/v1/hobbies/map/contributions:
+    post:
+      summary: Submit verified Map contribution with explicit GPS and camera provenance (opt-in runtime)
+      operationId: hobbiesMapSubmitContribution
+      responses:
+        '200':
+          description: Contribution persisted cleanly after server provenance checks.
+        '400':
+          description: Invalid request or non-positive accuracyMeters.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/EmailConfirmationRequired'
+        '503':
+          $ref: '#/components/responses/AccountUnavailable'
+  /api/v1/hobbies/map/contributions/{contributionId}:
+    get:
+      summary: Read owner Map contribution status (opt-in runtime)
+      operationId: hobbiesMapGetContributionStatus
+      parameters:
+        - name: contributionId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Pending status returned cleanly.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/EmailConfirmationRequired'
+        '404':
+          description: Contribution missing or outside owner scope.
+        '503':
+          $ref: '#/components/responses/AccountUnavailable'

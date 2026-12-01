@@ -357,7 +357,7 @@ public sealed class WorkstreamBRestrictedRolePostgresTests
         return await cmd.ExecuteNonQueryAsync();
     }
 
-    private sealed class RestrictedFixture : IAsyncDisposable
+    internal sealed class RestrictedFixture : IAsyncDisposable
     {
         private readonly string _maintenance;
         private readonly string _dbName;

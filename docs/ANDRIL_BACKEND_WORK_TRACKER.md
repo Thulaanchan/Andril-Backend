@@ -8,8 +8,9 @@ Repository: `Thulaanchan/Andril-Backend` | Working branch: `Member-5` | Target: 
 
 ## Verified Checkpoint
 
-- **`Develop` HEAD:** `048fb8f9f09f1ac16793b53704b0528520dd807b` (PR `#833` merged cleanly)
+- **`Develop` HEAD:** `5f9a34363b0b8693534b4752f57c498c773c0f18` (PR `#834` merged cleanly)
 - **PR `#833` Verification:** Candidate `a59ce09` -> 8/8 hosted PR checks passed (`M2 Postgres 143/143`, `M5 Social Postgres 250/250`, `Gallery`, `Map`, `Offline 1245 pass / 995 skip`, `Secrets`, `Build`); 5/5 post-merge `Develop` CI workflows passed (`46750020606`, `46750020665`, `46750020788`, `46750021038`, `46750020635`).
+- **PR `#834` Verification (Workstream A `T01..T10`):** Final recovery commit `863ada2` -> 8/8 hosted PR checks passed (`report`, `offline`, `gallery-postgres`, `map-postgres`, `social-questionnaire-postgres 253/253`, `build-and-test`, `postgres 143/143`, `secrets`); 5/5 post-merge `Develop` CI workflows passed (`46759435777`, `46759435764`, `46759435778`, `46759435663`, `46759435730`).
 - **Preserved External State:** External PR `#827` untouched; `B02-T02` (`Develop` branch protection/ruleset governance) retained; 3 unstaged UTF-8 BOM-only working-tree files (`AdminModulePermissionHandler.cs`, `AdminPermissionHandler.cs`, `ModerationReportSubmissionServiceTests.cs`) excluded from commits.
 
 ---
@@ -20,7 +21,7 @@ Repository: `Thulaanchan/Andril-Backend` | Working branch: `Member-5` | Target: 
 | --- | --- | --- | --- | --- | --- |
 | `B02-T01..T09` | Encoding fix, audit recovery, `Workstream A` (`TrustedProfileExecutionContracts`, `PostgresTrustedProfileTransactionExecutor`, `HobbiesC04`, `CurrentLearningOwnerBoundary`) (`B02-T02` retained governance blocker) | Yes (`T02` Blocked) | Yes (`T02` No) | Yes (`T02` No) | PR `#830`–`#832` (`f15ae674135ed610055be9ea8b67ca4eab7697f3`), 8/8 + 5/5 post-merge CI |
 | `B02-T10..T15` | DB privilege revocations, RLS hardening & restricted-role PG tests (`Gallery`, `Map`/`FlightPoints`, `Accounts`, `Economy`/Entitlements) + manifests | Yes | Yes | Yes | PR `#833` (`a59ce09` -> `048fb8f9f09f1ac16793b53704b0528520dd807b`), 8/8 + 5/5 post-merge CI (`M2 143/143`, `M5 250/250`) |
-| `B02-T16..T20` | Mapped to Next-30 Workstream B (`T11`–`T15`) | Pending | No | No | Queued immediately after Workstream A (`T01`–`T10`) |
+| `B02-T16..T20` | Mapped to Next-30 Workstream B (`T11`–`T15`) | Yes | PR Queued | Local QA Passed | Gallery/Map opt-in runtime, `PostgresMapAttractionAccessReader`, licensed photo gate, OpenAPI parity & `SecurityTests` `2046/2046` + `ArchitectureTests` `43/43` + `Hobbies` `761/761` |
 
 ---
 
@@ -30,26 +31,26 @@ Repository: `Thulaanchan/Andril-Backend` | Working branch: `Member-5` | Target: 
 
 | Task | Scope | Dependencies | Impl | Merged | Verified | Evidence / Notes |
 | --- | --- | --- | --- | --- | --- | --- |
-| `T01` | Authoritative admission baseline audit | `048fb8f` | Yes | Pending | Pending | Mapped holds in `OnboardingContracts.cs`, `OnboardingStatusService.cs`, `ProfileContracts.cs`, `andril-api.v1.yaml` |
-| `T02` | Canonical three-module admission orchestration (`ModuleHomeAdmissionService`, `IModuleHomeStandingAndLifecycleReader`) | `T01`, PR `#831`/`#832` | Yes | Pending | Pending | `src/Andril.Common/Accounts/Onboarding/ModuleHomeAdmissionContracts.cs` |
-| `T03` | Learning Home admission (`Learning Setup` skill + goal + catalogue + canonical profile + active standing/lifecycle) | `T02` | Yes | Pending | Pending | `PostgresLearningSetupCompletionReader` (`andril_learning` + `LearningCataloguePersistence.ReadForTransaction`) |
-| `T04` | Hobbies Home admission (`Hobbies C04` profile + active standing/lifecycle; no Gallery/Map/Club/FlightPoints gate) | `T02` | Yes | Pending | Pending | `HobbiesC04ProfileCompletionAuthority.EvaluateC04Profile` |
-| `T05` | Social Home admission (18+ adult eligibility, opt-in, policies, active standing/lifecycle, optional questionnaire excluded) | `T02` | Yes | Pending | Pending | `PrivateProfileCompletionReader` + `ModuleHomeAdmissionService` |
-| `T06` | Lifecycle & onboarding integration (`OnboardingContracts`, `OnboardingStatusService`, `PostgresModuleHomeStandingAndLifecycleReader`) | `T02..T05` | Yes | Pending | Pending | Supports all 3 modules uniformly + post-await revalidation |
-| `T07` | Admission security & revocation (unauthenticated, unconfirmed, suspended, inactive lifecycle, underage, missing opt-in, missing Learning setup, cross-module) | `T02..T06` | Yes | Pending | Pending | `OnboardingEndpointTests` + `ThreeModuleHomeAdmissionPostgresTests` |
-| `T08` | Admission API & OpenAPI (`GET /api/v1/onboarding/status`, `GET /api/v1/onboarding/modules/{module}/admission`, `andril-api.v1.yaml`) | `T06` | Yes | Pending | Pending | `enum: [false]` hold removed cleanly; `M2ApiInventoryAcceptanceTests` & `OnboardingEndpointTests` verified |
-| `T09` | Integrated admission acceptance (`UnitTests` `7580/7580`, `SecurityTests` `2042/2042`, `M2` PG manifest `146`) | `T01..T08` | Yes | Pending | Pending (CI queued) | Hosted M2/M5 PostgreSQL verification next |
-| `T10` | Workstream A PR publication, merge, post-merge CI & M2 handover | `T09` | In Progress | No | No | Publication queued |
+| `T01` | Authoritative admission baseline audit | `048fb8f` | Yes | Yes | Yes | Mapped holds in `OnboardingContracts.cs`, `OnboardingStatusService.cs`, `ProfileContracts.cs`, `andril-api.v1.yaml` |
+| `T02` | Canonical three-module admission orchestration (`ModuleHomeAdmissionService`, `IModuleHomeStandingAndLifecycleReader`) | `T01`, PR `#831`/`#832` | Yes | Yes | Yes | `src/Andril.Common/Accounts/Onboarding/ModuleHomeAdmissionContracts.cs` |
+| `T03` | Learning Home admission (`Learning Setup` skill + goal + catalogue + canonical profile + active standing/lifecycle) | `T02` | Yes | Yes | Yes | `PostgresLearningSetupCompletionReader` (`andril_learning` + `LearningCataloguePersistence.ReadForTransaction`) |
+| `T04` | Hobbies Home admission (`Hobbies C04` profile + active standing/lifecycle; no Gallery/Map/Club/FlightPoints gate) | `T02` | Yes | Yes | Yes | `HobbiesC04ProfileCompletionAuthority.EvaluateC04Profile` |
+| `T05` | Social Home admission (18+ adult eligibility, opt-in, policies, active standing/lifecycle, optional questionnaire excluded) | `T02` | Yes | Yes | Yes | `PrivateProfileCompletionReader` + `ModuleHomeAdmissionService` |
+| `T06` | Lifecycle & onboarding integration (`OnboardingContracts`, `OnboardingStatusService`, `PostgresModuleHomeStandingAndLifecycleReader`) | `T02..T05` | Yes | Yes | Yes | Supports all 3 modules uniformly + post-await revalidation |
+| `T07` | Admission security & revocation (unauthenticated, unconfirmed, suspended, inactive lifecycle, underage, missing opt-in, missing Learning setup, cross-module) | `T02..T06` | Yes | Yes | Yes | `OnboardingEndpointTests` + `ThreeModuleHomeAdmissionPostgresTests` |
+| `T08` | Admission API & OpenAPI (`GET /api/v1/onboarding/status`, `GET /api/v1/onboarding/modules/{module}/admission`, `andril-api.v1.yaml`) | `T06` | Yes | Yes | Yes | `enum: [false]` hold removed cleanly; `M2ApiInventoryAcceptanceTests` & `OnboardingEndpointTests` verified |
+| `T09` | Integrated admission acceptance (`UnitTests`, `SecurityTests`, `M2 143/143`, `M5 253/253`) | `T01..T08` | Yes | Yes | Yes | Hosted 8/8 checks passed on PR `#834` (`863ada2`) |
+| `T10` | Workstream A PR publication, merge, post-merge CI & M2 handover | `T09` | Yes | Yes | Yes | Merged PR `#834` -> `5f9a34363b0b8693534b4752f57c498c773c0f18`; 5/5 post-merge CI green |
 
 ### Workstream B — Remaining Batch 02 (`T11 .. T15`)
 
 | Task | Legacy ID | Scope | Impl | Merged | Verified | Notes |
 | --- | --- | --- | --- | --- | --- | --- |
-| `T11` | `B02-T16` | Gallery runtime composition (`AddVerifiedHobbiesGallery` / `MapVerifiedHobbiesGallery`) | Pending | No | No | Reuses `AccountBackedGalleryActorResolver` |
-| `T12` | `B02-T17` | Map runtime composition (`AddVerifiedHobbiesMap` / `MapVerifiedHobbiesMap`), remove header/sub/accuracy shortcuts | Pending | No | No | Reuses `AccountBackedMapCaptureSessionAccessReader` |
-| `T13` | `B02-T18` | Licensed `ProfilePhotoProcessor` integration (`SixLaborsLicenseFile` / `SixLaborsLicenseKey` gated) | Pending | No | No | Fail-closed `UnavailableProfilePhotos` preserved when unlicensed |
-| `T14` | `B02-T19` | Secure API registrations & OpenAPI contract parity | Pending | No | No | Next after Workstream A merge |
-| `T15` | `B02-T20` | Integrated Batch 02 acceptance & completion reconciliation | Pending | No | No | Next after `T11..T14` |
+| `T11` | `B02-T16` | Gallery runtime composition (`AddVerifiedHobbiesGallery` / `MapVerifiedHobbiesGallery` + `HobbiesRuntimeSqlSessionHelper`) | Yes | Pending | Pending | Opt-in via `Hobbies:Gallery:Enabled` + `RuntimeRole`; reuses `AccountBackedGalleryActorResolver` & `GalleryReadBoundary` |
+| `T12` | `B02-T17` | Map runtime composition (`AddVerifiedHobbiesMap` / `MapVerifiedHobbiesMap` + `PostgresMapAttractionAccessReader`), no header/`sub`/precision shortcuts | Yes | Pending | Pending | Opt-in via `Hobbies:Map:Enabled` + `RuntimeRole`; reuses `AccountBackedMapCaptureSessionAccessReader`; `DenyAll` media/visibility defaults preserved |
+| `T13` | `B02-T18` | Licensed `ProfilePhotoProcessor` integration (`SixLaborsLicenseFile` / `SixLaborsLicenseKey` + `ProfilePhotos:Enabled` + `ProfilePhotos:ProcessorApproved`) | Yes | Pending | Pending | Conditional project ref + `ANDRIL_PROFILE_PHOTO_PROCESSOR`; `UnavailableProfilePhotos` fail-closed default preserved |
+| `T14` | `B02-T19` | Secure API registrations & OpenAPI contract parity (`Program.cs`, `M2OpenApiServiceCollectionExtensions`, `andril-api.v1.yaml`) | Yes | Pending | Pending | Default unconfigured startup operation counts unchanged; Hobbies runtime endpoints documented in `andril-api.v1.yaml` |
+| `T15` | `B02-T20` | Integrated Batch 02 acceptance & completion reconciliation | Yes | PR Queued | Local QA Passed | `SecurityTests` `2046/2046`, `ArchitectureTests` `43/43`, `Hobbies Unit` `761/761`, `HobbiesRuntimePostgresTests` (`M5` PG `64`) queued in CI |
 
 ### Workstream C — Shared Core Auth & Account Lifecycle (`T16 .. T22`) & Workstream D — Wallet, Payments & Premium (`T23 .. T30`)
 
@@ -64,11 +65,13 @@ Repository: `Thulaanchan/Andril-Backend` | Working branch: `Member-5` | Target: 
   - *Root cause:* Injecting `IHobbiesC04ProfileCompletionAuthority` into `ModuleHomeAdmissionService` pulled `ITrustedProfileTransactionExecutor` -> eager `AccountsDbContext` into `OnboardingController` during mocked `AuthenticationFactory` HTTP tests lacking `ConnectionStrings:AndrilAccounts`.
   - *Correction:* Extracted shared static `HobbiesC04ProfileCompletionAuthority.EvaluateC04Profile(...)` and resolved `AccountsDbContext` lazily inside `PostgresModuleHomeStandingAndLifecycleReader` / `PostgresLearningSetupCompletionReader` only during real DB execution.
   - *Verification:* `Andril.SecurityTests` `2042/2042` passed (`0` failed), `Andril.UnitTests` `7580/7580` passed (`0` failed).
-- **OpenAPI / M2 Inventory Prevention:** Adding `[HttpGet("modules/{module}/admission")]` on `OnboardingController` kept exact 1:1 parity with `M2ApiInventoryAcceptanceTests.DefaultM2RuntimeAndOpenApiMatchAndDraftOperationsRemainAbsent`.
+- **PR `#834` Hosted CI Recovery (`8dcd0c2` -> `90c8cfc` -> `863ada2`):**
+  - *Root causes:* (1) `member-03-map-qa.ps1` requires `requiredM2.Count == 143` (moved 3 new `ThreeModuleHomeAdmissionPostgresTests` FQDNs into `member-05-runtime-required-db-tests.txt` + `offlineOnlySkips`); (2) `MainApplicationWalletRuntimeTests` & `FinancialAuthorityHttpPostgresTests` hardcoded `24 : 23` operations before `/api/v1/onboarding/modules/{module}/admission` (`25 : 24`); (3) `PostgresLearningSetupCompletionReader` queried `LearningCataloguePersistence.ReadForTransaction` before checking empty `Selections`/`Goals`, and `ThreeModuleHomeAdmissionPostgresTests:94` unwrapped `ActionResult<ModuleHomeAdmissionResponse>.Result`.
+  - *Verification:* All 8/8 hosted checks + 5/5 post-merge `Develop` CI runs passed at `5f9a34363b0b8693534b4752f57c498c773c0f18`.
 
 ---
 
-## M2 Admission Handover (`Draft — pending PR #834 merge & CI SHAs`)
+## M2 Admission Handover (`Finalized — PR #834 Merged at 5f9a34363b0b8693534b4752f57c498c773c0f18`)
 
 - **Approved Routes:**
   - `GET /api/v1/onboarding/status` -> `OnboardingStatus` (`nextStep`, `progress.*`, `selectedModule`, `blockingDependency`, `onboardingComplete`, `moduleHomeAuthorized`)

@@ -37,10 +37,14 @@ internal static class M2OpenApiServiceCollectionExtensions
 
                 if (action is ControllerActionDescriptor controller)
                 {
+                    var photoProcessorApproved = context.ApplicationServices?
+                        .GetService<Andril.Common.Accounts.Profiles.IProfileImageInspector>()?.IsApprovedAndConfigured == true;
                     operation.Description = controller.ControllerTypeInfo.AsType() switch
                     {
                         var type when type == typeof(ProfilePhotosController) =>
-                            "Unavailable with the current photo-processing registration. Requests that reach the readiness check return 503.",
+                            photoProcessorApproved
+                                ? "Processes and stores verified private profile JPEG media using the approved image normalizer."
+                                : "Unavailable with the current photo-processing registration. Requests that reach the readiness check return 503.",
                         var type when type == typeof(NotificationsController) =>
                             "Unavailable with the current fail-closed notification authorization and storage registrations.",
                         _ => operation.Description
