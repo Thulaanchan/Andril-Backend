@@ -270,29 +270,22 @@ public sealed class SocialContextualConsentRepositoryPostgresTests
     public async Task Generator_SuccessfulGeneration_AdmitsAndCompletesConsentAtomically()
     {
         await using var fixture = await ConsentFixture.CreateAsync();
-        var reference = await fixture.AddOperationAsync();
-        var offer = await fixture.ApplyAsync(new AiConsentOfferRequest(reference, Guid.NewGuid()));
-        var decision = await fixture.RecordDecisionAsync(reference, offer.Snapshot!.Revision, AiConsentDecision.Allow);
-        var grant = await fixture.ApplyAsync(decision);
-        Assert.Equal(AiConsentOutcome.DecisionRecorded, grant.Outcome);
+        var (reference, pending) = await fixture.StartApprovedAsync();
 
-        var accountsOptions = new DbContextOptionsBuilder<AccountsDbContext>().UseNpgsql(fixture.ConnectionString).Options;
-        var socialOptions = new DbContextOptionsBuilder<SocialDbContext>().UseNpgsql(fixture.ConnectionString).Options;
         var provider = new TestAiResponseProvider();
         var dispatchBoundary = new TestProviderDispatchBoundary();
         var safetyGateway = new TestSafetyReviewGateway();
-        var generator = new SocialContextualRecommendationGenerator(
-            accountsOptions,
-            socialOptions,
-            provider,
-            consentRepository: fixture.Repository,
-            dispatchBoundary: dispatchBoundary,
-            safetyGateway: safetyGateway);
+        var ackRepository = new TestPrivacyAcknowledgementRepository();
+        var generator = CreateGenerator(fixture, provider, dispatchBoundary, safetyGateway, ackRepository);
 
-        var purpose = new AiConsentPurpose("fixture-purpose", "v1", "self");
-        var result = await generator.GenerateRecommendationAsync(AiModule.Social, fixture.Actor, purpose);
+        var result = await generator.GenerateRecommendationAsync(AiModule.Social, fixture.Actor, pending);
 
         Assert.Equal("Suggested icebreaker recommendation", result);
+        Assert.Single(dispatchBoundary.Bindings);
+        Assert.Equal(42L, dispatchBoundary.Bindings[0].AcknowledgementRevision.Version);
+        Assert.Equal(2, safetyGateway.Requests.Count);
+        Assert.Equal(AiSafetyStage.UserInput, safetyGateway.Requests[0].Subject.Stage);
+        Assert.Equal(AiSafetyStage.AssistantOutput, safetyGateway.Requests[1].Subject.Stage);
 
         // Verify database state: consent must be Completed (7)
         await using var db = fixture.Open();
@@ -306,23 +299,13 @@ public sealed class SocialContextualConsentRepositoryPostgresTests
     public async Task Generator_WithdrawalDuringGeneration_LateResultSuppression()
     {
         await using var fixture = await ConsentFixture.CreateAsync();
-        var reference = await fixture.AddOperationAsync();
-        var offer = await fixture.ApplyAsync(new AiConsentOfferRequest(reference, Guid.NewGuid()));
-        var decision = await fixture.RecordDecisionAsync(reference, offer.Snapshot!.Revision, AiConsentDecision.Allow);
-        var grant = await fixture.ApplyAsync(decision);
+        var (reference, pending) = await fixture.StartApprovedAsync();
 
-        var accountsOptions = new DbContextOptionsBuilder<AccountsDbContext>().UseNpgsql(fixture.ConnectionString).Options;
-        var socialOptions = new DbContextOptionsBuilder<SocialDbContext>().UseNpgsql(fixture.ConnectionString).Options;
         var provider = new TestAiResponseProvider();
         var dispatchBoundary = new TestProviderDispatchBoundary();
         var safetyGateway = new TestSafetyReviewGateway();
-        var generator = new SocialContextualRecommendationGenerator(
-            accountsOptions,
-            socialOptions,
-            provider,
-            consentRepository: fixture.Repository,
-            dispatchBoundary: dispatchBoundary,
-            safetyGateway: safetyGateway);
+        var ackRepository = new TestPrivacyAcknowledgementRepository();
+        var generator = CreateGenerator(fixture, provider, dispatchBoundary, safetyGateway, ackRepository);
 
         // Simulate withdrawal during provider execution
         provider.OnGenerate = async _ =>
@@ -331,11 +314,10 @@ public sealed class SocialContextualConsentRepositoryPostgresTests
             Assert.Equal(AiConsentOutcome.Withdrawn, withdrawal.Outcome);
         };
 
-        var purpose = new AiConsentPurpose("fixture-purpose", "v1", "self");
         await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
-            generator.GenerateRecommendationAsync(AiModule.Social, fixture.Actor, purpose));
+            generator.GenerateRecommendationAsync(AiModule.Social, fixture.Actor, pending));
 
-        // Result was withheld and consent remains Revoked (6) - never overwritten to Completed
+        // Result was withheld and consent remains Revoked (6) - never overwritten to Completed or Failed
         await using var db = fixture.Open();
         var finalState = await db.Database.SqlQuery<int>($"""
             SELECT state AS "Value" FROM andril_social_ai.consents WHERE operation_id = {reference.Operation.OperationId}
@@ -347,23 +329,13 @@ public sealed class SocialContextualConsentRepositoryPostgresTests
     public async Task Generator_ConcurrentCompletion_FailsClosedAndSuppressesLateResult()
     {
         await using var fixture = await ConsentFixture.CreateAsync();
-        var reference = await fixture.AddOperationAsync();
-        var offer = await fixture.ApplyAsync(new AiConsentOfferRequest(reference, Guid.NewGuid()));
-        var decision = await fixture.RecordDecisionAsync(reference, offer.Snapshot!.Revision, AiConsentDecision.Allow);
-        var grant = await fixture.ApplyAsync(decision);
+        var (reference, pending) = await fixture.StartApprovedAsync();
 
-        var accountsOptions = new DbContextOptionsBuilder<AccountsDbContext>().UseNpgsql(fixture.ConnectionString).Options;
-        var socialOptions = new DbContextOptionsBuilder<SocialDbContext>().UseNpgsql(fixture.ConnectionString).Options;
         var provider = new TestAiResponseProvider();
         var dispatchBoundary = new TestProviderDispatchBoundary();
         var safetyGateway = new TestSafetyReviewGateway();
-        var generator = new SocialContextualRecommendationGenerator(
-            accountsOptions,
-            socialOptions,
-            provider,
-            consentRepository: fixture.Repository,
-            dispatchBoundary: dispatchBoundary,
-            safetyGateway: safetyGateway);
+        var ackRepository = new TestPrivacyAcknowledgementRepository();
+        var generator = CreateGenerator(fixture, provider, dispatchBoundary, safetyGateway, ackRepository);
 
         // Simulate concurrent completion by another process during provider execution
         provider.OnGenerate = async _ =>
@@ -377,38 +349,26 @@ public sealed class SocialContextualConsentRepositoryPostgresTests
                 """);
         };
 
-        var purpose = new AiConsentPurpose("fixture-purpose", "v1", "self");
         await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
-            generator.GenerateRecommendationAsync(AiModule.Social, fixture.Actor, purpose));
+            generator.GenerateRecommendationAsync(AiModule.Social, fixture.Actor, pending));
     }
 
     [LocalPostgresFact]
     public async Task Generator_ProviderFailure_TransitionsConsentToFailed()
     {
         await using var fixture = await ConsentFixture.CreateAsync();
-        var reference = await fixture.AddOperationAsync();
-        var offer = await fixture.ApplyAsync(new AiConsentOfferRequest(reference, Guid.NewGuid()));
-        var decision = await fixture.RecordDecisionAsync(reference, offer.Snapshot!.Revision, AiConsentDecision.Allow);
-        var grant = await fixture.ApplyAsync(decision);
+        var (reference, pending) = await fixture.StartApprovedAsync();
 
-        var accountsOptions = new DbContextOptionsBuilder<AccountsDbContext>().UseNpgsql(fixture.ConnectionString).Options;
-        var socialOptions = new DbContextOptionsBuilder<SocialDbContext>().UseNpgsql(fixture.ConnectionString).Options;
         var provider = new TestAiResponseProvider { Fail = true };
         var dispatchBoundary = new TestProviderDispatchBoundary();
         var safetyGateway = new TestSafetyReviewGateway();
-        var generator = new SocialContextualRecommendationGenerator(
-            accountsOptions,
-            socialOptions,
-            provider,
-            consentRepository: fixture.Repository,
-            dispatchBoundary: dispatchBoundary,
-            safetyGateway: safetyGateway);
+        var ackRepository = new TestPrivacyAcknowledgementRepository();
+        var generator = CreateGenerator(fixture, provider, dispatchBoundary, safetyGateway, ackRepository);
 
-        var purpose = new AiConsentPurpose("fixture-purpose", "v1", "self");
         await Assert.ThrowsAsync<InvalidOperationException>(() =>
-            generator.GenerateRecommendationAsync(AiModule.Social, fixture.Actor, purpose));
+            generator.GenerateRecommendationAsync(AiModule.Social, fixture.Actor, pending));
 
-        // Catch block must have transitioned consent to Failed (8)
+        // Catch block must have transitioned consent to Failed (8) via canonical repository
         await using var db = fixture.Open();
         var finalState = await db.Database.SqlQuery<int>($"""
             SELECT state AS "Value" FROM andril_social_ai.consents WHERE operation_id = {reference.Operation.OperationId}
@@ -420,32 +380,21 @@ public sealed class SocialContextualConsentRepositoryPostgresTests
     public async Task Generator_TerminalStateRecovery_FailedConsentCannotBeReused()
     {
         await using var fixture = await ConsentFixture.CreateAsync();
-        var reference = await fixture.AddOperationAsync();
-        var offer = await fixture.ApplyAsync(new AiConsentOfferRequest(reference, Guid.NewGuid()));
-        var decision = await fixture.RecordDecisionAsync(reference, offer.Snapshot!.Revision, AiConsentDecision.Allow);
-        var grant = await fixture.ApplyAsync(decision);
+        var (reference, pending) = await fixture.StartApprovedAsync();
 
-        var accountsOptions = new DbContextOptionsBuilder<AccountsDbContext>().UseNpgsql(fixture.ConnectionString).Options;
-        var socialOptions = new DbContextOptionsBuilder<SocialDbContext>().UseNpgsql(fixture.ConnectionString).Options;
         var provider = new TestAiResponseProvider { Fail = true };
         var dispatchBoundary = new TestProviderDispatchBoundary();
         var safetyGateway = new TestSafetyReviewGateway();
-        var generator = new SocialContextualRecommendationGenerator(
-            accountsOptions,
-            socialOptions,
-            provider,
-            consentRepository: fixture.Repository,
-            dispatchBoundary: dispatchBoundary,
-            safetyGateway: safetyGateway);
+        var ackRepository = new TestPrivacyAcknowledgementRepository();
+        var generator = CreateGenerator(fixture, provider, dispatchBoundary, safetyGateway, ackRepository);
 
-        var purpose = new AiConsentPurpose("fixture-purpose", "v1", "self");
         await Assert.ThrowsAsync<InvalidOperationException>(() =>
-            generator.GenerateRecommendationAsync(AiModule.Social, fixture.Actor, purpose));
+            generator.GenerateRecommendationAsync(AiModule.Social, fixture.Actor, pending));
 
         // Second generation attempt with provider fixed must fail closed because consent is terminal Failed
         provider.Fail = false;
         await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
-            generator.GenerateRecommendationAsync(AiModule.Social, fixture.Actor, purpose));
+            generator.GenerateRecommendationAsync(AiModule.Social, fixture.Actor, pending));
 
         // State remains Failed (8)
         await using var db = fixture.Open();
@@ -453,6 +402,109 @@ public sealed class SocialContextualConsentRepositoryPostgresTests
             SELECT state AS "Value" FROM andril_social_ai.consents WHERE operation_id = {reference.Operation.OperationId}
             """).SingleAsync();
         Assert.Equal((int)AiConsentState.Failed, finalState);
+    }
+
+    [LocalPostgresFact]
+    public async Task Generator_M6InputSafetyWithheld_BlocksM1DispatchAndTransitionsToFailed()
+    {
+        await using var fixture = await ConsentFixture.CreateAsync();
+        var (reference, pending) = await fixture.StartApprovedAsync();
+
+        var provider = new TestAiResponseProvider();
+        var dispatchBoundary = new TestProviderDispatchBoundary();
+        var safetyGateway = new TestSafetyReviewGateway { InputOutcome = AiSafetyOutcome.WithholdPendingAssessment };
+        var ackRepository = new TestPrivacyAcknowledgementRepository();
+        var generator = CreateGenerator(fixture, provider, dispatchBoundary, safetyGateway, ackRepository);
+
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+            generator.GenerateRecommendationAsync(AiModule.Social, fixture.Actor, pending));
+
+        Assert.Empty(dispatchBoundary.Bindings);
+        Assert.Single(safetyGateway.Requests);
+
+        await using var db = fixture.Open();
+        var finalState = await db.Database.SqlQuery<int>($"""
+            SELECT state AS "Value" FROM andril_social_ai.consents WHERE operation_id = {reference.Operation.OperationId}
+            """).SingleAsync();
+        Assert.Equal((int)AiConsentState.Failed, finalState);
+    }
+
+    [LocalPostgresFact]
+    public async Task Generator_M6OutputSafetyWithheld_SuppressesOutputAndTransitionsToFailed()
+    {
+        await using var fixture = await ConsentFixture.CreateAsync();
+        var (reference, pending) = await fixture.StartApprovedAsync();
+
+        var provider = new TestAiResponseProvider();
+        var dispatchBoundary = new TestProviderDispatchBoundary();
+        var safetyGateway = new TestSafetyReviewGateway { OutputOutcome = AiSafetyOutcome.SafetyResponseRequired };
+        var ackRepository = new TestPrivacyAcknowledgementRepository();
+        var generator = CreateGenerator(fixture, provider, dispatchBoundary, safetyGateway, ackRepository);
+
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+            generator.GenerateRecommendationAsync(AiModule.Social, fixture.Actor, pending));
+
+        Assert.Equal(2, safetyGateway.Requests.Count);
+
+        await using var db = fixture.Open();
+        var finalState = await db.Database.SqlQuery<int>($"""
+            SELECT state AS "Value" FROM andril_social_ai.consents WHERE operation_id = {reference.Operation.OperationId}
+            """).SingleAsync();
+        Assert.Equal((int)AiConsentState.Failed, finalState);
+    }
+
+    [LocalPostgresFact]
+    public async Task Generator_M1DispatchDeniedOrMissingAcknowledgement_FailsClosedAndTransitionsToFailed()
+    {
+        await using var fixture = await ConsentFixture.CreateAsync();
+        var (ref1, pending1) = await fixture.StartApprovedAsync();
+        var (ref2, pending2) = await fixture.StartApprovedAsync();
+
+        var provider = new TestAiResponseProvider();
+        var deniedDispatch = new TestProviderDispatchBoundary { Outcome = AiProviderDispatchOutcome.Denied };
+        var safetyGateway = new TestSafetyReviewGateway();
+        var ackRepository = new TestPrivacyAcknowledgementRepository();
+
+        var g1 = CreateGenerator(fixture, provider, deniedDispatch, safetyGateway, ackRepository);
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            g1.GenerateRecommendationAsync(AiModule.Social, fixture.Actor, pending1));
+
+        var sentDispatch = new TestProviderDispatchBoundary();
+        var missingAck = new TestPrivacyAcknowledgementRepository { Acknowledged = false };
+        var g2 = CreateGenerator(fixture, provider, sentDispatch, safetyGateway, missingAck);
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+            g2.GenerateRecommendationAsync(AiModule.Social, fixture.Actor, pending2));
+
+        Assert.Empty(sentDispatch.Bindings);
+
+        await using var db = fixture.Open();
+        var state1 = await db.Database.SqlQuery<int>($"""
+            SELECT state AS "Value" FROM andril_social_ai.consents WHERE operation_id = {ref1.Operation.OperationId}
+            """).SingleAsync();
+        var state2 = await db.Database.SqlQuery<int>($"""
+            SELECT state AS "Value" FROM andril_social_ai.consents WHERE operation_id = {ref2.Operation.OperationId}
+            """).SingleAsync();
+        Assert.Equal((int)AiConsentState.Failed, state1);
+        Assert.Equal((int)AiConsentState.Failed, state2);
+    }
+
+    private static SocialContextualRecommendationGenerator CreateGenerator(
+        ConsentFixture fixture,
+        TestAiResponseProvider provider,
+        TestProviderDispatchBoundary dispatchBoundary,
+        TestSafetyReviewGateway safetyGateway,
+        TestPrivacyAcknowledgementRepository ackRepository)
+    {
+        var accountsOptions = new DbContextOptionsBuilder<AccountsDbContext>().UseNpgsql(fixture.ConnectionString).Options;
+        var socialOptions = new DbContextOptionsBuilder<SocialDbContext>().UseNpgsql(fixture.ConnectionString).Options;
+        return new SocialContextualRecommendationGenerator(
+            accountsOptions,
+            socialOptions,
+            provider,
+            consentRepository: fixture.Repository,
+            dispatchBoundary: dispatchBoundary,
+            safetyGateway: safetyGateway,
+            acknowledgementRepository: ackRepository);
     }
 
     private sealed class ConsentFixture(SocialLifecycleDatabase database, AiAuthorizedActor actor) : IAsyncDisposable
@@ -519,6 +571,19 @@ public sealed class SocialContextualConsentRepositoryPostgresTests
             reference.ModuleEpoch, DateTimeOffset.UtcNow, true, true, true, true);
 
         public Task<AiConsentResult> ApplyAsync(AiConsentRequest request) => Repository.ApplyAsync(request, Hint(request.Reference));
+
+        public async Task<(AiConsentReference Reference, AiConsentPendingReference Pending)> StartApprovedAsync()
+        {
+            var reference = await AddOperationAsync();
+            var offer = await ApplyAsync(new AiConsentOfferRequest(reference, Guid.NewGuid()));
+            var decision = await RecordDecisionAsync(reference, offer.Snapshot!.Revision, AiConsentDecision.Allow);
+            var grant = await ApplyAsync(decision);
+            Assert.Equal(AiConsentOutcome.DecisionRecorded, grant.Outcome);
+            var attemptId = await IssueAttemptAsync(reference);
+            var started = await ApplyAsync(new AiConsentStartRequest(reference, Guid.NewGuid(), grant.Snapshot!.Revision, attemptId));
+            Assert.Equal(AiConsentOutcome.Started, started.Outcome);
+            return (reference, new AiConsentPendingReference(reference, started.Snapshot!.Revision, attemptId));
+        }
 
         public async Task<AiConsentDecisionRequest> RecordDecisionAsync(AiConsentReference reference, Guid offerRevision, AiConsentDecision choice)
         {
