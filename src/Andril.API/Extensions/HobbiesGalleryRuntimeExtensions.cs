@@ -36,11 +36,22 @@ public static class HobbiesGalleryRuntimeExtensions
         var connectionString = HobbiesRuntimeSqlSessionHelper.ResolveConnectionString(
             configuration, "Hobbies:Gallery", "HobbiesGallery");
 
+        services.AddHttpContextAccessor();
         services.AddSingleton(new GalleryRuntimeOptions(role));
+        services.AddSingleton(sp => new HobbiesRlsTransactionInterceptor<HobbiesGalleryDbContext>(
+            sp.GetRequiredService<IHttpContextAccessor>(), role));
+
         services.TryAddScoped<IHobbiesGalleryProfileAccessReader, AccountBackedHobbiesProfileAccessReader>();
         services.TryAddScoped<AccountBackedGalleryActorResolver>();
-        services.AddHobbiesGallery<HobbiesRequestActorState>(options =>
-            options.UseNpgsql(connectionString, HobbiesDatabaseOptions.ConfigureGalleryHistory));
+        services.AddDbContext<HobbiesGalleryDbContext>((sp, options) =>
+        {
+            options.UseNpgsql(connectionString, HobbiesDatabaseOptions.ConfigureGalleryHistory);
+            options.AddInterceptors(sp.GetRequiredService<HobbiesRlsTransactionInterceptor<HobbiesGalleryDbContext>>());
+        });
+        services.AddScoped<IGalleryActorContext, HobbiesRequestActorState>();
+        services.AddScoped<IGalleryRepository>(sp =>
+            new GalleryRepository<HobbiesGalleryDbContext>(sp.GetRequiredService<HobbiesGalleryDbContext>()));
+        services.AddScoped<IGalleryService, GalleryService>();
 
         services.AddScoped<IGalleryPageRepository>(sp =>
             (GalleryRepository<HobbiesGalleryDbContext>)sp.GetRequiredService<IGalleryRepository>());
@@ -54,8 +65,7 @@ public static class HobbiesGalleryRuntimeExtensions
     public static WebApplication MapVerifiedHobbiesGallery(this WebApplication app)
     {
         ArgumentNullException.ThrowIfNull(app);
-        var runtime = app.Services.GetService<GalleryRuntimeOptions>();
-        if (runtime is null)
+        if (app.Services.GetService<GalleryRuntimeOptions>() is null)
         {
             return app;
         }
@@ -70,7 +80,7 @@ public static class HobbiesGalleryRuntimeExtensions
             IGalleryActorContext actors,
             IGalleryService gallery) =>
             HobbiesRuntimeSqlSessionHelper.ExecuteAuthorizedAsync(
-                context, db, actors, runtime.RuntimeRole, commitTransaction: false,
+                context, db, actors, commitTransaction: false,
                 async (_, ct) => Results.Ok(await gallery.GetMineAsync(ct))))
             .WithName("HobbiesGalleryListV1")
             .Produces<IReadOnlyList<Hobbies.DTOs.GalleryPhotoDto>>()
@@ -85,7 +95,7 @@ public static class HobbiesGalleryRuntimeExtensions
             IGalleryActorContext actors,
             IGalleryService gallery) =>
             HobbiesRuntimeSqlSessionHelper.ExecuteAuthorizedAsync(
-                context, db, actors, runtime.RuntimeRole, commitTransaction: false,
+                context, db, actors, commitTransaction: false,
                 async (_, ct) =>
                 {
                     var photo = await gallery.GetMineByIdAsync(mediaId, ct);
@@ -123,7 +133,7 @@ public static class HobbiesGalleryRuntimeExtensions
             }
 
             return await HobbiesRuntimeSqlSessionHelper.ExecuteAuthorizedAsync(
-                context, db, actors, runtime.RuntimeRole, commitTransaction: true,
+                context, db, actors, commitTransaction: true,
                 async (_, ct) => await gallery.UpdateTitleAsync(mediaId, body.Title, ct)
                     ? Results.NoContent()
                     : Results.NotFound());
@@ -139,16 +149,22 @@ public static class HobbiesGalleryRuntimeExtensions
         group.MapPut("/{mediaId:guid}/cover", (
             Guid mediaId,
             HttpContext context,
-            HobbiesGalleryDbContext db,
             IGalleryActorContext actors,
-            IGalleryService gallery) =>
-            HobbiesRuntimeSqlSessionHelper.ExecuteAuthorizedAsync(
-                context, db, actors, runtime.RuntimeRole, commitTransaction: true,
-                async (_, ct) => await gallery.SelectCoverAsync(mediaId, ct)
-                    ? Results.NoContent()
-                    : Results.NotFound()))
+            IGalleryRepository repository) =>
+            HobbiesRuntimeSqlSessionHelper.ExecuteSelfManagedTransactionAsync(
+                context, actors,
+                async (ownerProfileId, ct) =>
+                {
+                    if (mediaId == Guid.Empty)
+                        return Results.BadRequest();
+
+                    return await repository.SetCoverAsync(mediaId, ownerProfileId, ct)
+                        ? Results.NoContent()
+                        : Results.NotFound();
+                }))
             .WithName("HobbiesGallerySelectCoverV1")
             .Produces(204)
+            .ProducesProblem(400)
             .ProducesProblem(401)
             .ProducesProblem(403)
             .ProducesProblem(404)
@@ -157,11 +173,10 @@ public static class HobbiesGalleryRuntimeExtensions
         group.MapDelete("/{mediaId:guid}", (
             Guid mediaId,
             HttpContext context,
-            HobbiesGalleryDbContext db,
             IGalleryActorContext actors,
             IGalleryLifecycleRepository lifecycle) =>
-            HobbiesRuntimeSqlSessionHelper.ExecuteAuthorizedAsync(
-                context, db, actors, runtime.RuntimeRole, commitTransaction: true,
+            HobbiesRuntimeSqlSessionHelper.ExecuteSelfManagedTransactionAsync(
+                context, actors,
                 async (ownerProfileId, ct) =>
                 {
                     if (mediaId == Guid.Empty)

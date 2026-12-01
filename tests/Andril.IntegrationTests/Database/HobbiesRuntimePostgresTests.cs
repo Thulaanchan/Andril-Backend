@@ -64,8 +64,8 @@ public sealed class HobbiesRuntimePostgresTests
         ]);
         builder.Services.AddAuthentication("Test").AddScheme<AuthenticationSchemeOptions, TestAuthHandler>("Test", _ => { });
         builder.Services.AddAuthorization();
-        builder.Services.AddSingleton<IGalleryActorContext>(actor);
         builder.Services.AddVerifiedHobbiesGallery(builder.Configuration);
+        builder.Services.AddSingleton<IGalleryActorContext>(actor);
 
         await using var app = builder.Build();
         app.UseAuthentication();
@@ -137,8 +137,8 @@ public sealed class HobbiesRuntimePostgresTests
             INSERT INTO andril_hobbies.map_contributions
             (contribution_id, owner_hobbies_module_profile_id, attraction_id, capture_session_id, private_photo_storage_object_key, description, location_evidence, submitted_at_utc, moderation_status)
             VALUES
-            ('{contribA}', '{ownerA}', '{activeAttraction}', '{seededSessionA}', 'map/a.jpg', 'A', '{emptyJson}'::jsonb, '{now:O}', 0),
-            ('{contribB}', '{ownerB}', '{activeAttraction}', '{seededSessionB}', 'map/b.jpg', 'B', '{emptyJson}'::jsonb, '{now:O}', 0);
+            ('{contribA}', '{ownerA}', '{activeAttraction}', '{seededSessionA}', 'map/a.jpg', 'A', '{emptyJson}'::jsonb, '{now:O}', 1),
+            ('{contribB}', '{ownerB}', '{activeAttraction}', '{seededSessionB}', 'map/b.jpg', 'B', '{emptyJson}'::jsonb, '{now:O}', 1);
             GRANT USAGE ON SCHEMA andril_hobbies TO "{fixture.RuntimeRole}";
             GRANT SELECT ON andril_hobbies.map_attractions, andril_hobbies.map_attraction_lifecycle TO "{fixture.RuntimeRole}";
             GRANT SELECT, INSERT, UPDATE ON andril_hobbies.map_contribution_capture_sessions TO "{fixture.RuntimeRole}";
@@ -157,9 +157,9 @@ public sealed class HobbiesRuntimePostgresTests
         builder.Services.AddAuthentication("Test").AddScheme<AuthenticationSchemeOptions, TestAuthHandler>("Test", _ => { });
         builder.Services.AddAuthorization();
         builder.Services.AddSingleton(TimeProvider.System);
+        builder.Services.AddVerifiedHobbiesMap(builder.Configuration);
         builder.Services.AddSingleton<IGalleryActorContext>(actor);
         builder.Services.AddSingleton<IMapCaptureSessionAccessReader>(new FixedMapAccessReader(ownerA));
-        builder.Services.AddVerifiedHobbiesMap(builder.Configuration);
 
         await using var app = builder.Build();
         app.UseAuthentication();

@@ -51,9 +51,16 @@ public static class HobbiesMapRuntimeExtensions
         var connectionString = HobbiesRuntimeSqlSessionHelper.ResolveConnectionString(
             configuration, "Hobbies:Map", "HobbiesMap");
 
+        services.AddHttpContextAccessor();
         services.AddSingleton(new MapRuntimeOptions(role));
-        services.AddDbContext<HobbiesMapDbContext>(options =>
-            options.UseNpgsql(connectionString, HobbiesDatabaseOptions.ConfigureMapHistory));
+        services.AddSingleton(sp =>
+            new HobbiesRlsTransactionInterceptor<HobbiesMapDbContext>(sp.GetRequiredService<IHttpContextAccessor>(), role));
+
+        services.AddDbContext<HobbiesMapDbContext>((sp, options) =>
+        {
+            options.UseNpgsql(connectionString, HobbiesDatabaseOptions.ConfigureMapHistory);
+            options.AddInterceptors(sp.GetRequiredService<HobbiesRlsTransactionInterceptor<HobbiesMapDbContext>>());
+        });
 
         services.TryAddScoped<IHobbiesGalleryProfileAccessReader, AccountBackedHobbiesProfileAccessReader>();
         services.TryAddScoped<AccountBackedGalleryActorResolver>();
@@ -91,8 +98,7 @@ public static class HobbiesMapRuntimeExtensions
     public static WebApplication MapVerifiedHobbiesMap(this WebApplication app)
     {
         ArgumentNullException.ThrowIfNull(app);
-        var runtime = app.Services.GetService<MapRuntimeOptions>();
-        if (runtime is null)
+        if (app.Services.GetService<MapRuntimeOptions>() is null)
         {
             return app;
         }
@@ -126,7 +132,7 @@ public static class HobbiesMapRuntimeExtensions
             }
 
             return await HobbiesRuntimeSqlSessionHelper.ExecuteAuthorizedAsync(
-                context, db, actors, runtime.RuntimeRole, commitTransaction: true,
+                context, db, actors, commitTransaction: true,
                 async (ownerProfileId, ct) =>
                 {
                     if (!await attractionAccess.IsEligibleForContributionAsync(body.AttractionId, ownerProfileId, ct))
@@ -178,7 +184,7 @@ public static class HobbiesMapRuntimeExtensions
             }
 
             return await HobbiesRuntimeSqlSessionHelper.ExecuteAuthorizedAsync(
-                context, db, actors, runtime.RuntimeRole, commitTransaction: true,
+                context, db, actors, commitTransaction: true,
                 async (_, ct) => await sessions.CompleteAsync(sessionId, body.AttractionId, ct)
                     ? Results.NoContent()
                     : Results.Forbid());
@@ -198,7 +204,7 @@ public static class HobbiesMapRuntimeExtensions
             IGalleryActorContext actors,
             MapAttractionDiscoveryService discovery) =>
             HobbiesRuntimeSqlSessionHelper.ExecuteAuthorizedAsync(
-                context, db, actors, runtime.RuntimeRole, commitTransaction: false,
+                context, db, actors, commitTransaction: false,
                 async (_, ct) =>
                 {
                     var query = new MapAttractionDiscoveryQuery(offset ?? 0, limit ?? 50);
@@ -223,7 +229,7 @@ public static class HobbiesMapRuntimeExtensions
             IGalleryActorContext actors,
             MapContributionOwnerStatusService statuses) =>
             HobbiesRuntimeSqlSessionHelper.ExecuteAuthorizedAsync(
-                context, db, actors, runtime.RuntimeRole, commitTransaction: false,
+                context, db, actors, commitTransaction: false,
                 async (_, ct) =>
                 {
                     var status = await statuses.GetMineAsync(contributionId, ct);
@@ -277,7 +283,7 @@ public static class HobbiesMapRuntimeExtensions
             }
 
             return await HobbiesRuntimeSqlSessionHelper.ExecuteAuthorizedAsync(
-                context, db, actors, runtime.RuntimeRole, commitTransaction: true,
+                context, db, actors, commitTransaction: true,
                 async (ownerProfileId, ct) =>
                 {
                     if (!await attractionAccess.IsEligibleForContributionAsync(body.AttractionId, ownerProfileId, ct))
