@@ -1,5 +1,7 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
 using Andril.Common.Accounts.Eligibility;
@@ -303,7 +305,7 @@ public sealed class CommunicationAuthorizationAdapter : IChatAccessAuthorizer
                     var match = await socialDb.Database.SqlQuery<MatchPairRow>($"""
                         SELECT first_profile_id AS "FirstProfileId", second_profile_id AS "SecondProfileId"
                         FROM andril_social.social_matches
-                        WHERE id = {conversationId} AND state = 1 AND revoked_at_utc IS NULL
+                        WHERE id = {conversationId} AND state = 'active' AND revoked_at_utc IS NULL
                           AND (first_profile_id = {profile.ProfileId} OR second_profile_id = {profile.ProfileId})
                         """).FirstOrDefaultAsync(cancellationToken);
 
@@ -648,7 +650,7 @@ public sealed class CommunicationAuthorizationAdapter : IChatAccessAuthorizer
                     var match = await socialDb.Database.SqlQuery<MatchPairRow>($"""
                         SELECT first_profile_id AS "FirstProfileId", second_profile_id AS "SecondProfileId"
                         FROM andril_social.social_matches
-                        WHERE id = {request.ConversationId.Value} AND state = 1 AND revoked_at_utc IS NULL
+                        WHERE id = {request.ConversationId.Value} AND state = 'active' AND revoked_at_utc IS NULL
                           AND (first_profile_id = {actor.ModuleProfileId} OR second_profile_id = {actor.ModuleProfileId})
                         """).FirstOrDefaultAsync(cancellationToken);
 
@@ -752,6 +754,12 @@ public sealed class CommunicationAuthorizationAdapter : IChatAccessAuthorizer
         cancellationToken.ThrowIfCancellationRequested();
 
         if (string.IsNullOrWhiteSpace(operation))
+        {
+            return false;
+        }
+
+        // Trusted server cleanup is strictly separated from ordinary participant call operations
+        if (string.Equals(operation, ServerExecutionOperations.Cleanup, StringComparison.OrdinalIgnoreCase))
         {
             return false;
         }
@@ -923,7 +931,7 @@ public sealed class CommunicationAuthorizationAdapter : IChatAccessAuthorizer
             var match = await socialDb.Database.SqlQuery<MatchPairRow>($"""
                 SELECT first_profile_id AS "FirstProfileId", second_profile_id AS "SecondProfileId"
                 FROM andril_social.social_matches
-                WHERE id = {conversationId} AND state = 1 AND revoked_at_utc IS NULL
+                WHERE id = {conversationId} AND state = 'active' AND revoked_at_utc IS NULL
                   AND (first_profile_id = {actor.ModuleProfileId} OR second_profile_id = {actor.ModuleProfileId})
                 """).FirstOrDefaultAsync(cancellationToken);
 
@@ -966,12 +974,15 @@ public sealed class CommunicationAuthorizationAdapter : IChatAccessAuthorizer
         CancellationToken cancellationToken = default) =>
         AuthorizeCallOperationAsync(module, conversationId, "Signal", cancellationToken);
 
+    private static readonly ConditionalWeakTable<DevelopmentCallRepository, CleanupClaimRegistry> CleanupClaims = new();
+
     /// <summary>
-    /// Authorizes trusted server-side cleanup for a terminated or failed call with pending cleanup.
-    /// Strictly separated from participant authorization (Task 71): cannot be invoked as an ordinary participant operation.
-    /// Requires verified server cleanup authority, existing call, terminal/failed state, and active pending cleanup evidence.
-    /// Missing, unauthenticated, or untrusted server evidence strictly denies. Missing HTTP context never establishes authority.
-    /// Untrusted caller-supplied authority substitution is strictly prevented (F05).
+    /// Authorizes and atomically claims trusted server-side cleanup for a terminated or failed call with pending cleanup.
+    /// Strictly separated from participant authorization: cannot be invoked as an ordinary participant operation.
+    /// Requires canonical <see cref="IServerExecutionAuthority"/>, existing call, exact module and conversation binding,
+    /// terminal/failed state with pending cleanup, and atomic call-revision-bound claim without holding repository locks
+    /// across asynchronous or external authority/provider calls.
+    /// Missing canonical authority or HTTP claims-only fallback strictly denies.
     /// </summary>
     public async Task<bool> AuthorizeServerCleanupAsync(
         ChatModule module,
@@ -986,16 +997,28 @@ public sealed class CommunicationAuthorizationAdapter : IChatAccessAuthorizer
             return false;
         }
 
-        if (_callRepository is null)
+        if (_callRepository is null || _serverAuthority is null)
         {
             return false;
         }
 
-        CallSession? callSession = null;
+        // Phase 1: Snapshot eligibility under repository gate (in-memory only; never hold gate across async calls)
+        CallSession? snapshot;
         await _callRepository.Gate.WaitAsync(cancellationToken);
         try
         {
-            if (!_callRepository.Calls.TryGetValue(callId, out callSession) || callSession is null)
+            if (!_callRepository.Calls.TryGetValue(callId, out snapshot) || snapshot is null)
+            {
+                return false;
+            }
+
+            if (!IsCleanupEligible(snapshot, module, conversationId))
+            {
+                return false;
+            }
+
+            if (CleanupClaims.TryGetValue(_callRepository, out var existingRegistry) &&
+                existingRegistry.IsClaimed(callId, snapshot.Version))
             {
                 return false;
             }
@@ -1005,42 +1028,79 @@ public sealed class CommunicationAuthorizationAdapter : IChatAccessAuthorizer
             _callRepository.Gate.Release();
         }
 
-        // Enforce exact module and conversation binding
-        if (callSession.ConversationId != conversationId || callSession.Module != module)
+        // Phase 2: Asynchronous canonical server execution authority verification (NO repository lock held)
+        bool authorized;
+        try
+        {
+            authorized = await _serverAuthority.VerifyServerExecutionAuthorityAsync(
+                module,
+                conversationId,
+                callId,
+                ServerExecutionOperations.Cleanup,
+                snapshot.Version,
+                cancellationToken);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception)
         {
             return false;
         }
 
-        // Trusted server cleanup strictly requires terminal or failed state AND active pending cleanup
-        if ((!callSession.Terminal && callSession.Status != CallStatus.Failed) || !callSession.CleanupPending)
+        if (!authorized)
         {
             return false;
         }
 
-        // CleanupPending alone is insufficient: require genuine verified server execution authority
-        // If a verified server execution authority is injected via DI, invoke it directly (preventing caller-supplied substitution)
-        if (_serverAuthority is not null)
+        // Phase 3: Atomically re-verify exact call revision and acquire revision-bound cleanup claim under repository gate
+        await _callRepository.Gate.WaitAsync(cancellationToken);
+        try
         {
-            return await _serverAuthority.VerifyServerExecutionAuthorityAsync(module, conversationId, callId, cancellationToken);
-        }
-
-        // If invoked within an HTTP context, require authenticated caller with trusted server role/claim; deny ordinary end-user tokens
-        if (_httpContextAccessor?.HttpContext is { } httpContext)
-        {
-            if (httpContext.User?.Identity?.IsAuthenticated != true)
+            if (!_callRepository.Calls.TryGetValue(callId, out var current) || current is null)
             {
                 return false;
             }
 
-            var isServer = httpContext.User.HasClaim("scope", "server_cleanup") ||
-                           httpContext.User.IsInRole("Server") ||
-                           string.Equals(httpContext.User.FindFirst("authority")?.Value, "server", StringComparison.OrdinalIgnoreCase);
+            if (!IsCleanupEligible(current, module, conversationId) || current.Version != snapshot.Version)
+            {
+                return false;
+            }
 
-            return isServer;
+            var registry = CleanupClaims.GetOrCreateValue(_callRepository);
+            return registry.TryClaim(callId, current.Version);
         }
+        finally
+        {
+            _callRepository.Gate.Release();
+        }
+    }
 
-        // Missing HTTP context must NEVER establish trusted server authority; missing server evidence must deny
-        return false;
+    private static bool IsCleanupEligible(CallSession session, ChatModule module, Guid conversationId) =>
+        session.Module == module &&
+        session.ConversationId == conversationId &&
+        session.Version > 0 &&
+        (session.Terminal || session.Status == CallStatus.Failed) &&
+        session.CleanupPending;
+
+    private sealed class CleanupClaimRegistry
+    {
+        private readonly Dictionary<Guid, long> _claimedVersions = new();
+
+        public bool IsClaimed(Guid callId, long version) =>
+            _claimedVersions.TryGetValue(callId, out var claimedVersion) && claimedVersion == version;
+
+        public bool TryClaim(Guid callId, long version)
+        {
+            if (_claimedVersions.TryGetValue(callId, out var claimedVersion) && claimedVersion == version)
+            {
+                return false;
+            }
+
+            _claimedVersions[callId] = version;
+            return true;
+        }
     }
 
     private sealed class GroupStateRow
@@ -1063,9 +1123,12 @@ public static class CommunicationAuthorizationServiceCollectionExtensions
 {
     /// <summary>
     /// Registers <see cref="CommunicationAuthorizationAdapter"/> as the implementation of <see cref="IChatAccessAuthorizer"/>.
+    /// Registers fail-closed default canonical server grant authority alongside <see cref="HostServerExecutionAuthority"/>.
     /// </summary>
     public static IServiceCollection AddCommunicationAuthorizationAdapter(this IServiceCollection services)
     {
+        services.TryAddSingleton(TimeProvider.System);
+        services.TryAddScoped<IServerExecutionGrantAuthority, UnavailableServerExecutionGrantAuthority>();
         services.TryAddScoped<IServerExecutionAuthority, HostServerExecutionAuthority>();
         services.TryAddScoped<IChatAccessAuthorizer>(provider =>
         {
@@ -1101,7 +1164,68 @@ public static class CommunicationAuthorizationServiceCollectionExtensions
 }
 
 /// <summary>
-/// Authoritative contract for validating server execution credentials during background or system-level tasks.
+/// Canonical server execution operation identifiers separated from user participant call operations.
+/// </summary>
+public static class ServerExecutionOperations
+{
+    public const string Cleanup = "Cleanup";
+}
+
+/// <summary>
+/// Canonical server execution grant bound to an exact module, conversation, call, operation,
+/// call revision, executor identity, and finite UTC validity/revocation window.
+/// </summary>
+public sealed record ServerExecutionGrant(
+    Guid GrantId,
+    ChatModule Module,
+    Guid ConversationId,
+    Guid CallId,
+    string Operation,
+    long ExpectedCallVersion,
+    string ExecutorIdentity,
+    DateTimeOffset IssuedAtUtc,
+    DateTimeOffset ExpiresAtUtc,
+    bool IsActive,
+    bool Revoked)
+{
+    public override string ToString() => nameof(ServerExecutionGrant);
+}
+
+/// <summary>
+/// Authoritative trusted grant provider for non-user server execution operations (such as RTC room cleanup).
+/// Must never derive authority from incoming HTTP user claims.
+/// </summary>
+public interface IServerExecutionGrantAuthority
+{
+    Task<ServerExecutionGrant?> ResolveGrantAsync(
+        ChatModule module,
+        Guid conversationId,
+        Guid callId,
+        string operation,
+        long? expectedCallVersion,
+        CancellationToken cancellationToken = default);
+}
+
+/// <summary>
+/// Fail-closed default grant authority when no trusted server execution grant provider is configured.
+/// </summary>
+public sealed class UnavailableServerExecutionGrantAuthority : IServerExecutionGrantAuthority
+{
+    public Task<ServerExecutionGrant?> ResolveGrantAsync(
+        ChatModule module,
+        Guid conversationId,
+        Guid callId,
+        string operation,
+        long? expectedCallVersion,
+        CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        return Task.FromResult<ServerExecutionGrant?>(null);
+    }
+}
+
+/// <summary>
+/// Authoritative contract for validating trusted server execution credentials during background or system-level tasks.
 /// </summary>
 public interface IServerExecutionAuthority
 {
@@ -1110,48 +1234,131 @@ public interface IServerExecutionAuthority
         Guid conversationId,
         Guid callId,
         CancellationToken cancellationToken = default);
+
+    Task<bool> VerifyServerExecutionAuthorityAsync(
+        ChatModule module,
+        Guid conversationId,
+        Guid callId,
+        string operation,
+        long callVersion,
+        CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!string.Equals(operation, ServerExecutionOperations.Cleanup, StringComparison.Ordinal) ||
+            callVersion <= 0)
+        {
+            return Task.FromResult(false);
+        }
+
+        return VerifyServerExecutionAuthorityAsync(module, conversationId, callId, cancellationToken);
+    }
 }
 
 /// <summary>
-/// Genuine concrete implementation of <see cref="IServerExecutionAuthority"/> bound to host context and trusted server claims (F05).
-/// Prevents untrusted caller-supplied substitution by resolving authenticated host context and server scope.
+/// Canonical concrete implementation of <see cref="IServerExecutionAuthority"/> backed by
+/// <see cref="IServerExecutionGrantAuthority"/>.
+/// HTTP user claims never grant server execution authority. Missing, expired, revoked,
+/// or mismatched canonical grants fail closed.
 /// </summary>
 public sealed class HostServerExecutionAuthority : IServerExecutionAuthority
 {
-    private readonly IHttpContextAccessor? _httpContextAccessor;
+    private readonly IServerExecutionGrantAuthority _grantAuthority;
+    private readonly TimeProvider _clock;
 
-    public HostServerExecutionAuthority(IHttpContextAccessor? httpContextAccessor = null)
+    public HostServerExecutionAuthority(
+        IServerExecutionGrantAuthority? grantAuthority = null,
+        TimeProvider? clock = null)
     {
-        _httpContextAccessor = httpContextAccessor;
+        _grantAuthority = grantAuthority ?? new UnavailableServerExecutionGrantAuthority();
+        _clock = clock ?? TimeProvider.System;
     }
 
     public Task<bool> VerifyServerExecutionAuthorityAsync(
         ChatModule module,
         Guid conversationId,
         Guid callId,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        VerifyGrantCoreAsync(module, conversationId, callId, ServerExecutionOperations.Cleanup, expectedCallVersion: null, cancellationToken);
+
+    public Task<bool> VerifyServerExecutionAuthorityAsync(
+        ChatModule module,
+        Guid conversationId,
+        Guid callId,
+        string operation,
+        long callVersion,
+        CancellationToken cancellationToken = default) =>
+        callVersion <= 0
+            ? Task.FromResult(false)
+            : VerifyGrantCoreAsync(module, conversationId, callId, operation, callVersion, cancellationToken);
+
+    private async Task<bool> VerifyGrantCoreAsync(
+        ChatModule module,
+        Guid conversationId,
+        Guid callId,
+        string operation,
+        long? expectedCallVersion,
+        CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
 
-        if (!Enum.IsDefined(module) || conversationId == Guid.Empty || callId == Guid.Empty)
+        if (!Enum.IsDefined(module) ||
+            conversationId == Guid.Empty ||
+            callId == Guid.Empty ||
+            !string.Equals(operation, ServerExecutionOperations.Cleanup, StringComparison.Ordinal))
         {
-            return Task.FromResult(false);
+            return false;
         }
 
-        if (_httpContextAccessor?.HttpContext is { } context)
+        ServerExecutionGrant? grant;
+        try
         {
-            if (context.User?.Identity?.IsAuthenticated != true)
-            {
-                return Task.FromResult(false);
-            }
-
-            var hasServerScope = context.User.HasClaim("scope", "server_cleanup") ||
-                                 context.User.IsInRole("Server") ||
-                                 string.Equals(context.User.FindFirst("authority")?.Value, "server", StringComparison.OrdinalIgnoreCase);
-
-            return Task.FromResult(hasServerScope);
+            grant = await _grantAuthority.ResolveGrantAsync(
+                module,
+                conversationId,
+                callId,
+                operation,
+                expectedCallVersion,
+                cancellationToken);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception)
+        {
+            return false;
         }
 
-        return Task.FromResult(false);
+        if (grant is null ||
+            grant.GrantId == Guid.Empty ||
+            grant.Module != module ||
+            grant.ConversationId != conversationId ||
+            grant.CallId != callId ||
+            !string.Equals(grant.Operation, ServerExecutionOperations.Cleanup, StringComparison.Ordinal) ||
+            grant.ExpectedCallVersion <= 0 ||
+            (expectedCallVersion.HasValue && grant.ExpectedCallVersion != expectedCallVersion.Value) ||
+            string.IsNullOrWhiteSpace(grant.ExecutorIdentity) ||
+            grant.Revoked ||
+            !grant.IsActive)
+        {
+            return false;
+        }
+
+        if (grant.IssuedAtUtc == default ||
+            grant.ExpiresAtUtc == default ||
+            grant.IssuedAtUtc.Offset != TimeSpan.Zero ||
+            grant.ExpiresAtUtc.Offset != TimeSpan.Zero ||
+            grant.ExpiresAtUtc <= grant.IssuedAtUtc)
+        {
+            return false;
+        }
+
+        var now = _clock.GetUtcNow();
+        if (now < grant.IssuedAtUtc || now >= grant.ExpiresAtUtc)
+        {
+            return false;
+        }
+
+        return true;
     }
 }
