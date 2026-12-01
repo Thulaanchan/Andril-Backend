@@ -114,6 +114,16 @@ public sealed class SocialContextualRecommendationGenerator : IAiContextualRecom
         // 3. Authoritative Social Profile, Safety Clearance, and Canonical Durable Consent
         await using var socialDb = new SocialDbContext(_socialOptions);
 
+        if (socialDb.Database.ProviderName?.Contains("Npgsql", StringComparison.OrdinalIgnoreCase) == true)
+        {
+            await socialDb.Database.OpenConnectionAsync(cancellationToken);
+            await socialDb.Database.ExecuteSqlInterpolatedAsync($"""
+                SELECT set_config('andril.subject', {account.SupabaseUserId.ToString()}, false),
+                       set_config('andril.account', {actor.UserId.ToString()}, false),
+                       set_config('andril.module', 'social', false);
+                """, cancellationToken);
+        }
+
         // Verify profile ownership in andril_identity.private_module_profiles
         var profileOwned = await socialDb.Database.SqlQuery<bool>($"""
             SELECT EXISTS (
