@@ -32,6 +32,10 @@ pg_service.conf
 *.backup
 *.backup.gz
 
+# Licensing and secrets
+*.lic
+**/*.lic
+
 # Tooling
 .DS_Store
 Thumbs.db
