@@ -1,3 +1,4 @@
+using Andril.API.Authorization.Hobbies;
 using Andril.API.Middleware;
 using Andril.API.Configuration;
 using Andril.API.Integrations;
@@ -6,6 +7,8 @@ using Andril.Common.Interfaces;
 using Andril.Common.Accounts;
 using Andril.Common.Accounts.Preferences;
 using Andril.Common.Accounts.Eligibility;
+using Andril.Hobbies.Interfaces;
+using Andril.Persistence.Accounts;
 using Andril.Persistence.DbContexts;
 using Andril.Persistence.Repositories.Common;
 using Microsoft.EntityFrameworkCore;
@@ -43,6 +46,10 @@ public static class AccountServiceCollectionExtensions
         services.AddScoped<Andril.Common.Accounts.Profiles.IProfileLocationRepository, ProfileLocationRepository>();
         services.AddScoped<Andril.Common.Accounts.Profiles.IAdditionalProfilePhotoRepository, AdditionalProfilePhotoRepository>();
         services.AddScoped<Andril.Common.Accounts.Profiles.IProfileSetupService, Andril.Common.Accounts.Profiles.ProfileSetupService>();
+        services.TryAddScoped<ITrustedProfileTransactionExecutor, PostgresTrustedProfileTransactionExecutor>();
+        services.TryAddScoped<IHobbiesC04ProfileCompletionAuthority, HobbiesC04ProfileCompletionAuthority>();
+        services.TryAddScoped<ILearningProfileAdmissionAuthority, CanonicalLearningProfileAdmissionAuthority>();
+        services.TryAddScoped<IHobbiesGalleryProfileAccessReader, AccountBackedHobbiesProfileAccessReader>();
         services.AddExceptionHandler<PrivateProfileExceptionHandler>();
         services.AddScoped<Andril.Common.Accounts.Onboarding.IOnboardingIdentity, Andril.API.Authentication.OnboardingIdentity>();
         services.AddScoped<Andril.Common.Accounts.Onboarding.IOnboardingStatusService, Andril.Common.Accounts.Onboarding.OnboardingStatusService>();
