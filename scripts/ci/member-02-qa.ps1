@@ -333,7 +333,7 @@ function Invoke-GitleaksQa {
         if ($LASTEXITCODE -ne 0) { throw 'Could not export the tracked checkout for scanning.' }
         $dispositions = $null
         try {
-            $dispositions = Read-QaHistoryDispositions "$PSScriptRoot/member-02-gitleaks-dispositions.json"
+            $dispositions = Read-QaHistoryDispositions "$PSScriptRoot/member-02-gitleaks-dispositions.json" -RequireComplete
         } catch {
             Add-Detail '- Historical disposition evidence is missing or invalid.'
         }
@@ -342,21 +342,22 @@ function Invoke-GitleaksQa {
             $report = Join-Path $raw "$mode.json"
             $arguments = @($mode, '--redact=100', '--exit-code=42', '--no-banner', '--no-color',
                 '--report-format=json', "--report-path=$report", '--timeout=300')
-            if ($mode -eq 'git') { $arguments += @('--log-opts=--full-history --diff-merges=first-parent HEAD', $repo) }
+            $activeDispositions = $dispositions
+            if ($mode -eq 'git') {
+                $scope = Get-QaHistoryScope $repo HEAD $dispositions
+                $activeDispositions = $scope.expected
+                $arguments += @("--log-opts=$($scope.logOptions)", $repo)
+                [ordered]@{
+                    revision = $scope.revision
+                    logOptions = $scope.logOptions
+                    commitCount = $scope.commitCount
+                    expectedFingerprints = @($scope.expected.Keys | Sort-Object)
+                    outOfScopeFingerprints = @($scope.outside | Sort-Object)
+                } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $out 'gitleaks-scope.json') -Encoding utf8
+            }
             else { $arguments += $source }
             & $scanner @arguments *> $null
             $code = $LASTEXITCODE
-            $activeDispositions = $dispositions
-            if ($mode -eq 'git' -and $null -ne $dispositions) {
-                $activeDispositions = [Collections.Generic.Dictionary[string, object]]::new([StringComparer]::Ordinal)
-                foreach ($key in $dispositions.Keys) {
-                    $c = $dispositions[$key].commit
-                    & git merge-base --is-ancestor $c HEAD *> $null
-                    if ($LASTEXITCODE -eq 0) {
-                        $activeDispositions.Add($key, $dispositions[$key])
-                    }
-                }
-            }
             $result = Get-QaGitleaksResult $mode $code $report $activeDispositions
             $result | ConvertTo-Json -Depth 5 |
                 Set-Content -LiteralPath (Join-Path $out "gitleaks-$mode.json") -Encoding utf8
