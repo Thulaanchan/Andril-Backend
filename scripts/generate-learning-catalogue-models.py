@@ -14,7 +14,7 @@ target = root / "contracts/flutter/learning_catalogue_v1.g.dart"
 raw = source.read_text(encoding="utf-8").replace("\r\n", "\n").encode("utf-8")
 schemas = json.loads(raw)["components"]["schemas"]
 lines = ["// GENERATED: scripts/generate-learning-catalogue-models.py; do not edit.",
-         "// OpenAPI SHA-256: " + hashlib.sha256(raw).hexdigest(),
+         "// Contract SHA-256: " + hashlib.sha256(raw).hexdigest(),
          "// Transport DTOs only. Never infer authorization or publication from these values.", ""]
 for name, schema in schemas.items():
     properties = schema["properties"]

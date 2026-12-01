@@ -1,5 +1,5 @@
 // GENERATED: scripts/generate-learning-catalogue-models.py; do not edit.
-// OpenAPI SHA-256: 0e20d6edd662ec29e5ebe1be378d94ac890a2097023fb81c778d5dbbcfea0edb
+// Contract SHA-256: 0e20d6edd662ec29e5ebe1be378d94ac890a2097023fb81c778d5dbbcfea0edb
 // Transport DTOs only. Never infer authorization or publication from these values.
 
 class LearningCatalogueCategoryDto {
