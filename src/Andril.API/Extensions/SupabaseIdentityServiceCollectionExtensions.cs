@@ -9,7 +9,10 @@ namespace Andril.API.Extensions;
 
 public static class SupabaseIdentityServiceCollectionExtensions
 {
-    public static IServiceCollection AddSupabaseIdentityVerification(this IServiceCollection services, IConfiguration configuration)
+    public static IServiceCollection AddSupabaseIdentityVerification(
+        this IServiceCollection services,
+        IConfiguration configuration,
+        bool isDevelopment = false)
     {
         services.AddHttpClient<ISupabaseUserVerifier, SupabaseUserVerifier>(client =>
         {
@@ -20,9 +23,7 @@ public static class SupabaseIdentityServiceCollectionExtensions
 
         // Expose canonical provider current-session authority across identity, communication,
         // and lifecycle boundaries whenever the provider projection store is configured.
-        if (PostgresProviderCurrentSessionReader.IsConfigured(
-            configuration,
-            configuration.GetValue<bool>("SupabaseAuth:AllowLoopbackQaIssuer")))
+        if (PostgresProviderCurrentSessionReader.IsConfigured(configuration, isDevelopment))
         {
             services.TryAddScoped<IProviderCurrentSessionReader, PostgresProviderCurrentSessionReader>();
         }

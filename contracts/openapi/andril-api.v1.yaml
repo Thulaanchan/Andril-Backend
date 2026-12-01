@@ -1573,3 +1573,222 @@ paths:
           description: Contribution missing or outside owner scope.
         '503':
           $ref: '#/components/responses/AccountUnavailable'
+  /api/v1/account/sessions/current:
+    get:
+      summary: Verify current provider session standing (opt-in runtime)
+      operationId: accountSessionCurrent
+      responses:
+        '200':
+          description: Verified current session details (no-store).
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/EmailConfirmationRequired'
+        '503':
+          $ref: '#/components/responses/AccountUnavailable'
+  /api/v1/account/sessions/revoke:
+    post:
+      summary: Revoke or invalidate caller verified current session via authority writer (opt-in runtime)
+      operationId: accountSessionRevoke
+      responses:
+        '200':
+          description: Session revoked cleanly (no-store).
+        '400':
+          description: Missing Idempotency-Key or invalid payload.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/EmailConfirmationRequired'
+        '409':
+          description: Session revision conflict.
+        '503':
+          $ref: '#/components/responses/AccountUnavailable'
+  /api/v1/account/modules/status:
+    get:
+      summary: Read owner module lifecycle states (opt-in runtime)
+      operationId: accountModuleStatuses
+      responses:
+        '200':
+          description: Learning, Hobbies, and Social lifecycle status summary.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/EmailConfirmationRequired'
+        '503':
+          $ref: '#/components/responses/AccountUnavailable'
+  /api/v1/account/modules/{module}/activate:
+    post:
+      summary: Activate an account module cleanly (opt-in runtime)
+      operationId: accountModuleActivate
+      parameters:
+        - name: module
+          in: path
+          required: true
+          schema:
+            type: string
+            enum: [learning, hobbies, social]
+      responses:
+        '200':
+          description: Module activated cleanly.
+        '400':
+          description: Invalid Idempotency-Key or payload.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/EmailConfirmationRequired'
+        '409':
+          description: Lifecycle transition conflict.
+        '503':
+          $ref: '#/components/responses/AccountUnavailable'
+  /api/v1/account/modules/{module}/reactivate:
+    post:
+      summary: Reactivate an inactive account module cleanly (opt-in runtime)
+      operationId: accountModuleReactivate
+      parameters:
+        - name: module
+          in: path
+          required: true
+          schema:
+            type: string
+            enum: [learning, hobbies, social]
+      responses:
+        '200':
+          description: Module reactivated cleanly.
+        '400':
+          description: Invalid Idempotency-Key or payload.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/EmailConfirmationRequired'
+        '409':
+          description: Lifecycle transition conflict.
+        '503':
+          $ref: '#/components/responses/AccountUnavailable'
+  /api/v1/account/modules/{module}/deactivate:
+    post:
+      summary: Deactivate an active account module cleanly (opt-in runtime)
+      operationId: accountModuleDeactivate
+      parameters:
+        - name: module
+          in: path
+          required: true
+          schema:
+            type: string
+            enum: [learning, hobbies, social]
+      responses:
+        '200':
+          description: Module deactivated cleanly.
+        '400':
+          description: Invalid Idempotency-Key or payload.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/EmailConfirmationRequired'
+        '409':
+          description: Lifecycle transition conflict.
+        '503':
+          $ref: '#/components/responses/AccountUnavailable'
+  /api/v1/account/privacy:
+    get:
+      summary: Read active account privacy settings under Postgres RLS (opt-in runtime)
+      operationId: accountPrivacyGet
+      responses:
+        '200':
+          description: Account privacy settings returned cleanly (no-store).
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/EmailConfirmationRequired'
+        '404':
+          description: Account not initialized.
+        '503':
+          $ref: '#/components/responses/AccountUnavailable'
+    put:
+      summary: Update active account privacy settings under Postgres RLS (opt-in runtime)
+      operationId: accountPrivacyPut
+      responses:
+        '200':
+          description: Account privacy settings updated cleanly (no-store).
+        '400':
+          description: Validation error.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/EmailConfirmationRequired'
+        '404':
+          description: Account not initialized.
+        '503':
+          $ref: '#/components/responses/AccountUnavailable'
+  /api/v1/account/locations:
+    get:
+      summary: List approved profile locations (opt-in runtime)
+      operationId: accountApprovedLocations
+      responses:
+        '200':
+          description: Approved location list returned cleanly.
+  /api/v1/account/profiles/{module}/location:
+    get:
+      summary: Read module profile location under canonical transaction fence and RLS (opt-in runtime)
+      operationId: accountProfileLocationGet
+      parameters:
+        - name: module
+          in: path
+          required: true
+          schema:
+            type: string
+            enum: [learning, hobbies, social]
+      responses:
+        '200':
+          description: Profile location returned cleanly.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/EmailConfirmationRequired'
+        '404':
+          description: Location or profile missing.
+        '503':
+          $ref: '#/components/responses/AccountUnavailable'
+    put:
+      summary: Update module profile location under canonical transaction fence and RLS (opt-in runtime)
+      operationId: accountProfileLocationPut
+      parameters:
+        - name: module
+          in: path
+          required: true
+          schema:
+            type: string
+            enum: [learning, hobbies, social]
+      responses:
+        '200':
+          description: Profile location saved cleanly.
+        '400':
+          description: Invalid module or location payload.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/EmailConfirmationRequired'
+        '404':
+          description: Profile missing.
+        '503':
+          $ref: '#/components/responses/AccountUnavailable'
+    delete:
+      summary: Delete module profile location under canonical transaction fence and RLS (opt-in runtime)
+      operationId: accountProfileLocationDelete
+      parameters:
+        - name: module
+          in: path
+          required: true
+          schema:
+            type: string
+            enum: [learning, hobbies, social]
+      responses:
+        '204':
+          description: Profile location deleted cleanly.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/EmailConfirmationRequired'
+        '404':
+          description: Profile missing.
+        '503':
+          $ref: '#/components/responses/AccountUnavailable'
