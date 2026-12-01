@@ -6,7 +6,7 @@ using Andril.Common.Accounts.Onboarding;
 using Andril.Common.Accounts.Policies;
 using Andril.Common.Accounts.Profiles;
 using Andril.Common.Accounts.StarterModules;
-using Andril.IntegrationTests.Database;
+using Andril.IntegrationTests.Lifecycle;
 using Andril.Persistence.Accounts;
 using Andril.Persistence.DbContexts;
 using Andril.Persistence.Repositories.Common;
@@ -15,7 +15,7 @@ using Microsoft.EntityFrameworkCore;
 using Xunit;
 using ModuleNames = Andril.Common.Accounts.StarterModules.StarterModules;
 
-namespace Andril.IntegrationTests.Lifecycle;
+namespace Andril.IntegrationTests.Database;
 
 [Collection("ControlledLifecyclePostgreSQL")]
 public sealed class TrustedProfileTransactionExecutorPostgresTests
