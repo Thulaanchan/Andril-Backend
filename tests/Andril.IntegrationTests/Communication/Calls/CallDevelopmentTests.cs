@@ -1217,6 +1217,149 @@ public sealed class CallDevelopmentTests
         Assert.False(await adapter.AuthorizeServerCleanupAsync(f.Module, Conversation, callId));
     }
 
+    [Fact]
+    public async Task CommunicationAuthorizationAdapter_ReleaseServerCleanupClaimAsync_AllowsLegitimateRecoveryWhenCleanupStillPending()
+    {
+        using var f = await CallDevelopmentFixture.CreateAsync(ChatModule.Social);
+        var callId = await f.ConnectingAsync();
+        await f.Calls.EndCallAsync(f.A, f.Module, callId);
+        f.Repository.Calls[callId] = f.Repository.Calls[callId] with { CleanupPending = true };
+        var version = f.Repository.Calls[callId].Version;
+        var now = f.Chat.Time.GetUtcNow();
+
+        var grantAuthority = new MutableGrantAuthority
+        {
+            NextGrant = new ServerExecutionGrant(
+                Guid.NewGuid(),
+                f.Module,
+                Conversation,
+                callId,
+                ServerExecutionOperations.Cleanup,
+                version,
+                "rtc-cleanup-worker-01",
+                now.AddMinutes(-1),
+                now.AddMinutes(5),
+                IsActive: true,
+                Revoked: false)
+        };
+
+        var adapter = new CommunicationAuthorizationAdapter(
+            new TestCurrentUser(f.A),
+            new TestProfileService(),
+            new TestMatchVerifier(),
+            accountsDb: null,
+            socialDbOptions: null,
+            groupsDbOptions: null,
+            clock: f.Chat.Time,
+            sessionReader: null,
+            httpContextAccessor: null,
+            callRepository: f.Repository,
+            callAuthority: f.Grants,
+            serverAuthority: new HostServerExecutionAuthority(grantAuthority, f.Chat.Time));
+
+        Assert.True(await adapter.AuthorizeServerCleanupAsync(f.Module, Conversation, callId));
+        Assert.False(await adapter.AuthorizeServerCleanupAsync(f.Module, Conversation, callId));
+
+        // Release claim after failed/cancelled downstream cleanup while CleanupPending remains true
+        Assert.True(await adapter.ReleaseServerCleanupClaimAsync(f.Module, Conversation, callId));
+        Assert.False(await adapter.ReleaseServerCleanupClaimAsync(f.Module, Conversation, callId));
+
+        // Subsequent recovery attempt succeeds once claim was released
+        Assert.True(await adapter.AuthorizeServerCleanupAsync(f.Module, Conversation, callId));
+
+        // Once cleanup completes (CleanupPending = false), release and reclaim are permanently denied
+        f.Repository.Calls[callId] = f.Repository.Calls[callId] with { CleanupPending = false };
+        Assert.False(await adapter.ReleaseServerCleanupClaimAsync(f.Module, Conversation, callId));
+        Assert.False(await adapter.AuthorizeServerCleanupAsync(f.Module, Conversation, callId));
+    }
+
+    [Fact]
+    public async Task CommunicationAuthorizationAdapter_AuthorizeServerCleanupAsync_ExpiredLease_AllowsRecovery()
+    {
+        using var f = await CallDevelopmentFixture.CreateAsync(ChatModule.Social);
+        var callId = await f.ConnectingAsync();
+        await f.Calls.EndCallAsync(f.A, f.Module, callId);
+        f.Repository.Calls[callId] = f.Repository.Calls[callId] with { CleanupPending = true };
+        var version = f.Repository.Calls[callId].Version;
+        var start = f.Chat.Time.Now;
+
+        var grantAuthority = new MutableGrantAuthority
+        {
+            NextGrant = new ServerExecutionGrant(
+                Guid.NewGuid(),
+                f.Module,
+                Conversation,
+                callId,
+                ServerExecutionOperations.Cleanup,
+                version,
+                "rtc-cleanup-worker-01",
+                start.AddMinutes(-1),
+                start.AddMinutes(10),
+                IsActive: true,
+                Revoked: false)
+        };
+
+        var adapter = new CommunicationAuthorizationAdapter(
+            new TestCurrentUser(f.A),
+            new TestProfileService(),
+            new TestMatchVerifier(),
+            accountsDb: null,
+            socialDbOptions: null,
+            groupsDbOptions: null,
+            clock: f.Chat.Time,
+            sessionReader: null,
+            httpContextAccessor: null,
+            callRepository: f.Repository,
+            callAuthority: f.Grants,
+            serverAuthority: new HostServerExecutionAuthority(grantAuthority, f.Chat.Time));
+
+        Assert.True(await adapter.AuthorizeServerCleanupAsync(f.Module, Conversation, callId));
+        Assert.False(await adapter.AuthorizeServerCleanupAsync(f.Module, Conversation, callId));
+
+        // Advancing beyond the 30s claim lease allows legitimate cleanup recovery
+        f.Chat.Time.Now = start.AddSeconds(31);
+        Assert.True(await adapter.AuthorizeServerCleanupAsync(f.Module, Conversation, callId));
+    }
+
+    [Fact]
+    public async Task CommunicationAuthorizationAdapter_ReleaseServerCleanupClaimAsync_UnauthorizedOrMismatched_Denies()
+    {
+        using var f = await CallDevelopmentFixture.CreateAsync(ChatModule.Social);
+        var callId = await f.ConnectingAsync();
+        await f.Calls.EndCallAsync(f.A, f.Module, callId);
+        f.Repository.Calls[callId] = f.Repository.Calls[callId] with { CleanupPending = true };
+
+        var serverAuth = new TestServerExecutionAuthority(isAuthorized: true);
+        var adapter = new CommunicationAuthorizationAdapter(
+            new TestCurrentUser(f.A),
+            new TestProfileService(),
+            new TestMatchVerifier(),
+            accountsDb: null,
+            socialDbOptions: null,
+            groupsDbOptions: null,
+            clock: f.Chat.Time,
+            sessionReader: null,
+            httpContextAccessor: null,
+            callRepository: f.Repository,
+            callAuthority: f.Grants,
+            serverAuthority: serverAuth);
+
+        Assert.True(await adapter.AuthorizeServerCleanupAsync(f.Module, Conversation, callId));
+
+        // Mismatched bindings cannot release claim
+        Assert.False(await adapter.ReleaseServerCleanupClaimAsync(ChatModule.Learning, Conversation, callId));
+        Assert.False(await adapter.ReleaseServerCleanupClaimAsync(f.Module, Guid.NewGuid(), callId));
+        Assert.False(await adapter.ReleaseServerCleanupClaimAsync(f.Module, Conversation, Guid.NewGuid()));
+
+        // Unauthorized server authority cannot release an active claim
+        serverAuth.IsAuthorized = false;
+        Assert.False(await adapter.ReleaseServerCleanupClaimAsync(f.Module, Conversation, callId));
+
+        // Claim remains active after failed unauthorized release
+        serverAuth.IsAuthorized = true;
+        Assert.False(await adapter.AuthorizeServerCleanupAsync(f.Module, Conversation, callId));
+    }
+
     #endregion
 
     private sealed class MutableGrantAuthority : IServerExecutionGrantAuthority
