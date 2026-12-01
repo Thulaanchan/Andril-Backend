@@ -14,7 +14,7 @@ internal sealed class PostgresModuleLifecycleRuntimeStore(
     IOnboardingIdentity identity,
     IPolicyCatalogProvider policies,
     IAccountOwnerLifecycleAuthority authority)
-    : IModuleLifecycleStore, IModuleNavigationReader
+    : IOfflineModuleDeactivationStore, IModuleNavigationReader
 {
     private readonly AccountsDbContext _db = db ?? throw new ArgumentNullException(nameof(db));
     private readonly IOnboardingIdentity _identity = identity ?? throw new ArgumentNullException(nameof(identity));
