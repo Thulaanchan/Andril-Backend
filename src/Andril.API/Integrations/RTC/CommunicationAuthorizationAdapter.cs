@@ -971,12 +971,12 @@ public sealed class CommunicationAuthorizationAdapter : IChatAccessAuthorizer
     /// Strictly separated from participant authorization (Task 71): cannot be invoked as an ordinary participant operation.
     /// Requires verified server cleanup authority, existing call, terminal/failed state, and active pending cleanup evidence.
     /// Missing, unauthenticated, or untrusted server evidence strictly denies. Missing HTTP context never establishes authority.
+    /// Untrusted caller-supplied authority substitution is strictly prevented (F05).
     /// </summary>
     public async Task<bool> AuthorizeServerCleanupAsync(
         ChatModule module,
         Guid conversationId,
         Guid callId,
-        IServerExecutionAuthority? serverAuthority = null,
         CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -1018,11 +1018,10 @@ public sealed class CommunicationAuthorizationAdapter : IChatAccessAuthorizer
         }
 
         // CleanupPending alone is insufficient: require genuine verified server execution authority
-        // If a verified server execution authority is provided, invoke it
-        var effectiveAuthority = serverAuthority ?? _serverAuthority;
-        if (effectiveAuthority is not null)
+        // If a verified server execution authority is injected via DI, invoke it directly (preventing caller-supplied substitution)
+        if (_serverAuthority is not null)
         {
-            return await effectiveAuthority.VerifyServerExecutionAuthorityAsync(module, conversationId, callId, cancellationToken);
+            return await _serverAuthority.VerifyServerExecutionAuthorityAsync(module, conversationId, callId, cancellationToken);
         }
 
         // If invoked within an HTTP context, require authenticated caller with trusted server role/claim; deny ordinary end-user tokens
@@ -1067,6 +1066,7 @@ public static class CommunicationAuthorizationServiceCollectionExtensions
     /// </summary>
     public static IServiceCollection AddCommunicationAuthorizationAdapter(this IServiceCollection services)
     {
+        services.TryAddScoped<IServerExecutionAuthority, HostServerExecutionAuthority>();
         services.TryAddScoped<IChatAccessAuthorizer>(provider =>
         {
             var currentUser = provider.GetRequiredService<ICurrentUser>();
@@ -1110,4 +1110,48 @@ public interface IServerExecutionAuthority
         Guid conversationId,
         Guid callId,
         CancellationToken cancellationToken = default);
+}
+
+/// <summary>
+/// Genuine concrete implementation of <see cref="IServerExecutionAuthority"/> bound to host context and trusted server claims (F05).
+/// Prevents untrusted caller-supplied substitution by resolving authenticated host context and server scope.
+/// </summary>
+public sealed class HostServerExecutionAuthority : IServerExecutionAuthority
+{
+    private readonly IHttpContextAccessor? _httpContextAccessor;
+
+    public HostServerExecutionAuthority(IHttpContextAccessor? httpContextAccessor = null)
+    {
+        _httpContextAccessor = httpContextAccessor;
+    }
+
+    public Task<bool> VerifyServerExecutionAuthorityAsync(
+        ChatModule module,
+        Guid conversationId,
+        Guid callId,
+        CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+
+        if (!Enum.IsDefined(module) || conversationId == Guid.Empty || callId == Guid.Empty)
+        {
+            return Task.FromResult(false);
+        }
+
+        if (_httpContextAccessor?.HttpContext is { } context)
+        {
+            if (context.User?.Identity?.IsAuthenticated != true)
+            {
+                return Task.FromResult(false);
+            }
+
+            var hasServerScope = context.User.HasClaim("scope", "server_cleanup") ||
+                                 context.User.IsInRole("Server") ||
+                                 string.Equals(context.User.FindFirst("authority")?.Value, "server", StringComparison.OrdinalIgnoreCase);
+
+            return Task.FromResult(hasServerScope);
+        }
+
+        return Task.FromResult(false);
+    }
 }
