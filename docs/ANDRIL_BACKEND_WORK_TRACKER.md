@@ -8,9 +8,10 @@ Repository: `Thulaanchan/Andril-Backend` | Working branch: `Member-5` | Target: 
 
 ## Verified Checkpoint
 
-- **`Develop` HEAD:** `5f9a34363b0b8693534b4752f57c498c773c0f18` (PR `#834` merged cleanly)
+- **`Develop` HEAD:** `4243897fde3243cdeb9a426027a8c44521b50d3e` (PR `#835` merged cleanly)
 - **PR `#833` Verification:** Candidate `a59ce09` -> 8/8 hosted PR checks passed (`M2 Postgres 143/143`, `M5 Social Postgres 250/250`, `Gallery`, `Map`, `Offline 1245 pass / 995 skip`, `Secrets`, `Build`); 5/5 post-merge `Develop` CI workflows passed (`46750020606`, `46750020665`, `46750020788`, `46750021038`, `46750020635`).
 - **PR `#834` Verification (Workstream A `T01..T10`):** Final recovery commit `863ada2` -> 8/8 hosted PR checks passed (`report`, `offline`, `gallery-postgres`, `map-postgres`, `social-questionnaire-postgres 253/253`, `build-and-test`, `postgres 143/143`, `secrets`); 5/5 post-merge `Develop` CI workflows passed (`46759435777`, `46759435764`, `46759435778`, `46759435663`, `46759435730`).
+- **PR `#835` Verification (Workstream B `T11..T15` / `B02-T16..T20`):** Final recovery commit `e96170a` -> 8/8 hosted PR checks passed (`report`, `offline`, `gallery-postgres`, `map-postgres`, `social-questionnaire-postgres 255/255`, `build-and-test`, `postgres 143/143`, `secrets`); 5/5 post-merge `Develop` CI workflows passed (`46765712421`, `46765712352`, `46765712376`, `46765712238`, `46765712253`).
 - **Preserved External State:** External PR `#827` untouched; `B02-T02` (`Develop` branch protection/ruleset governance) retained; 3 unstaged UTF-8 BOM-only working-tree files (`AdminModulePermissionHandler.cs`, `AdminPermissionHandler.cs`, `ModerationReportSubmissionServiceTests.cs`) excluded from commits.
 
 ---
@@ -21,7 +22,7 @@ Repository: `Thulaanchan/Andril-Backend` | Working branch: `Member-5` | Target: 
 | --- | --- | --- | --- | --- | --- |
 | `B02-T01..T09` | Encoding fix, audit recovery, `Workstream A` (`TrustedProfileExecutionContracts`, `PostgresTrustedProfileTransactionExecutor`, `HobbiesC04`, `CurrentLearningOwnerBoundary`) (`B02-T02` retained governance blocker) | Yes (`T02` Blocked) | Yes (`T02` No) | Yes (`T02` No) | PR `#830`–`#832` (`f15ae674135ed610055be9ea8b67ca4eab7697f3`), 8/8 + 5/5 post-merge CI |
 | `B02-T10..T15` | DB privilege revocations, RLS hardening & restricted-role PG tests (`Gallery`, `Map`/`FlightPoints`, `Accounts`, `Economy`/Entitlements) + manifests | Yes | Yes | Yes | PR `#833` (`a59ce09` -> `048fb8f9f09f1ac16793b53704b0528520dd807b`), 8/8 + 5/5 post-merge CI (`M2 143/143`, `M5 250/250`) |
-| `B02-T16..T20` | Mapped to Next-30 Workstream B (`T11`–`T15`) | Yes | PR Queued | Local QA Passed | Gallery/Map opt-in runtime, `PostgresMapAttractionAccessReader`, licensed photo gate, OpenAPI parity & `SecurityTests` `2046/2046` + `ArchitectureTests` `43/43` + `Hobbies` `761/761` |
+| `B02-T16..T20` | Mapped to Next-30 Workstream B (`T11`–`T15`) | Yes | Yes | Yes | PR `#835` (`e96170a` -> `4243897fde3243cdeb9a426027a8c44521b50d3e`), 8/8 + 5/5 post-merge CI (`M2 143/143`, `M5 255/255`) |
 
 ---
 
@@ -46,16 +47,27 @@ Repository: `Thulaanchan/Andril-Backend` | Working branch: `Member-5` | Target: 
 
 | Task | Legacy ID | Scope | Impl | Merged | Verified | Notes |
 | --- | --- | --- | --- | --- | --- | --- |
-| `T11` | `B02-T16` | Gallery runtime composition (`AddVerifiedHobbiesGallery` / `MapVerifiedHobbiesGallery` + `HobbiesRuntimeSqlSessionHelper`) | Yes | Pending | Pending | Opt-in via `Hobbies:Gallery:Enabled` + `RuntimeRole`; reuses `AccountBackedGalleryActorResolver` & `GalleryReadBoundary` |
-| `T12` | `B02-T17` | Map runtime composition (`AddVerifiedHobbiesMap` / `MapVerifiedHobbiesMap` + `PostgresMapAttractionAccessReader`), no header/`sub`/precision shortcuts | Yes | Pending | Pending | Opt-in via `Hobbies:Map:Enabled` + `RuntimeRole`; reuses `AccountBackedMapCaptureSessionAccessReader`; `DenyAll` media/visibility defaults preserved |
-| `T13` | `B02-T18` | Licensed `ProfilePhotoProcessor` integration (`SixLaborsLicenseFile` / `SixLaborsLicenseKey` + `ProfilePhotos:Enabled` + `ProfilePhotos:ProcessorApproved`) | Yes | Pending | Pending | Conditional project ref + `ANDRIL_PROFILE_PHOTO_PROCESSOR`; `UnavailableProfilePhotos` fail-closed default preserved |
-| `T14` | `B02-T19` | Secure API registrations & OpenAPI contract parity (`Program.cs`, `M2OpenApiServiceCollectionExtensions`, `andril-api.v1.yaml`) | Yes | Pending | Pending | Default unconfigured startup operation counts unchanged; Hobbies runtime endpoints documented in `andril-api.v1.yaml` |
-| `T15` | `B02-T20` | Integrated Batch 02 acceptance & completion reconciliation | Yes | PR Queued | Local QA Passed | `SecurityTests` `2046/2046`, `ArchitectureTests` `43/43`, `Hobbies Unit` `761/761`, `HobbiesRuntimePostgresTests` (`M5` PG `64`) queued in CI |
+| `T11` | `B02-T16` | Gallery runtime composition (`AddVerifiedHobbiesGallery` / `MapVerifiedHobbiesGallery` + `HobbiesRlsTransactionInterceptor`) | Yes | Yes | Yes | PR `#835` (`4243897`); opt-in via `Hobbies:Gallery:Enabled` + `RuntimeRole`; reuses `AccountBackedGalleryActorResolver` |
+| `T12` | `B02-T17` | Map runtime composition (`AddVerifiedHobbiesMap` / `MapVerifiedHobbiesMap` + `PostgresMapAttractionAccessReader`), no header/`sub`/precision shortcuts | Yes | Yes | Yes | PR `#835` (`4243897`); `DenyAll` media/visibility defaults preserved |
+| `T13` | `B02-T18` | Licensed `ProfilePhotoProcessor` integration (`SixLaborsLicenseFile` / `SixLaborsLicenseKey` + `ProfilePhotos:Enabled` + `ProfilePhotos:ProcessorApproved`) | Yes | Yes | Yes | Conditional project ref + `ANDRIL_PROFILE_PHOTO_PROCESSOR`; `UnavailableProfilePhotos` fail-closed default preserved |
+| `T14` | `B02-T19` | Secure API registrations & OpenAPI contract parity (`Program.cs`, `M2OpenApiServiceCollectionExtensions`, `andril-api.v1.yaml`) | Yes | Yes | Yes | Default unconfigured startup operation counts unchanged; Hobbies runtime endpoints documented in `andril-api.v1.yaml` |
+| `T15` | `B02-T20` | Integrated Batch 02 acceptance & completion reconciliation | Yes | Yes | Yes | PR `#835` (`e96170a` -> `4243897`), 8/8 PR checks (`M2 143/143`, `M5 255/255`) + 5/5 post-merge CI green |
 
-### Workstream C — Shared Core Auth & Account Lifecycle (`T16 .. T22`) & Workstream D — Wallet, Payments & Premium (`T23 .. T30`)
+### Workstream C — Shared Core Auth & Account Lifecycle (`T16 .. T22`)
 
-- `T16..T22`: Queued after Workstream B (`T15`). Key audited items: Supabase session sync/revocation, account owner standing initialization/restoration, module lifecycle runtime endpoints, profile privacy/location enforcement, restriction & deletion cascade.
-- `T23..T30`: Queued after Workstream C (`T22`). Key audited items: `Phase04FinancialStore` reconciliation, wallet balance/ledger, server payment event idempotency/reconciliation, `premium_coverages` / `premium_entitlements` parity, subscription lifecycle & gifting/transfers (preserving genuine unresolved commercial/PSP credential boundaries).
+| Task | Scope | Impl | Merged | Verified | Notes |
+| --- | --- | --- | --- | --- | --- |
+| `T16` | Auth/session bugfix (`SupabaseIdentityServiceCollectionExtensions` `isDevelopment` fix) | Yes | PR Queued | Local QA Passed | Fixes `AllowLoopbackQaIssuer` propagation as `isDevelopment`; passes host env explicitly |
+| `T17` | Session verification & self-revocation (`AccountSessionRuntimeExtensions`: `/api/v1/account/sessions/current`, `/revoke`) | Yes | PR Queued | Local QA Passed | Uses `IProviderCurrentSessionReader` + `PostgresAuthorityRegistry.ApplySessionAsync` |
+| `T18` | Account owner lifecycle opt-in wiring (`AccountLifecycleRuntimeExtensions`: `/api/v1/account/lifecycle`) | Yes | PR Queued | Local QA Passed | Reuses `LiveAccountOwnerLifecycleAuthority` + `ActiveAccountOwnerFilter` |
+| `T19` | Real-DB module lifecycle runtime (`PostgresModuleLifecycleRuntimeStore` + `/api/v1/account/modules/*`) | Yes | PR Queued | Pending CI PG | Enforces active owner standing, `Idempotency-Key`, `account_module_lifecycle_receipts` & `audit` |
+| `T20` | Profile privacy runtime (`AccountPrivacyAndLocationRuntimeExtensions` + `UserPrivacySettingsRepository` outer-tx reuse) | Yes | PR Queued | Pending CI PG | Enforces active standing + `andril.subject`/`andril.account` RLS |
+| `T21` | Profile location runtime & additional photos safety boundary | Yes | PR Queued | Pending CI PG | Runs inside `ITrustedProfileTransactionExecutor` + RLS; additional photos fail-closed `503` without approved storage |
+| `T22` | Workstream C integrated acceptance (`SecurityTests`, `ArchitectureTests`, `WorkstreamCLifecycleAndPrivacyPostgresTests`) | Yes | PR Queued | Local QA Passed | `SecurityTests` `2049/2049`, `ArchitectureTests` `43/43`, `M5` PG `66` queued in CI |
+
+### Workstream D — Wallet, Payments & Premium (`T23 .. T30`)
+
+- `T23..T30`: Queued immediately after Workstream C merge. Key audited items: `Phase04FinancialStore` reconciliation, wallet balance/ledger, server payment event idempotency/reconciliation, `premium_coverages` / `premium_entitlements` parity, subscription lifecycle & gifting/transfers (preserving genuine unresolved commercial/PSP credential boundaries).
 
 ---
 

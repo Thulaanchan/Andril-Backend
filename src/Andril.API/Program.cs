@@ -34,8 +34,11 @@ builder.Services.AddVerifiedLearningSetup(builder.Configuration);
 builder.Services.AddVerifiedLearningAiHistory(builder.Configuration);
 builder.Services.AddVerifiedHobbiesGallery(builder.Configuration);
 builder.Services.AddVerifiedHobbiesMap(builder.Configuration);
+builder.Services.AddVerifiedAccountSessions(builder.Configuration);
+builder.Services.AddVerifiedAccountLifecycle(builder.Configuration);
+builder.Services.AddVerifiedAccountPrivacyAndLocations(builder.Configuration);
 builder.Services.AddNotifications();
-builder.Services.AddSupabaseIdentityVerification(builder.Configuration);
+builder.Services.AddSupabaseIdentityVerification(builder.Configuration, builder.Environment.IsDevelopment());
 builder.Services.AddSocialQuestionnaireServices();
 builder.Services.AddModerationReportAuthorization();
 builder.Services.AddDenyAllAdminAuthorization();
@@ -113,6 +116,9 @@ app.MapVerifiedLearningSetup();
 app.MapVerifiedLearningAiHistory();
 app.MapVerifiedHobbiesGallery();
 app.MapVerifiedHobbiesMap();
+app.MapVerifiedAccountSessions();
+app.MapVerifiedAccountLifecycle();
+app.MapVerifiedAccountPrivacyAndLocations();
 app.MapGet("/health", () => Results.Ok(new { status = "ok" }))
    .WithName("HealthCheck")
    .AllowAnonymous();
