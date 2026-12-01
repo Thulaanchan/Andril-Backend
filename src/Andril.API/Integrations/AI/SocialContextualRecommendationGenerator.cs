@@ -32,29 +32,50 @@ public sealed class SocialContextualRecommendationGenerator : IAiContextualRecom
     private readonly DbContextOptions<SocialDbContext> _socialOptions;
     private readonly IAiResponseProvider _responseProvider;
     private readonly IAiConversationRepository? _conversationRepository;
-    private readonly IAiContextualConsentRepository? _consentRepository;
-    private readonly IAiProviderDispatchBoundary? _dispatchBoundary;
-    private readonly IAiSafetyReviewGateway? _safetyGateway;
-    private readonly IAiPrivacyAcknowledgementRepository? _acknowledgementRepository;
+    private readonly IAiContextualConsentRepository _consentRepository;
+    private readonly IAiProviderDispatchBoundary _dispatchBoundary;
+    private readonly IAiSafetyReviewGateway _safetyGateway;
+    private readonly IAiPrivacyAcknowledgementRepository _acknowledgementRepository;
 
     public SocialContextualRecommendationGenerator(
         DbContextOptions<AccountsDbContext> accountsOptions,
         DbContextOptions<SocialDbContext> socialOptions,
         IAiResponseProvider responseProvider,
-        IAiConversationRepository? conversationRepository = null,
-        IAiContextualConsentRepository? consentRepository = null,
-        IAiProviderDispatchBoundary? dispatchBoundary = null,
-        IAiSafetyReviewGateway? safetyGateway = null,
-        IAiPrivacyAcknowledgementRepository? acknowledgementRepository = null)
+        IAiConversationRepository? conversationRepository,
+        IAiContextualConsentRepository consentRepository,
+        IAiProviderDispatchBoundary dispatchBoundary,
+        IAiSafetyReviewGateway safetyGateway,
+        IAiPrivacyAcknowledgementRepository acknowledgementRepository)
     {
         _accountsOptions = accountsOptions ?? throw new ArgumentNullException(nameof(accountsOptions));
         _socialOptions = socialOptions ?? throw new ArgumentNullException(nameof(socialOptions));
         _responseProvider = responseProvider ?? throw new ArgumentNullException(nameof(responseProvider));
         _conversationRepository = conversationRepository;
-        _consentRepository = consentRepository;
-        _dispatchBoundary = dispatchBoundary;
-        _safetyGateway = safetyGateway;
-        _acknowledgementRepository = acknowledgementRepository;
+        _consentRepository = consentRepository ?? throw new ArgumentNullException(nameof(consentRepository));
+        _dispatchBoundary = dispatchBoundary ?? throw new ArgumentNullException(nameof(dispatchBoundary));
+        _safetyGateway = safetyGateway ?? throw new ArgumentNullException(nameof(safetyGateway));
+        _acknowledgementRepository = acknowledgementRepository ?? throw new ArgumentNullException(nameof(acknowledgementRepository));
+    }
+
+    public SocialContextualRecommendationGenerator(
+        DbContextOptions<AccountsDbContext> accountsOptions,
+        DbContextOptions<SocialDbContext> socialOptions,
+        IAiResponseProvider responseProvider,
+        IAiContextualConsentRepository consentRepository,
+        IAiProviderDispatchBoundary dispatchBoundary,
+        IAiSafetyReviewGateway safetyGateway,
+        IAiPrivacyAcknowledgementRepository acknowledgementRepository,
+        IAiConversationRepository? conversationRepository = null)
+        : this(
+            accountsOptions,
+            socialOptions,
+            responseProvider,
+            conversationRepository,
+            consentRepository,
+            dispatchBoundary,
+            safetyGateway,
+            acknowledgementRepository)
+    {
     }
 
     /// <summary>
@@ -98,103 +119,19 @@ public sealed class SocialContextualRecommendationGenerator : IAiContextualRecom
     }
 
     /// <summary>
-    /// Transitional bridge only while integration tests migrate to canonical pending-consent admission.
-    /// Fails closed unless all mandatory canonical boundaries are configured and an active single-use grant is atomically admitted.
+    /// Purpose-only generation without an already-admitted canonical <see cref="AiConsentPendingReference"/> is denied.
     /// </summary>
-    [Obsolete("Use GenerateRecommendationAsync(AiModule, AiAuthorizedActor, AiConsentPendingReference, CancellationToken).")]
-    public async Task<string> GenerateRecommendationAsync(
+    public Task<string> GenerateRecommendationAsync(
         AiModule module,
         AiAuthorizedActor actor,
         AiConsentPurpose purpose,
         CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        ValidateRequiredBoundaries(module, actor, purpose);
-
-        await using var accountsDb = new AccountsDbContext(_accountsOptions);
-        await using var socialDb = new SocialDbContext(_socialOptions);
-
-        await VerifyActorAndStandingAsync(accountsDb, socialDb, actor, cancellationToken);
-
-        var consent = await socialDb.Database.SqlQuery<ConsentRecordRow>($"""
-            SELECT operation_id AS "OperationId",
-                   conversation_id AS "ConversationId",
-                   revision AS "Revision",
-                   granted_at_utc AS "GrantedAtUtc",
-                   session_epoch AS "SessionEpoch",
-                   module_epoch AS "ModuleEpoch"
-            FROM andril_social_ai.consents
-            WHERE account_id = {actor.UserId}
-              AND profile_id = {actor.ModuleProfileId}
-              AND module = 'social'
-              AND purpose_id = {purpose.Id}
-              AND purpose_version = {purpose.Version}
-              AND scope_id = {purpose.ScopeId}
-              AND state = {(int)AiConsentState.GrantedUnused}
-            ORDER BY offered_at_utc DESC
-            LIMIT 1
-            """).FirstOrDefaultAsync(cancellationToken);
-
-        if (consent is null)
-        {
-            throw new UnauthorizedAccessException("Valid active contextual AI consent in canonical state is required.");
-        }
-
-        var now = DateTimeOffset.UtcNow;
-        if (consent.GrantedAtUtc is not { } grantedAt || now < grantedAt || now >= AiContextualConsentPolicy.UnusedExpiresAt(grantedAt))
-        {
-            throw new UnauthorizedAccessException("Consent grant has expired or is outside valid canonical window.");
-        }
-
-        var attemptId = Guid.NewGuid();
-        var startedRevision = Guid.NewGuid();
-        var rowsAdmitted = await socialDb.Database.ExecuteSqlInterpolatedAsync($"""
-            UPDATE andril_social_ai.consents
-            SET state = {(int)AiConsentState.Started},
-                started_at_utc = {now},
-                attempt_id = {attemptId},
-                revision = {startedRevision}
-            WHERE operation_id = {consent.OperationId}
-              AND state = {(int)AiConsentState.GrantedUnused}
-              AND revision = {consent.Revision}
-            """, cancellationToken);
-
-        if (rowsAdmitted != 1)
-        {
-            throw new UnauthorizedAccessException("Concurrent consent admission or revision mismatch.");
-        }
-
-        var opRef = new AiOperationReference(actor, consent.ConversationId, consent.OperationId);
-        var consentRef = new AiConsentReference(opRef, purpose, consent.SessionEpoch, consent.ModuleEpoch);
-        var pendingRef = new AiConsentPendingReference(consentRef, startedRevision, attemptId);
-
-        Guid? scopedConversationId = null;
-        if (purpose.ScopeId == "current-conversation")
-        {
-            if (_conversationRepository is null)
-            {
-                throw new UnauthorizedAccessException("Conversation repository authority required for conversation-scoped contextual generation.");
-            }
-
-            var conversations = await _conversationRepository.ListAsync(actor, limit: 1, cancellationToken);
-            if (conversations is null || conversations.Count == 0 || conversations[0].ConversationId == Guid.Empty)
-            {
-                throw new UnauthorizedAccessException("No authorized active conversation found for contextual generation.");
-            }
-
-            scopedConversationId = conversations[0].ConversationId;
-        }
-
-        return await ExecuteAdmittedRecommendationAsync(
-            accountsDb,
-            socialDb,
-            actor,
-            pendingRef,
-            scopedConversationId,
-            cancellationToken);
+        throw new UnauthorizedAccessException("Canonical pending contextual consent admission is required before recommendation generation.");
     }
 
-    private void ValidateRequiredBoundaries(AiModule module, AiAuthorizedActor actor, AiConsentPurpose purpose)
+    private static void ValidateRequiredBoundaries(AiModule module, AiAuthorizedActor actor, AiConsentPurpose purpose)
     {
         if (module != AiModule.Social)
         {
@@ -209,21 +146,6 @@ public sealed class SocialContextualRecommendationGenerator : IAiContextualRecom
         if (purpose is null || string.IsNullOrWhiteSpace(purpose.Id) || string.IsNullOrWhiteSpace(purpose.Version) || string.IsNullOrWhiteSpace(purpose.ScopeId))
         {
             throw new ArgumentException("A valid consent purpose with ID, version, and scope are required.", nameof(purpose));
-        }
-
-        if (_consentRepository is null)
-        {
-            throw new UnauthorizedAccessException("Canonical AI contextual consent repository authority is required.");
-        }
-
-        if (_dispatchBoundary is null)
-        {
-            throw new UnauthorizedAccessException("Approved M1 provider dispatch boundary authority is required.");
-        }
-
-        if (_safetyGateway is null)
-        {
-            throw new UnauthorizedAccessException("Approved M6 content moderation safety gateway authority is required.");
         }
     }
 
@@ -368,7 +290,7 @@ public sealed class SocialContextualRecommendationGenerator : IAiContextualRecom
                 cancellationToken);
 
             // M2 Acknowledgement Binding + M1 Provider Execution Dispatch Boundary (F03)
-            var ackRevision = await ResolveAcknowledgementRevisionAsync(actor, opRef.OperationId, cancellationToken);
+            var ackRevision = await ResolveAcknowledgementRevisionAsync(actor, cancellationToken);
             AiProviderResponse? generatedResponse = null;
             var dispatchBinding = new AiProviderDispatchBinding(actor, opRef.OperationId, ackRevision);
             var receipt = await _dispatchBoundary!.DispatchAsync(dispatchBinding, async ct =>
@@ -444,14 +366,8 @@ public sealed class SocialContextualRecommendationGenerator : IAiContextualRecom
 
     private async Task<AiAcknowledgementRevision> ResolveAcknowledgementRevisionAsync(
         AiAuthorizedActor actor,
-        Guid operationId,
         CancellationToken cancellationToken)
     {
-        if (_acknowledgementRepository is null)
-        {
-            return new AiAcknowledgementRevision(operationId, 1L);
-        }
-
         var ackResult = await _acknowledgementRepository.ReadAsync(actor, cancellationToken);
         if (ackResult.Outcome != AiAcknowledgementOutcome.Available ||
             ackResult.State is not { Acknowledged: true } state ||
@@ -615,15 +531,5 @@ public sealed class SocialContextualRecommendationGenerator : IAiContextualRecom
     {
         public Guid FirstProfileId { get; init; }
         public Guid SecondProfileId { get; init; }
-    }
-
-    private sealed class ConsentRecordRow
-    {
-        public Guid OperationId { get; init; }
-        public Guid ConversationId { get; init; }
-        public Guid Revision { get; init; }
-        public DateTimeOffset? GrantedAtUtc { get; init; }
-        public Guid SessionEpoch { get; init; }
-        public Guid ModuleEpoch { get; init; }
     }
 }
