@@ -57,17 +57,21 @@ internal sealed partial class Phase04FinancialStore(EconomyDbContext db,
             if (existing.Count > 0) { if (existing[0].Hash != hash) throw new FinancialContractException("idempotency_conflict"); return existing[0].Receipt; }
             var now = clock.GetUtcNow(); var id = Guid.NewGuid();
             var wallet = new PostgresCoinWalletRepository(db);
-            await wallet.EnsureWallet(p.SenderAccount, now, ct); await wallet.EnsureWallet(p.RecipientAccount, now, ct);
+            await wallet.EnsureWallet(p.SenderAccount, now, ct);
             var sender = await sql.Balance(p.SenderAccount, ct);
-            var recipient = await sql.Balance(p.RecipientAccount, ct);
             if (sender < p.Coins) throw new InsufficientCoinBalanceException("Insufficient coin balance.");
-            var senderAfter = sender - p.Coins; var recipientAfter = checked(recipient + p.Coins);
+            var senderAfter = sender - p.Coins;
             await sql.WriteBalance(p.SenderAccount, senderAfter, now, ct);
-            await sql.WriteBalance(p.RecipientAccount, recipientAfter, now, ct);
             var debit = request.Kind == SettlementKind.Gift ? CoinTransactionType.VirtualGiftSentDebit : CoinTransactionType.TransferDebit;
-            var credit = request.Kind == SettlementKind.Gift ? CoinTransactionType.VirtualGiftReceivedCredit : CoinTransactionType.TransferCredit;
             await PostgresCoinWalletRepository.InsertLedger(sql, CoinTransactionRecord.Create(p.SenderAccount, -p.Coins, senderAfter, debit, request.Kind.ToString(), "p4_out_" + id.ToString("N"), id.ToString("D"), now), ct);
-            await PostgresCoinWalletRepository.InsertLedger(sql, CoinTransactionRecord.Create(p.RecipientAccount, p.Coins, recipientAfter, credit, request.Kind.ToString(), "p4_in_" + id.ToString("N"), id.ToString("D"), now), ct);
+            if (request.Kind == SettlementKind.Transfer)
+            {
+                await wallet.EnsureWallet(p.RecipientAccount, now, ct);
+                var recipient = await sql.Balance(p.RecipientAccount, ct);
+                var recipientAfter = checked(recipient + p.Coins);
+                await sql.WriteBalance(p.RecipientAccount, recipientAfter, now, ct);
+                await PostgresCoinWalletRepository.InsertLedger(sql, CoinTransactionRecord.Create(p.RecipientAccount, p.Coins, recipientAfter, CoinTransactionType.TransferCredit, request.Kind.ToString(), "p4_in_" + id.ToString("N"), id.ToString("D"), now), ct);
+            }
             await sql.Execute("INSERT INTO andril_economy.coin_settlements(id,sender_account,recipient_account,sender_profile,recipient_profile,module,kind,product,coins,request_key,intent,created_at) VALUES(@p0,@p1,@p2,@p3,@p4,@p5,@p6,@p7,@p8,@p9,@p10,@p11)", ct,
                 id, p.SenderAccount, p.RecipientAccount, p.SenderProfile, p.RecipientProfile, request.Module, request.Kind.ToString(), request.Product, p.Coins, request.RequestKey, hash, now);
             if (request.Kind == SettlementKind.Gift)
