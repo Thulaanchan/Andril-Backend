@@ -26,7 +26,7 @@ function Test-QaPositiveInteger($Value) {
     ($Value -is [int] -or $Value -is [long]) -and $Value -gt 0 -and $Value -le [int]::MaxValue
 }
 
-function Read-QaHistoryDispositions([string]$Path) {
+function Read-QaHistoryDispositions([string]$Path, [switch]$RequireComplete) {
     # Exact complete-record authorization: thirteen unchanged FIX03/SEC01 records,
     # four existing Catalogue occurrences and two STEP54 M6-authorized historical occurrences.
     # New fingerprints require independent M2 reviewer acceptance before merge.
@@ -82,7 +82,46 @@ function Read-QaHistoryDispositions([string]$Path) {
         }
         $entries.Add($record.fingerprint, $record)
     }
+    if ($RequireComplete -and $entries.Count -ne $approvedRecordHashes.Count) {
+        throw 'Incomplete approved historical disposition inventory.'
+    }
     return ,$entries
+}
+
+function Get-QaHistoryScope([string]$Repository, [string]$Revision, $Dispositions) {
+    if ($null -eq $Dispositions -or ($Revision -cne 'HEAD' -and $Revision -cnotmatch '^[0-9a-f]{40}$')) {
+        throw 'Invalid scanner history scope.'
+    }
+    $shallow = & git -C $Repository rev-parse --is-shallow-repository 2>$null
+    if ($LASTEXITCODE -ne 0 -or $shallow -cne 'false') { throw 'Cannot verify complete scanner history.' }
+    $boundary = & git -C $Repository rev-parse --verify ($Revision + '^{commit}') 2>$null
+    if ($LASTEXITCODE -ne 0 -or $boundary -cnotmatch '^[0-9a-f]{40}$') { throw 'Cannot verify scanner revision.' }
+    $traversal = @('--full-history', '--diff-merges=first-parent')
+    $commits = @(& git -C $Repository log @traversal --format=%H --no-patch $boundary 2>$null)
+    if ($LASTEXITCODE -ne 0 -or $commits.Count -eq 0) { throw 'Cannot enumerate scanner history.' }
+
+    $reachable = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    foreach ($commit in $commits) {
+        if ($commit -cnotmatch '^[0-9a-f]{40}$' -or !$reachable.Add($commit)) {
+            throw 'Invalid scanner traversal output.'
+        }
+    }
+    if (!$reachable.Contains($boundary)) { throw 'Scanner traversal omitted its verified revision.' }
+
+    $expected = [Collections.Generic.Dictionary[string, object]]::new([StringComparer]::Ordinal)
+    $outside = [Collections.Generic.List[string]]::new()
+    foreach ($key in $Dispositions.Keys) {
+        $entry = $Dispositions[$key]
+        if ($reachable.Contains($entry.commit)) { $expected.Add($key, $entry) }
+        else { $outside.Add($key) }
+    }
+    [pscustomobject]@{
+        revision = $boundary
+        logOptions = ($traversal + $boundary) -join ' '
+        commitCount = $reachable.Count
+        expected = $expected
+        outside = $outside.ToArray()
+    }
 }
 
 function Get-QaGitleaksResult([string]$Mode, [int]$ExitCode, [string]$Report, $Dispositions) {
