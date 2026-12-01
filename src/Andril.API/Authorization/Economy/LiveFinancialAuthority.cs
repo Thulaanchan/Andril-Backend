@@ -5,6 +5,7 @@ using System.Net.Http.Headers;
 using Andril.API.Authentication;
 using Andril.Common.Accounts;
 using Andril.Common.Accounts.Onboarding;
+using Andril.Common.Accounts.Policies;
 using Andril.Economy.VirtualGifts;
 using Andril.Persistence.Repositories.Economy;
 using Andril.Persistence.Repositories.Economy.Authority;
@@ -15,7 +16,8 @@ namespace Andril.API.Authorization.Economy;
 /// <summary>
 /// Full live financial authority enforcing server-authoritative authentication,
 /// current session freshness, lifecycle eligibility, recipient verification,
-/// and transaction limits for both reads and mutations (FA01–FA07, P10–P21, P44–P45).
+/// policy-version acknowledgments, and transaction limits for both reads and
+/// mutations (FA01–FA07, P10–P21, P44–P45).
 /// </summary>
 internal sealed class LiveFinancialAuthority(
     ICurrentUser currentUser,
@@ -23,7 +25,8 @@ internal sealed class LiveFinancialAuthority(
     IHttpContextAccessor accessor,
     ISupabaseUserVerifier users,
     IProviderCurrentSessionReader provider,
-    IVirtualGiftCatalog? giftCatalog = null) : IPhase04FinancialAuthority
+    IVirtualGiftCatalog? giftCatalog = null,
+    IPolicyCatalogProvider? policyCatalog = null) : IPhase04FinancialAuthority
 {
     private readonly IVirtualGiftCatalog gifts = giftCatalog ?? new ConfiguredVirtualGiftCatalog();
     private WalletAuthorityRequest? bound;
@@ -32,6 +35,7 @@ internal sealed class LiveFinancialAuthority(
     private DbTransaction? boundTransaction;
     private AccountAuthorityObservation? observedAccount;
     private SessionAuthorityObservation? observedSession;
+    private (string TermsVersion, string PrivacyVersion)? observedPolicies;
 
     public async Task<SettlementPermission> BindSettlementAsync(
         ModuleSettlementRequest request,
@@ -66,6 +70,9 @@ internal sealed class LiveFinancialAuthority(
                 throw new FinancialContractException("permission");
             senderAccount = accountId;
         }
+
+        // Bind transaction, current Supabase session, eligibility, standing and policy versions.
+        await RequirePurchaseAsync(senderAccount, userInitiated: true, connection, transaction, token);
 
         // 2. Resolve Sender Profile for the specified module
         Guid senderProfile;
@@ -231,6 +238,21 @@ internal sealed class LiveFinancialAuthority(
         token.ThrowIfCancellationRequested();
         var request = bound ?? throw new AccountAuthenticationRequiredException();
         if (ReadBinding(request.Account) != request) throw new AccountAuthenticationRequiredException();
+
+        (string TermsVersion, string PrivacyVersion)? requiredPolicies = null;
+        if (userInitiatedMutation || observedPolicies is not null)
+        {
+            var catalog = policyCatalog ?? throw new FinancialContractException("policy_contract");
+            var currentCatalog = catalog.GetCurrent();
+            if (!AccountPolicyRecord.ValidVersion(currentCatalog.Terms.Version)
+                || !AccountPolicyRecord.ValidVersion(currentCatalog.Privacy.Version))
+                throw new FinancialContractException("policy_contract");
+            var active = (currentCatalog.Terms.Version, currentCatalog.Privacy.Version);
+            if (observedPolicies is { } prior && prior != active)
+                throw new FinancialContractException("policy_version_changed");
+            requiredPolicies = active;
+        }
+
         var observations = await PostgresAuthorityRegistry.ReadAsync(connection, transaction, request, true, token);
         var identity = await users.VerifyAsync(request.Subject, protectedToken!, token);
         if (identity == SupabaseUserVerification.Unauthorized) throw new AccountAuthenticationRequiredException();
@@ -258,6 +280,23 @@ internal sealed class LiveFinancialAuthority(
             throw new FinancialContractException("permission");
         if (userInitiatedMutation && (observations.Account?.WalletReadEligible != true))
             throw new FinancialContractException("permission");
+        if (requiredPolicies is { } boundPolicyVersions)
+        {
+            await using var policyCmd = PostgresAuthorityRegistry.Command(connection, transaction, """
+                SELECT count(DISTINCT action)
+                FROM andril_identity.account_policy_records
+                WHERE account_id = @acc
+                  AND ((action = 'terms_agreed' AND version = @terms)
+                    OR (action = 'privacy_acknowledged' AND version = @privacy))
+                """);
+            var pAcc = policyCmd.CreateParameter(); pAcc.ParameterName = "acc"; pAcc.Value = request.Account; policyCmd.Parameters.Add(pAcc);
+            var pTerms = policyCmd.CreateParameter(); pTerms.ParameterName = "terms"; pTerms.Value = boundPolicyVersions.TermsVersion; policyCmd.Parameters.Add(pTerms);
+            var pPrivacy = policyCmd.CreateParameter(); pPrivacy.ParameterName = "privacy"; pPrivacy.Value = boundPolicyVersions.PrivacyVersion; policyCmd.Parameters.Add(pPrivacy);
+            var ackCount = Convert.ToInt64(await policyCmd.ExecuteScalarAsync(token));
+            if (ackCount != 2)
+                throw new FinancialContractException("policy_not_acknowledged");
+            observedPolicies = boundPolicyVersions;
+        }
         observedAccount = observations.Account;
         observedSession = observations.Session;
     }
