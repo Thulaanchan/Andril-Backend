@@ -82,10 +82,8 @@ public sealed class AiSafetyReviewServiceTests
         Assert.Equal(Subject(module), call.Request.Subject);
         Assert.Equal(text, call.Request.Text);
         Assert.Equal(cts.Token, call.Token);
-        Assert.InRange(s.Auth.Calls.Count, 1, 2);
-        Assert.All(s.Auth.Calls, c => Assert.Equal((module, cts.Token), c));
-        Assert.InRange(s.Gate.Calls.Count, 1, 2);
-        Assert.All(s.Gate.Calls, c => Assert.Equal((Actor(module), cts.Token), c));
+        Assert.Equal(new[] { (module, cts.Token), (module, cts.Token) }, s.Auth.Calls);
+        Assert.Equal(new[] { (Actor(module), cts.Token), (Actor(module), cts.Token) }, s.Gate.Calls);
     }
 
     [Theory]
@@ -433,7 +431,32 @@ public sealed class AiSafetyReviewServiceTests
         s.Auth.Actor = null;
         await Assert.ThrowsAsync<UnauthorizedAccessException>(() => s.Service.AssessInputAsync(Subject(), "Fourth"));
         Assert.Equal(3, s.Gateway.Assessments.Count);
-        Assert.InRange(s.Auth.Calls.Count, 4, 6);
+        Assert.Equal(6, s.Auth.Calls.Count);
+    }
+
+    [Theory]
+    [InlineData(AiSafetyStage.UserInput, true)]
+    [InlineData(AiSafetyStage.UserInput, false)]
+    [InlineData(AiSafetyStage.AssistantOutput, true)]
+    [InlineData(AiSafetyStage.AssistantOutput, false)]
+    public async Task ClearanceRequiresCurrentActorAndPrivacyAfterAssessment(AiSafetyStage stage, bool changeActor)
+    {
+        var s = new Setup();
+        var pending = new TaskCompletionSource<AiSafetyAssessmentResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        s.Gateway.AsyncAssessment = (_, _) => pending.Task;
+        var subject = Subject(stage: stage);
+        var assessment = stage == AiSafetyStage.UserInput
+            ? s.Service.AssessInputAsync(subject, "Hello")
+            : s.Service.AssessOutputAsync(subject, Output(), Expected());
+        var request = Assert.Single(s.Gateway.Assessments).Request;
+        if (changeActor)
+            s.Auth.Actor = Actor() with { ModuleProfileId = Id(99) };
+        else
+            s.Gate.Outcome = AiPrivacyNoticeGateOutcome.Denied;
+        pending.SetResult(s.Gateway.Assessment(request));
+
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => assessment);
+        Assert.Empty(s.Gateway.Routes);
     }
 
     [Fact]
