@@ -2,10 +2,12 @@ using System.Net;
 using System.Net.Http.Json;
 using System.Security.Claims;
 using System.Text.Encodings.Web;
+using System.Text.Json;
 using Andril.API.Extensions;
 using Andril.Hobbies.DTOs;
 using Andril.Hobbies.Interfaces;
 using Andril.Hobbies.Map.Contributions;
+using Andril.Hobbies.Map.LocationValidation;
 using Andril.Hobbies.Map.Places;
 using Andril.Persistence.DbContexts;
 using Andril.Persistence.Repositories.Hobbies;
@@ -119,7 +121,8 @@ public sealed class HobbiesRuntimePostgresTests
         var seededSessionB = Guid.NewGuid();
         var now = DateTimeOffset.UtcNow;
 
-        const string emptyJson = "{}";
+        var validEvidenceJson = JsonSerializer.Serialize(new MapContributionLocationEvidence(
+            6.9271, 79.8612, 6.9271, 79.8612, 5.0, now, now));
         await fixture.ExecOwnerAsync($"""
             INSERT INTO andril_hobbies.map_attractions (attraction_id, name, latitude, longitude)
             VALUES
@@ -137,8 +140,8 @@ public sealed class HobbiesRuntimePostgresTests
             INSERT INTO andril_hobbies.map_contributions
             (contribution_id, owner_hobbies_module_profile_id, attraction_id, capture_session_id, private_photo_storage_object_key, description, location_evidence, submitted_at_utc, moderation_status)
             VALUES
-            ('{contribA}', '{ownerA}', '{activeAttraction}', '{seededSessionA}', 'map/a.jpg', 'A', '{emptyJson}'::jsonb, '{now:O}', 1),
-            ('{contribB}', '{ownerB}', '{activeAttraction}', '{seededSessionB}', 'map/b.jpg', 'B', '{emptyJson}'::jsonb, '{now:O}', 1);
+            ('{contribA}', '{ownerA}', '{activeAttraction}', '{seededSessionA}', 'map/a.jpg', 'A', '{validEvidenceJson}'::jsonb, '{now:O}', 1),
+            ('{contribB}', '{ownerB}', '{activeAttraction}', '{seededSessionB}', 'map/b.jpg', 'B', '{validEvidenceJson}'::jsonb, '{now:O}', 1);
             GRANT USAGE ON SCHEMA andril_hobbies TO "{fixture.RuntimeRole}";
             GRANT SELECT ON andril_hobbies.map_attractions, andril_hobbies.map_attraction_lifecycle TO "{fixture.RuntimeRole}";
             GRANT SELECT, INSERT, UPDATE ON andril_hobbies.map_contribution_capture_sessions TO "{fixture.RuntimeRole}";
