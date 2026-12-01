@@ -22,6 +22,20 @@
 *.keystore
 **/secrets.json
 
+# PostgreSQL credentials and backup artifacts must stay outside Git.
+.pgpass
+pgpass.conf
+pg_service.conf
+.pg_service.conf
+*.pgdump
+*.pgdump.*
+*.backup
+*.backup.gz
+
+# Licensing and secrets
+*.lic
+**/*.lic
+
 # Tooling
 .DS_Store
 Thumbs.db

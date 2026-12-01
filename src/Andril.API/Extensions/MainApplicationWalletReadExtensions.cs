@@ -9,9 +9,10 @@ namespace Andril.API.Extensions;
 internal static class MainApplicationWalletReadExtensions
 {
     internal static IServiceCollection AddMainApplicationWalletRead(
-        this IServiceCollection services, IConfiguration configuration)
+        this IServiceCollection services, IConfiguration configuration, bool isDevelopment)
     {
         services.AddWalletReadPersistence(configuration);
+        services.AddControlledQaFinancialAuthority(configuration,isDevelopment);
         services.AddScoped(sp => new Phase04FinancialStore(
             sp.GetRequiredService<EconomyDbContext>(),
             sp.GetRequiredService<IPhase04FinancialAuthority>(),

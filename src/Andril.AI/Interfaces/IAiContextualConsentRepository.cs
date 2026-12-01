@@ -58,6 +58,20 @@ public interface IAiContextualConsentRepository
     Task<AiConsentResult> ReadStatusAsync(AiConsentReference reference, AiConsentLifecycle lifecycle, CancellationToken cancellationToken = default);
     Task<AiConsentResult> CheckPendingAsync(AiConsentPendingReference pending, AiConsentLifecycle lifecycle, CancellationToken cancellationToken = default);
 
+    /// <summary>
+    /// Canonically settles a verified Started attempt to Completed while preserving revocation and exact attempt/revision evidence.
+    /// Default interface implementation fails closed when a repository does not support canonical settlement.
+    /// </summary>
+    Task<AiConsentResult> CompleteAttemptAsync(AiConsentPendingReference pending, AiConsentLifecycle lifecycle, CancellationToken cancellationToken = default) =>
+        Task.FromResult(new AiConsentResult(AiConsentOutcome.Denied));
+
+    /// <summary>
+    /// Canonically settles a verified Started attempt to Failed while preserving revocation and exact attempt/revision evidence.
+    /// Default interface implementation fails closed when a repository does not support canonical settlement.
+    /// </summary>
+    Task<AiConsentResult> FailAttemptAsync(AiConsentPendingReference pending, AiConsentLifecycle lifecycle, CancellationToken cancellationToken = default) =>
+        Task.FromResult(new AiConsentResult(AiConsentOutcome.Denied));
+
     /// <summary>PROTECTED SYSTEM boundary: independently authorize internal caller and verify exact
     /// event scope/reason/epoch in authoritative lifecycle event storage. No current end-user session
     /// required. A caller-provided ID/reason alone grants nothing. Persist revocation and work fences

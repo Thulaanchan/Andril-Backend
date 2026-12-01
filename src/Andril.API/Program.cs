@@ -15,7 +15,7 @@ builder.Services.AddControllers()
     .AddControlledSocialMatching(builder.Configuration)
     .AddControlledSharedGroups(builder.Configuration);
 builder.Services.AddProblemDetails();
-builder.Services.AddSupabaseAuthentication(builder.Configuration);
+builder.Services.AddSupabaseAuthentication(builder.Configuration, builder.Environment.IsDevelopment());
 builder.Services.AddAccounts(builder.Configuration);
 builder.Services.AddVerifiedSharedGroupsPersistence(builder.Configuration);
 builder.Services.AddVerifiedLearningClassrooms(builder.Configuration);
@@ -40,7 +40,8 @@ builder.Services.AddModerationReportAuthorization();
 if (builder.Environment.IsDevelopment())
 {
     builder.Services.AddM2RuntimeOpenApi();
-    builder.Services.AddMainApplicationWalletRead(builder.Configuration);
+    builder.Services.AddMainApplicationWalletRead(builder.Configuration, builder.Environment.IsDevelopment());
+    builder.Services.AddControlledQaCombinedHost(builder.Configuration, builder.Environment.IsDevelopment());
 }
 
 var app = builder.Build();
@@ -87,7 +88,11 @@ app.UseRateLimiter();
 app.UseMiddleware<Andril.API.Middleware.ConfirmedAccountIdentityMiddleware>();
 app.UseAuthorization();
 app.MapControllers();
-app.MapEligibleMainApplicationWalletRead();
+if (!ControlledQaCombinedHostExtensions.IsCombinedHostEnabled(app.Configuration, app.Environment.IsDevelopment()))
+{
+    app.MapEligibleMainApplicationWalletRead();
+}
+app.MapControlledQaCombinedHost();
 app.MapVerifiedLearningClassrooms();
 app.MapVerifiedLearningPrivateCv();
 app.MapVerifiedLearningPrivatePortfolios();

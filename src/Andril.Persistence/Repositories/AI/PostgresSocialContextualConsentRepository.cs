@@ -37,6 +37,14 @@ public sealed class PostgresSocialContextualConsentRepository(DbContextOptions<S
     public Task<AiConsentResult> CheckPendingAsync(AiConsentPendingReference pending, AiConsentLifecycle lifecycle,
         CancellationToken cancellationToken = default) => ReadAsync(pending.Reference, pending, cancellationToken);
 
+    public Task<AiConsentResult> CompleteAttemptAsync(AiConsentPendingReference pending, AiConsentLifecycle lifecycle,
+        CancellationToken cancellationToken = default) =>
+        SettleAttemptAsync(pending, lifecycle, AiConsentState.Completed, AiConsentOutcome.Completed, requireContinuation: true, cancellationToken);
+
+    public Task<AiConsentResult> FailAttemptAsync(AiConsentPendingReference pending, AiConsentLifecycle lifecycle,
+        CancellationToken cancellationToken = default) =>
+        SettleAttemptAsync(pending, lifecycle, AiConsentState.Failed, AiConsentOutcome.Failed, requireContinuation: false, cancellationToken);
+
     public Task<AiConsentSystemResult> InvalidateFromSystemAsync(AiConsentSystemInvalidation evidence, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(evidence);
@@ -194,6 +202,56 @@ public sealed class PostgresSocialContextualConsentRepository(DbContextOptions<S
                 evidence.Lifecycle, pending.AttemptId, pending.ConsentRevision)) return new(AiConsentOutcome.Denied);
             return Result(pending is null ? AiConsentOutcome.Status : AiConsentOutcome.ContinuationVerified, reference, stored, evidence, null);
         }, token);
+
+    private Task<AiConsentResult> SettleAttemptAsync(
+        AiConsentPendingReference pending,
+        AiConsentLifecycle lifecycle,
+        AiConsentState targetState,
+        AiConsentOutcome targetOutcome,
+        bool requireContinuation,
+        CancellationToken token)
+    {
+        ArgumentNullException.ThrowIfNull(pending);
+        ArgumentNullException.ThrowIfNull(lifecycle);
+        if (!AiContextualConsentPolicy.ValidReference(pending.Reference) ||
+            pending.ConsentRevision == Guid.Empty ||
+            pending.AttemptId == Guid.Empty)
+        {
+            return Denied(token);
+        }
+
+        return RunAsync(pending.Reference.Operation, new AiConsentResult(AiConsentOutcome.Denied), async (db, ct) =>
+        {
+            var evidence = await ResolveAsync(db, pending.Reference, ct);
+            if (evidence is null) return new(AiConsentOutcome.Denied);
+            var stored = await ReadStoredAsync(db, pending.Reference, ct);
+            if (stored is null || stored.NoticeRevision != evidence.ApprovedNotice!.Revision) return new(AiConsentOutcome.Denied);
+            if (stored.State == AiConsentState.Revoked) return Result(AiConsentOutcome.Revoked, pending.Reference, stored, evidence, null);
+            if (await ExpireAsync(db, pending.Reference, stored, evidence.Lifecycle.NowUtc, ct)) return new(AiConsentOutcome.Expired);
+            if (stored.State == targetState && stored.AttemptId == pending.AttemptId)
+                return Result(AiConsentOutcome.AlreadyRecorded, pending.Reference, stored, evidence, null);
+            if (stored.State != AiConsentState.Started ||
+                stored.AttemptId != pending.AttemptId ||
+                stored.Revision != pending.ConsentRevision)
+            {
+                return Result(AiConsentOutcome.Conflict, pending.Reference, stored, evidence, null);
+            }
+
+            if (requireContinuation && !AiContextualConsentPolicy.CanContinue(
+                stored.Snapshot(pending.Reference, evidence.ApprovedNotice),
+                pending.Reference,
+                evidence.Lifecycle,
+                pending.AttemptId,
+                pending.ConsentRevision))
+            {
+                return Result(AiConsentOutcome.Denied, pending.Reference, stored, evidence, null);
+            }
+
+            var next = stored with { State = targetState, Revision = Guid.NewGuid() };
+            await UpdateAsync(db, pending.Reference, next, ct);
+            return Result(targetOutcome, pending.Reference, next, evidence, null);
+        }, token);
+    }
 
     private async Task<SocialConsentAuthorityEvidence?> ResolveAsync(SocialDbContext db, AiConsentReference reference, CancellationToken ct)
     {

@@ -33,7 +33,8 @@ internal sealed partial class Phase04FinancialStore(EconomyDbContext db,
             await authority.RequireCurrentAsync(sql.Connection, sql.Transaction, token);
             await tx.CommitAsync(token); return value;
         }
-        catch (Exception e) when (e is DbException or DbUpdateException or TimeoutException) { throw new AccountStoreUnavailableException(); }
+        catch (Exception e) when (e is DbException or DbUpdateException or TimeoutException
+            || e is InvalidOperationException {InnerException:DbException or TimeoutException}) { throw new AccountStoreUnavailableException(); }
     }
     internal Task<SettlementReceipt> SettleAsync(ModuleSettlementRequest request, CancellationToken token = default)
     {

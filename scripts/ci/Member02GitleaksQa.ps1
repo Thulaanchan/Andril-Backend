@@ -27,9 +27,10 @@ function Test-QaPositiveInteger($Value) {
 }
 
 function Read-QaHistoryDispositions([string]$Path) {
-    # Exact complete-record authorization: thirteen unchanged records plus three exact Catalogue dispositions.
+    # Exact complete-record authorization: thirteen unchanged FIX03/SEC01 records,
+    # four existing Catalogue occurrences and two STEP54 M6-authorized historical occurrences.
+    # New fingerprints require independent M2 reviewer acceptance before merge.
     # Canonical field order is $fields below, LF-separated UTF-8.
-    # Catalogue decision: AND-M6-M1-M2-M3-CATALOGUE-SEC06-FULL-AUTHORIZATION-20261130.
     # All metadata, including evidence, introducing commit and decision, is pinned.
     $approvedRecordHashes = @{
         '0d704324938e56a88527f137595b7b78d0057e0a:docs/M5_Frontend_API_Readiness_20261125.md:generic-api-key:47' = '59c2f3ff5abe79fb4378686d3502955eb24b0b3638d84380143e106eb7951780'
@@ -48,6 +49,9 @@ function Read-QaHistoryDispositions([string]$Path) {
         '7acf83120a1b2bfcfc2f0e7e786c0680f6584d35:contracts/flutter/learning_catalogue_v1.g.dart:generic-api-key:2' = '53da087af2f4bbfb10840689c4427de974ad5a21491b7a7eab7805297ab30bce'
         'f8f30f25cbb2501760d51e3b2a4941b9a4b45b2b:contracts/flutter/learning_catalogue_v1.g.dart:generic-api-key:2' = 'ae62624ebdb49136bc2baa79d942539bffc358a66b1f665751729fde9a6edce1'
         '3238d4d28fc51eaebc9ba56443fe1d2e2abfb661:contracts/flutter/learning_catalogue_v1.g.dart:generic-api-key:2' = 'c6385cb8f41b6c6494c90964c387ad2f863e73c38e55f481c9e6e07d099d202d'
+        '078e26a4fcd3185d9e0cbbd70cbb023b85ef76d2:contracts/flutter/learning_catalogue_v1.g.dart:generic-api-key:2' = '149fb6a892c9eaebafeef5810cf40b788788405baa231c889a6dee88928eff7a'
+        '9e66a1876e100c5d0c96544ec247401aea29f75e:contracts/flutter/learning_catalogue_v1.g.dart:generic-api-key:2' = 'fff60372a5dc978263152dd6c18b72b3926b384f40f89ac87a6f1e741b46f19c'
+        '07bd7c48bd2753b16460696a1505eea0a0bd1a4f:tests/Andril.SecurityTests/Groups/GroupMembershipControllerTests.cs:generic-api-key:487' = '126bc15653ac7978cd3ff5a1d3d487250ba6e7a7fce473757ccc633f27b1e432'
     }
     $records = Read-QaJsonFile $Path
     if ($records -isnot [array] -or $records.Count -eq 0) { throw 'Invalid historical disposition manifest.' }
