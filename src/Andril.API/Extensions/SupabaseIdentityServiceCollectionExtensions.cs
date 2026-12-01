@@ -1,7 +1,9 @@
 using System.Globalization;
 using System.Threading.RateLimiting;
 using Andril.API.Authentication;
+using Andril.Persistence.Repositories.Economy.Authority;
 using Microsoft.AspNetCore.RateLimiting;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 
 namespace Andril.API.Extensions;
 
@@ -15,6 +17,15 @@ public static class SupabaseIdentityServiceCollectionExtensions
             client.MaxResponseContentBufferSize = 64 * 1024;
         }).ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false })
           .RemoveAllLoggers();
+
+        // Expose canonical provider current-session authority across identity, communication,
+        // and lifecycle boundaries whenever the provider projection store is configured.
+        if (PostgresProviderCurrentSessionReader.IsConfigured(
+            configuration,
+            configuration.GetValue<bool>("SupabaseAuth:AllowLoopbackQaIssuer")))
+        {
+            services.TryAddScoped<IProviderCurrentSessionReader, PostgresProviderCurrentSessionReader>();
+        }
 
         // Technical local protection, not the Supabase OTP/password rate policy.
         services.AddRateLimiter(options =>
