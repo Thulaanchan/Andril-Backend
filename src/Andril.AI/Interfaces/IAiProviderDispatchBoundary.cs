@@ -26,4 +26,18 @@ public interface IAiProviderDispatchBoundary
 {
     Task<AiProviderDispatchReceipt> DispatchAsync(AiProviderDispatchBinding binding,
         Func<CancellationToken, Task> send, CancellationToken cancellationToken = default);
+    /// <summary>
+    /// Contextual execution additionally requires exact canonical consent/attempt/revision/purpose
+    /// authorization and coordinated contextual-withdrawal versus claim-to-send ordering. A fresh
+    /// callback check alone is not that guarantee. No database locks may span send; uncertain sends
+    /// are not replayed. Generic transports are unavailable until they explicitly implement this
+    /// stronger contract. Never infer this authority from notice acknowledgement alone.
+    /// </summary>
+    Task<AiProviderDispatchReceipt> DispatchContextualAsync(AiProviderDispatchBinding binding,
+        AiConsentPendingReference pending, Func<CancellationToken, Task> send,
+        CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        return Task.FromResult(new AiProviderDispatchReceipt(AiProviderDispatchOutcome.Unavailable));
+    }
 }
