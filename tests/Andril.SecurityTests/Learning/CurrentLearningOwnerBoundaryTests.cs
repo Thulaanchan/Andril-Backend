@@ -115,4 +115,37 @@ public sealed class CurrentLearningOwnerBoundaryTests
         Assert.Throws<InvalidOperationException>(()=>scope.ServiceProvider.GetRequiredService<ILearningActivityAuthority>());
         Assert.Throws<InvalidOperationException>(()=>scope.ServiceProvider.GetRequiredService<ILearningXpAuthority>());
     }
+
+    [Fact]
+    public async Task CanonicalAdmissionAuthority_BypassesPendingPlaceholderOnlyWhenVerifiedAndStillDeniesInactive()
+    {
+        var f=new Fixture();
+        var pendingAccess=new FailingPendingAccess();
+        var admittedOwner=Guid.NewGuid();
+        var admission=new StubAdmissionAuthority(admittedOwner,admitted:true);
+        var boundary=new CurrentLearningOwnerBoundary(f,f,f,pendingAccess,admission);
+
+        var owner=await boundary.WithCurrentOwnerAsync<CurrentLearningOwner>((o,_)=>Task.FromResult<CurrentLearningOwner?>(o));
+        Assert.NotNull(owner);
+        Assert.Equal(f.Account.Id,owner!.AccountId);
+        Assert.Equal(admittedOwner,owner.ProfileId);
+
+        admission.Admitted=false;
+        Assert.Null(await boundary.WithCurrentOwnerAsync<CurrentLearningOwner>((o,_)=>Task.FromResult<CurrentLearningOwner?>(o)));
+    }
+
+    private sealed class FailingPendingAccess:IPrivateModuleAccess
+    {
+        public Task RequireAsync(string module,CancellationToken cancellationToken=default)=>throw new ProfileContractPendingException();
+    }
+
+    private sealed class StubAdmissionAuthority(Guid profileId,bool admitted):ILearningProfileAdmissionAuthority
+    {
+        public bool Admitted{get;set;}=admitted;
+        public Task<LearningProfileAdmissionResult> EvaluateAdmissionAsync(CancellationToken cancellationToken=default)=>
+            Task.FromResult(new LearningProfileAdmissionResult(Admitted,Guid.Empty,Admitted?profileId:Guid.Empty,Admitted?null:"learning_admission_denied"));
+        public Task<T?> WithAdmittedOwnerAsync<T>(Func<Guid,Guid,CancellationToken,Task<T?>> access,CancellationToken cancellationToken=default,
+            Guid? expectedAccountId=null,Func<T?,CancellationToken,Task>? release=null) where T:class=>
+            Admitted&&expectedAccountId is { } accountId?access(accountId,profileId,cancellationToken):Task.FromResult<T?>(null);
+    }
 }
