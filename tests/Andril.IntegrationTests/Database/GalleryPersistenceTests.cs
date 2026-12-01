@@ -41,10 +41,11 @@ public sealed partial class GalleryPersistenceTests
     {
         using var gallery = CreateContext(interceptor: new RejectConnectionOpen());
         var galleryMigrations = gallery.Database.GetMigrations().ToArray();
-        Assert.Equal(2, galleryMigrations.Length);
+        Assert.Equal(3, galleryMigrations.Length);
         var migrationId = galleryMigrations[0];
         Assert.EndsWith("_InitialHobbiesGallery", migrationId);
         Assert.EndsWith("_AddGalleryUploadOperations", galleryMigrations[1]);
+        Assert.EndsWith("_HardenHobbiesGallerySecurity", galleryMigrations[2]);
         var assembly = gallery.GetService<IMigrationsAssembly>();
         Assert.NotNull(assembly.ModelSnapshot);
         Assert.False(gallery.Database.HasPendingModelChanges());
