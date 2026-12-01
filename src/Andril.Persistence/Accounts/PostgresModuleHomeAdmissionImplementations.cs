@@ -137,15 +137,21 @@ internal sealed class PostgresLearningSetupCompletionReader(
                 return new("learning_setup_incomplete");
             }
 
-            var catalogue = await LearningCataloguePersistence.ReadForTransaction(learningDb, cancellationToken);
-            if (catalogue.Outcome != LearningCatalogueOutcome.Available || catalogue.Publication is null)
+            var snapshot = read.Snapshot;
+            if (snapshot.Scope.AccountId != accountId || snapshot.Scope.LearningProfileId != profileId)
             {
                 if (tx is not null) await tx.RollbackAsync(cancellationToken);
                 return new("learning_setup_unavailable");
             }
 
-            var snapshot = read.Snapshot;
-            if (snapshot.Scope.AccountId != accountId || snapshot.Scope.LearningProfileId != profileId)
+            if (!snapshot.Selections.Any(x => x.Kind == LearningSkillSelectionKind.Learning) || snapshot.Goals.Count == 0)
+            {
+                if (tx is not null) await tx.RollbackAsync(cancellationToken);
+                return new("learning_setup_incomplete");
+            }
+
+            var catalogue = await LearningCataloguePersistence.ReadForTransaction(learningDb, cancellationToken);
+            if (catalogue.Outcome != LearningCatalogueOutcome.Available || catalogue.Publication is null)
             {
                 if (tx is not null) await tx.RollbackAsync(cancellationToken);
                 return new("learning_setup_unavailable");
