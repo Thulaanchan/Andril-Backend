@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -22,11 +23,11 @@ namespace Andril.API.Integrations.AI;
 /// Enforces strict Social module isolation, adult age verification (18+),
 /// profile ownership, canonical durable consent admission/continuation/settlement,
 /// M1 provider dispatch boundary, M2 privacy acknowledgement binding,
-/// M6 input/output content moderation, and minimal 500-character context bounds.
+/// M6 input/output content moderation, and approved 500-text-element input bounds.
 /// </summary>
 public sealed class SocialContextualRecommendationGenerator : IAiContextualRecommendationGenerator
 {
-    private const int MaxPromptAndContextLength = AiPrototypeLimits.MaxOutputTokens;
+    internal const int MaxInputTextElements = AiPrototypeLimits.MaxUserTextElements;
 
     private readonly DbContextOptions<AccountsDbContext> _accountsOptions;
     private readonly DbContextOptions<SocialDbContext> _socialOptions;
@@ -266,7 +267,7 @@ public sealed class SocialContextualRecommendationGenerator : IAiContextualRecom
 
                     if (summaries.Count > 0)
                     {
-                        contextSummary = TruncateText(string.Join(" | ", summaries), MaxPromptAndContextLength);
+                        contextSummary = BoundTextElements(string.Join(" | ", summaries), MaxInputTextElements);
                     }
                 }
             }
@@ -512,20 +513,31 @@ public sealed class SocialContextualRecommendationGenerator : IAiContextualRecom
         }
     }
 
-    private static string BuildBoundedPrompt(AiConsentPurpose purpose, string? contextSummary)
+    internal static string BuildBoundedPrompt(AiConsentPurpose purpose, string? contextSummary)
     {
+        ArgumentNullException.ThrowIfNull(purpose);
         var basePrompt = $"Contextual recommendation for purpose '{purpose.Id}' (version {purpose.Version}, scope '{purpose.ScopeId}')";
         if (string.IsNullOrEmpty(contextSummary))
         {
-            return TruncateText(basePrompt, MaxPromptAndContextLength);
+            return BoundTextElements(basePrompt, MaxInputTextElements);
         }
 
         var combined = $"{basePrompt} with authorized context: {contextSummary}";
-        return TruncateText(combined, MaxPromptAndContextLength);
+        return BoundTextElements(combined, MaxInputTextElements);
     }
 
-    private static string TruncateText(string value, int maxLength) =>
-        value.Length <= maxLength ? value : value[..maxLength];
+    internal static string BoundTextElements(string value, int maxTextElements)
+    {
+        if (string.IsNullOrEmpty(value) || maxTextElements <= 0)
+        {
+            return string.Empty;
+        }
+
+        var textInfo = new StringInfo(value);
+        return textInfo.LengthInTextElements <= maxTextElements
+            ? value
+            : textInfo.SubstringByTextElements(0, maxTextElements);
+    }
 
     private sealed class MatchPairRow
     {
