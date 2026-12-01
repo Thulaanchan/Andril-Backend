@@ -146,6 +146,7 @@
   ],
   "offlineOnlySkips": [
     "Andril.IntegrationTests.Communication.Calls.LiveKitSandboxTests.D12ActualSandboxRoomTokensInspectionAndCleanup",
+    "Andril.IntegrationTests.Database.AdminGrantFoundationPostgresTests.GrantReadEnforcesModuleRevocationAccountStateAndAuditImmutability",
     "Andril.IntegrationTests.Database.ControlledLearningAiHttpPostgresTests.MissingTransportGuaranteeNeverDispatchesOrPersistsAssistantMessage",
     "Andril.IntegrationTests.Database.ControlledLearningAiHttpPostgresTests.NoticeReadAcknowledgeRevokeAndStalePolicyUseRestrictedDurableRepository",
     "Andril.IntegrationTests.Database.ControlledLearningAiHttpPostgresTests.SubmissionUsesAtomicResultBoundaryWithoutReleasingProviderTextOrReplayingDuplicate",
