@@ -31,6 +31,9 @@ public sealed class AdminGrantLifecycle(
         if (VerifiedUserSubject.GetId(http.HttpContext?.User) is not Guid operatorId ||
             operatorId == Guid.Empty || currentUser.UserId != operatorId ||
             !confirmed.IsConfirmedFor(operatorId)) return AdminGrantMutationResult.Denied;
+        // No self-issuance: an operator cannot promote their own identity through this lifecycle.
+        if (request.Kind == AdminGrantChangeKind.Grant && request.TargetSubject == operatorId)
+            return AdminGrantMutationResult.Denied;
 
         var privilege = request.Kind == AdminGrantChangeKind.Grant
             ? "admin.grant.issue" : "admin.grant.revoke";
@@ -99,7 +102,7 @@ public sealed class AdminGrantLifecycle(
                 cmd.Parameters.AddWithValue("permission", request.Permission);
                 cmd.Parameters.AddWithValue("scope", scope);
                 cmd.Parameters.AddWithValue("time", now);
-                cmd.Parameters.AddWithValue("expiry", request.ExpiresAtUtc!.Value);
+                cmd.Parameters.AddWithValue("expiry", request.ExpiresAtUtc!.Value.ToUniversalTime());
                 revision = Convert.ToInt64(await cmd.ExecuteScalarAsync(cancellationToken));
             }
             else
