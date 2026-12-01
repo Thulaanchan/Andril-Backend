@@ -8,10 +8,11 @@ Repository: `Thulaanchan/Andril-Backend` | Working branch: `Member-5` | Target: 
 
 ## Verified Checkpoint
 
-- **`Develop` HEAD:** `4243897fde3243cdeb9a426027a8c44521b50d3e` (PR `#835` merged cleanly)
+- **`Develop` HEAD (Pre-Workstream D PR):** `86cd415be45ccd353c7d4f9225e4e48cf758b66b` (PR `#836` merged cleanly)
 - **PR `#833` Verification:** Candidate `a59ce09` -> 8/8 hosted PR checks passed (`M2 Postgres 143/143`, `M5 Social Postgres 250/250`, `Gallery`, `Map`, `Offline 1245 pass / 995 skip`, `Secrets`, `Build`); 5/5 post-merge `Develop` CI workflows passed (`46750020606`, `46750020665`, `46750020788`, `46750021038`, `46750020635`).
 - **PR `#834` Verification (Workstream A `T01..T10`):** Final recovery commit `863ada2` -> 8/8 hosted PR checks passed (`report`, `offline`, `gallery-postgres`, `map-postgres`, `social-questionnaire-postgres 253/253`, `build-and-test`, `postgres 143/143`, `secrets`); 5/5 post-merge `Develop` CI workflows passed (`46759435777`, `46759435764`, `46759435778`, `46759435663`, `46759435730`).
 - **PR `#835` Verification (Workstream B `T11..T15` / `B02-T16..T20`):** Final recovery commit `e96170a` -> 8/8 hosted PR checks passed (`report`, `offline`, `gallery-postgres`, `map-postgres`, `social-questionnaire-postgres 255/255`, `build-and-test`, `postgres 143/143`, `secrets`); 5/5 post-merge `Develop` CI workflows passed (`46765712421`, `46765712352`, `46765712376`, `46765712238`, `46765712253`).
+- **PR `#836` Verification (Workstream C `T16..T22`):** Final recovery commit `bca542a` -> 8/8 hosted PR checks passed (`report`, `offline`, `gallery-postgres`, `map-postgres`, `social-questionnaire-postgres 257/257`, `build-and-test`, `postgres 143/143`, `secrets`); 5/5 post-merge `Develop` CI workflows passed (`46769729276`, `46769729152`, `46769728852`, `46769729017`, `46769729102`).
 - **Preserved External State:** External PR `#827` untouched; `B02-T02` (`Develop` branch protection/ruleset governance) retained; 3 unstaged UTF-8 BOM-only working-tree files (`AdminModulePermissionHandler.cs`, `AdminPermissionHandler.cs`, `ModerationReportSubmissionServiceTests.cs`) excluded from commits.
 
 ---
@@ -57,17 +58,43 @@ Repository: `Thulaanchan/Andril-Backend` | Working branch: `Member-5` | Target: 
 
 | Task | Scope | Impl | Merged | Verified | Notes |
 | --- | --- | --- | --- | --- | --- |
-| `T16` | Auth/session bugfix (`SupabaseIdentityServiceCollectionExtensions` `isDevelopment` fix) | Yes | PR Queued | Local QA Passed | Fixes `AllowLoopbackQaIssuer` propagation as `isDevelopment`; passes host env explicitly |
-| `T17` | Session verification & self-revocation (`AccountSessionRuntimeExtensions`: `/api/v1/account/sessions/current`, `/revoke`) | Yes | PR Queued | Local QA Passed | Uses `IProviderCurrentSessionReader` + `PostgresAuthorityRegistry.ApplySessionAsync` |
-| `T18` | Account owner lifecycle opt-in wiring (`AccountLifecycleRuntimeExtensions`: `/api/v1/account/lifecycle`) | Yes | PR Queued | Local QA Passed | Reuses `LiveAccountOwnerLifecycleAuthority` + `ActiveAccountOwnerFilter` |
-| `T19` | Real-DB module lifecycle runtime (`PostgresModuleLifecycleRuntimeStore` + `/api/v1/account/modules/*`) | Yes | PR Queued | Pending CI PG | Enforces active owner standing, `Idempotency-Key`, `account_module_lifecycle_receipts` & `audit` |
-| `T20` | Profile privacy runtime (`AccountPrivacyAndLocationRuntimeExtensions` + `UserPrivacySettingsRepository` outer-tx reuse) | Yes | PR Queued | Pending CI PG | Enforces active standing + `andril.subject`/`andril.account` RLS |
-| `T21` | Profile location runtime & additional photos safety boundary | Yes | PR Queued | Pending CI PG | Runs inside `ITrustedProfileTransactionExecutor` + RLS; additional photos fail-closed `503` without approved storage |
-| `T22` | Workstream C integrated acceptance (`SecurityTests`, `ArchitectureTests`, `WorkstreamCLifecycleAndPrivacyPostgresTests`) | Yes | PR Queued | Local QA Passed | `SecurityTests` `2049/2049`, `ArchitectureTests` `43/43`, `M5` PG `66` queued in CI |
+| `T16` | Auth/session bugfix (`SupabaseIdentityServiceCollectionExtensions` `isDevelopment` fix) | Yes | Yes | Yes | PR `#836` (`86cd415`); fixes `AllowLoopbackQaIssuer` propagation |
+| `T17` | Session verification & self-revocation (`AccountSessionRuntimeExtensions`: `/api/v1/account/sessions/current`, `/revoke`) | Yes | Yes | Yes | PR `#836` (`86cd415`); uses `IProviderCurrentSessionReader` + `PostgresAuthorityRegistry.ApplySessionAsync` |
+| `T18` | Account owner lifecycle opt-in wiring (`AccountLifecycleRuntimeExtensions`: `/api/v1/account/lifecycle`) | Yes | Yes | Yes | PR `#836` (`86cd415`); reuses `LiveAccountOwnerLifecycleAuthority` + `ActiveAccountOwnerFilter` |
+| `T19` | Real-DB module lifecycle runtime (`PostgresModuleLifecycleRuntimeStore` + `/api/v1/account/modules/*`) | Yes | Yes | Yes | PR `#836` (`86cd415`); `IOfflineModuleDeactivationStore` + receipts/audit + owner standing check |
+| `T20` | Profile privacy runtime (`AccountPrivacyAndLocationRuntimeExtensions` + `UserPrivacySettingsRepository` outer-tx reuse) | Yes | Yes | Yes | PR `#836` (`86cd415`); active standing + `andril.subject`/`andril.account` RLS |
+| `T21` | Profile location runtime & additional photos safety boundary | Yes | Yes | Yes | PR `#836` (`86cd415`); `ITrustedProfileTransactionExecutor` + RLS; additional photos fail-closed `503` without approved storage |
+| `T22` | Workstream C integrated acceptance (`SecurityTests`, `ArchitectureTests`, `WorkstreamCLifecycleAndPrivacyPostgresTests`) | Yes | Yes | Yes | PR `#836` (`bca542a` -> `86cd415`), 8/8 PR checks (`M2 143/143`, `M5 257/257`) + 5/5 post-merge CI green |
 
 ### Workstream D — Wallet, Payments & Premium (`T23 .. T30`)
 
-- `T23..T30`: Queued immediately after Workstream C merge. Key audited items: `Phase04FinancialStore` reconciliation, wallet balance/ledger, server payment event idempotency/reconciliation, `premium_coverages` / `premium_entitlements` parity, subscription lifecycle & gifting/transfers (preserving genuine unresolved commercial/PSP credential boundaries).
+| Task | Scope | Impl | Merged | Verified | Notes |
+| --- | --- | --- | --- | --- | --- |
+| `T23` | Wallet, ledger & canonical entitlement account resolution (`EntitlementService` + `IWalletAccountResolver`) | Yes | PR Queued | Local QA Passed | Fixes `EntitlementService.GetMyEntitlementAsync` (`sub` vs `accountId` mismatch) while keeping 3-arg compatibility |
+| `T24` | Economy runtime composition (`EconomyRuntimeExtensions`: `AddVerifiedEconomyRuntime` / `MapVerifiedEconomyRuntime`) | Yes | PR Queued | Local QA Passed | Opt-in via `Economy:Runtime:Enabled`; reuses `LiveFinancialAuthority`, `ApprovedFinancialCatalogue`, `Phase04FinancialStore` |
+| `T25` | Payment adapter fail-closed safety (`FailClosedPhase04PaymentAdapter` + `Phase04Purchases`) | Yes | PR Queued | Local QA Passed | Rejects synthetic tokens (`psp_provider_contract` -> `503`) unless real external PSP adapter provided |
+| `T26` | Premium entitlement & active coverage alignment (`PostgresEntitlementRepository` outer-tx reuse + `/api/v1/economy/entitlements/me`) | Yes | PR Queued | Local QA Passed | Reconciles `premium_coverages` + `premium_entitlements` without exposing internal `AccountId` |
+| `T27` | Module gifting & transfer ledger integrity (`Phase04FinancialStore.SettleAsync`) | Yes | PR Queued | Local QA Passed | Gifts debit sender without crediting spendable recipient coins; lock-ordered transfers prevent deadlocks |
+| `T28` | OpenAPI contract parity (`contracts/openapi/andril-api.v1.yaml` + `Program.cs`) | Yes | PR Queued | Local QA Passed | Documents `/api/v1/economy/entitlements/me` & Phase04 routes; unconfigured startup unchanged |
+| `T29` | Workstream D security & PostgreSQL concurrency/refund reconciliation tests (`EconomyRuntimeCompositionTests`, `WorkstreamDEconomyRuntimePostgresTests`) | Yes | PR Queued | Pending CI PG | `SecurityTests 2053/2053`, `ArchitectureTests 43/43`, `Economy Unit 215/215`, `M5` PG `68` queued in CI |
+| `T30` | Workstream D PR publication, merge, post-merge CI & consolidated 30-task completion report | In Progress | No | No | Publication queued now |
+
+---
+
+## Retained External & Business Blockers (Not Fabricated)
+
+1. **`B02-T02` (Governance Blocker):** `Develop` branch protection/ruleset configuration remains external repository administration outside authorized automated code changes.
+2. **External PSP Webhook Secrets / Store Billing Credentials:** No production Stripe, Apple App Store, or Google Play webhook secret/signing key is configured in repo; `FailClosedPhase04PaymentAdapter`, `IApprovedUpgradeBilling`, and `IApprovedRenewalEvidence` fail closed (`503`) outside Development/QA fixtures.
+3. **Unresolved Commercial Refund & Media Storage Contracts:** No invented coin-clawback or recipient-recovery policy for refunded/chargeback gift purchases (`ReconciliationRequired` routes safely to review), and `AdditionalProfilePhotos` / Gallery private object storage remain fail-closed (`503` / `DenyAll`) without approved Supabase bucket configuration.
+
+---
+
+## Proposed Next 30 Tasks (Batch 03 Planning — Not Started)
+
+1. Production PSP webhook verification & idempotency adapters (Stripe / Apple StoreKit 2 / Google Play Billing) + commercial refund-clawback policy finalization.
+2. Approved Supabase Storage object adapters for `ProfilePhotos`, `AdditionalProfilePhotos`, `GalleryPrivateObjects`, and `MapPrivateMedia`.
+3. `B02-T02` repository branch protection/ruleset rollout + post-merge workflow automation checks.
+4. Learning classroom/assignment/mentorship runtime hardening, Social matching/discovery real-DB runtime composition, and Groups/Chat SignalR production persistence wiring.
 
 ---
 

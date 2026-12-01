@@ -327,7 +327,7 @@ public sealed class Phase04FinancialPostgresTests
         Assert.Equal(HttpStatusCode.ServiceUnavailable, (await client.PostAsJsonAsync("/api/v1/economy/premium/upgrade-quotes", new { fullPlan = "full-monthly" })).StatusCode);
     }
 
-    private sealed class Fixture : IAsyncDisposable
+    internal sealed class Fixture : IAsyncDisposable
     {
         internal LocalAccountDatabase Local = null!; internal string Connection = "";
         internal Guid A, B, SubjectA = Guid.NewGuid(), SubjectB = Guid.NewGuid(), ProfileA = Guid.NewGuid(), ProfileB = Guid.NewGuid();
@@ -363,7 +363,7 @@ public sealed class Phase04FinancialPostgresTests
     }
     // All authority/provider/billing adapters below are isolated TEST fixtures.
     // No real relationship, payment signature, proration or notification is asserted.
-    private sealed class FixtureAuthority(Fixture f) : IPhase04FinancialAuthority
+    internal sealed class FixtureAuthority(Fixture f) : IPhase04FinancialAuthority
     {
         internal string? Denial; internal bool Self, RevokeAtFinalCheck; internal long Limit = 100;
         public Task<SettlementPermission> BindSettlementAsync(ModuleSettlementRequest r, DbConnection c, DbTransaction t, CancellationToken token)
@@ -371,11 +371,11 @@ public sealed class Phase04FinancialPostgresTests
         public Task RequireCurrentAsync(DbConnection c, DbTransaction t, CancellationToken token) { if (RevokeAtFinalCheck) throw new FinancialContractException("stale"); return Task.CompletedTask; }
         public Task RequirePurchaseAsync(Guid account, bool userInitiated, DbConnection c, DbTransaction t, CancellationToken token) { if (account != f.A && account != f.B) throw new FinancialContractException("owner"); return Task.CompletedTask; }
     }
-    private sealed class FixtureAdapter : IPhase04PaymentAdapter
+    internal sealed class FixtureAdapter : IPhase04PaymentAdapter
     { public string Provider => "isolated-fixture"; internal VerifiedPaymentEvent? Event; public Task<VerifiedPaymentEvent> VerifyAsync(string e, CancellationToken token) => Task.FromResult(Event ?? throw new FinancialContractException("unverified")); }
-    private sealed class FixtureCatalogue : IApprovedFinancialCatalogue
+    internal sealed class FixtureCatalogue : IApprovedFinancialCatalogue
     { public ApprovedProduct RequireProduct(string p) { if (p == "fixture-coins") return new(p, "USD", 100, 100, null, "nonproduction"); var plan = PremiumReferenceCatalogue.Find(p); return new(p, "USD", plan.UsdMinorUnits, 0, p, "M2-reference-test-only"); } }
-    private sealed class FixtureClock : TimeProvider
+    internal sealed class FixtureClock : TimeProvider
     { private DateTimeOffset now = new(2026, 11, 29, 0, 0, 0, TimeSpan.Zero); public override DateTimeOffset GetUtcNow() => now; internal void Advance(TimeSpan amount) => now += amount; }
     private sealed class FixtureBilling : IApprovedUpgradeBilling
     {

@@ -1792,3 +1792,117 @@ paths:
           description: Profile missing.
         '503':
           $ref: '#/components/responses/AccountUnavailable'
+  /api/v1/economy/entitlements/me:
+    get:
+      summary: Read canonical authenticated account premium entitlement and coverages (opt-in runtime)
+      operationId: economyEntitlementsMe
+      description: >-
+        Opt-in runtime route gated by Economy:Runtime:Enabled. Resolves canonical account
+        via IWalletAccountResolver (never trusting Supabase sub as accountId), checks
+        LiveFinancialAuthority and premium_coverages alongside premium_entitlements, and
+        returns no-store projection without disclosing internal account IDs.
+      responses:
+        '200':
+          description: Entitlement status returned cleanly (no-store).
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/EmailConfirmationRequired'
+        '503':
+          $ref: '#/components/responses/AccountUnavailable'
+  /api/v1/economy/wallet:
+    get:
+      summary: Read verified coin wallet balance (opt-in financial runtime)
+      operationId: economyWalletGet
+      responses:
+        '200':
+          description: Wallet coin balance returned cleanly (no-store).
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/EmailConfirmationRequired'
+        '503':
+          $ref: '#/components/responses/AccountUnavailable'
+  /api/v1/economy/wallet/history:
+    get:
+      summary: Read paginated coin ledger transactions (opt-in financial runtime)
+      operationId: economyWalletHistory
+      responses:
+        '200':
+          description: Ledger receipts returned cleanly (no-store).
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/EmailConfirmationRequired'
+        '503':
+          $ref: '#/components/responses/AccountUnavailable'
+  /api/v1/economy/purchases:
+    get:
+      summary: List verified purchase receipts (opt-in financial runtime)
+      operationId: economyPurchasesList
+      responses:
+        '200':
+          description: Purchase receipts returned cleanly.
+    post:
+      summary: Create pending idempotent purchase order from approved catalogue (opt-in financial runtime)
+      operationId: economyPurchasesCreate
+      description: >-
+        Requires live financial authority; payment confirmation fails closed (503) unless
+        an explicit verified external PSP adapter is supplied.
+      responses:
+        '200':
+          description: Pending purchase receipt created cleanly.
+        '409':
+          description: Idempotency conflict or coverage overlap.
+        '503':
+          description: Financial authority or PSP provider adapter unavailable.
+  /api/v1/economy/modules/{module}/gifts:
+    post:
+      summary: Send virtual gift from sender coin balance inside module boundary without crediting recipient spendable coins (opt-in financial runtime)
+      operationId: economyModuleGiftSend
+      parameters:
+        - name: module
+          in: path
+          required: true
+          schema:
+            type: string
+            enum: [learning, hobbies, social]
+      responses:
+        '200':
+          description: Gift debited cleanly without minting recipient coins.
+        '409':
+          description: Insufficient balance or idempotency conflict.
+        '503':
+          description: Financial authority unavailable.
+  /api/v1/economy/modules/{module}/transfers:
+    post:
+      summary: Execute module-scoped coin transfer under LiveFinancialAuthority (opt-in financial runtime)
+      operationId: economyModuleTransferSend
+      parameters:
+        - name: module
+          in: path
+          required: true
+          schema:
+            type: string
+            enum: [learning, hobbies, social]
+      responses:
+        '200':
+          description: Atomic transfer settled cleanly.
+        '409':
+          description: Insufficient balance or idempotency conflict.
+        '503':
+          description: Financial authority unavailable.
+  /api/v1/economy/premium:
+    get:
+      summary: Read active non-revoked premium coverages (opt-in financial runtime)
+      operationId: economyPremiumCoverageGet
+      responses:
+        '200':
+          description: Active premium coverages returned cleanly.
+  /api/v1/economy/premium/catalogue:
+    get:
+      summary: Read reference premium pricing catalogue (opt-in financial runtime)
+      operationId: economyPremiumCatalogueGet
+      responses:
+        '200':
+          description: Reference M2 plans returned cleanly (does not grant entitlement).

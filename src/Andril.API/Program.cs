@@ -37,6 +37,7 @@ builder.Services.AddVerifiedHobbiesMap(builder.Configuration);
 builder.Services.AddVerifiedAccountSessions(builder.Configuration);
 builder.Services.AddVerifiedAccountLifecycle(builder.Configuration);
 builder.Services.AddVerifiedAccountPrivacyAndLocations(builder.Configuration);
+builder.Services.AddVerifiedEconomyRuntime(builder.Configuration, builder.Environment.IsDevelopment());
 builder.Services.AddNotifications();
 builder.Services.AddSupabaseIdentityVerification(builder.Configuration, builder.Environment.IsDevelopment());
 builder.Services.AddSocialQuestionnaireServices();
@@ -119,6 +120,7 @@ app.MapVerifiedHobbiesMap();
 app.MapVerifiedAccountSessions();
 app.MapVerifiedAccountLifecycle();
 app.MapVerifiedAccountPrivacyAndLocations();
+app.MapVerifiedEconomyRuntime();
 app.MapGet("/health", () => Results.Ok(new { status = "ok" }))
    .WithName("HealthCheck")
    .AllowAnonymous();
