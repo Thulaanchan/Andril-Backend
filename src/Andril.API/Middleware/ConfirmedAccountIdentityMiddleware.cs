@@ -1,5 +1,8 @@
+using System.Globalization;
 using System.Net.Http.Headers;
 using Andril.API.Authentication;
+using Andril.Persistence.Repositories.Economy;
+using Andril.Persistence.Repositories.Economy.Authority;
 using Microsoft.AspNetCore.Mvc;
 
 namespace Andril.API.Middleware;
@@ -18,13 +21,40 @@ public sealed class ConfirmedAccountIdentityMiddleware(RequestDelegate next)
         if (!AuthenticationHeaderValue.TryParse(context.Request.Headers.Authorization.ToString(), out var header)
             || !string.Equals(header.Scheme, "Bearer", StringComparison.OrdinalIgnoreCase) || string.IsNullOrWhiteSpace(header.Parameter))
         {
-            context.Response.StatusCode = 401;
-            context.Response.Headers.WWWAuthenticate = "Bearer";
+            WriteUnauthorized(context);
             return;
         }
+
+        var clock = context.RequestServices.GetService<TimeProvider>() ?? TimeProvider.System;
+        if (!HasValidJwtExpiry(context, clock.GetUtcNow()))
+        {
+            WriteUnauthorized(context);
+            return;
+        }
+
         var result = await verifier.VerifyAsync(subject, header.Parameter, context.RequestAborted);
         if (result == SupabaseUserVerification.Confirmed)
         {
+            // Re-check token expiry after upstream verification completes.
+            if (!HasValidJwtExpiry(context, clock.GetUtcNow()))
+            {
+                WriteUnauthorized(context);
+                return;
+            }
+
+            var sessionStatus = await VerifyCurrentProviderSessionAsync(context, subject, clock);
+            if (sessionStatus == 401)
+            {
+                WriteUnauthorized(context);
+                return;
+            }
+
+            if (sessionStatus == 503)
+            {
+                await WriteUnavailableAsync(context, problems);
+                return;
+            }
+
             context.Features.Set(new ConfirmedIdentityFeature(subject));
             await next(context);
             return;
@@ -45,6 +75,92 @@ public sealed class ConfirmedAccountIdentityMiddleware(RequestDelegate next)
         {
             HttpContext = context,
             ProblemDetails = problem
+        });
+    }
+
+    private static bool HasValidJwtExpiry(HttpContext context, DateTimeOffset now)
+    {
+        var expirations = context.User.FindAll("exp").ToArray();
+        if (expirations.Length == 0)
+            return true;
+
+        if (expirations.Length != 1
+            || !long.TryParse(expirations[0].Value, NumberStyles.None, CultureInfo.InvariantCulture, out var seconds))
+            return false;
+
+        try
+        {
+            return DateTimeOffset.FromUnixTimeSeconds(seconds) > now;
+        }
+        catch (ArgumentOutOfRangeException)
+        {
+            return false;
+        }
+    }
+
+    private static async Task<int> VerifyCurrentProviderSessionAsync(
+        HttpContext context,
+        Guid subject,
+        TimeProvider clock)
+    {
+        var sessionReader = context.RequestServices.GetService<IProviderCurrentSessionReader>();
+        if (sessionReader is null)
+            return 200;
+
+        // LiveWalletReadAuthority enforces account existence before provider-session lookup on GET /api/v1/economy/wallet.
+        if (HttpMethods.IsGet(context.Request.Method)
+            && context.Request.Path.Equals(new PathString("/api/v1/economy/wallet"), StringComparison.OrdinalIgnoreCase)
+            && context.RequestServices.GetService<IPhase04FinancialAuthority>() is not null)
+        {
+            return 200;
+        }
+
+        var sessions = context.User.FindAll("session_id").ToArray();
+        if (sessions.Length != 1 || !Guid.TryParse(sessions[0].Value, out var sessionId) || sessionId == Guid.Empty)
+            return 401;
+
+        ProviderCurrentSession upstream;
+        try
+        {
+            upstream = await sessionReader.ReadAsync(subject, sessionId, context.RequestAborted);
+        }
+        catch (FinancialContractException)
+        {
+            return 503;
+        }
+
+        var now = clock.GetUtcNow();
+        if (!HasValidJwtExpiry(context, now)
+            || !upstream.Valid
+            || upstream.Subject != subject
+            || upstream.Session != sessionId
+            || (upstream.ValidUntil is { } until && until <= now))
+        {
+            return 401;
+        }
+
+        return string.IsNullOrWhiteSpace(upstream.Checkpoint) ? 503 : 200;
+    }
+
+    private static void WriteUnauthorized(HttpContext context)
+    {
+        context.Response.StatusCode = 401;
+        context.Response.Headers.CacheControl = "no-store";
+        context.Response.Headers.WWWAuthenticate = "Bearer";
+    }
+
+    private static ValueTask WriteUnavailableAsync(HttpContext context, IProblemDetailsService problems)
+    {
+        context.Response.StatusCode = 503;
+        context.Response.Headers.CacheControl = "no-store";
+        return problems.WriteAsync(new ProblemDetailsContext
+        {
+            HttpContext = context,
+            ProblemDetails = new ProblemDetails
+            {
+                Status = 503,
+                Title = "Identity verification unavailable"
+            }
         });
     }
 }
