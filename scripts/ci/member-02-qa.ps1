@@ -364,8 +364,16 @@ function Invoke-GitleaksQa {
                 $result.missingDispositions, $result.currentSource)
             $failed = $failed -or ($result.status -ne 'passed')
         }
+        $global:LASTEXITCODE = 0
         & "$PSScriptRoot/Test-Member02GitleaksQa.ps1"
+        $verifierSucceeded = $?
+        $verifierNativeExit = $LASTEXITCODE
         if ($failed) { throw 'Secret scanning failed. See the redacted reports.' }
+        if (!$verifierSucceeded) { throw 'Gitleaks verifier execution failed.' }
+        if ($verifierNativeExit -notin 0, 128, -1) {
+            throw "Unexpected native exit code during Gitleaks verifier: $verifierNativeExit."
+        }
+        $global:LASTEXITCODE = 0
     } catch {
         Add-Detail '- Gitleaks gate failed.'
         throw 'Gitleaks verification did not complete successfully.'
