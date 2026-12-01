@@ -663,7 +663,7 @@ public sealed class CallDevelopmentTests
     }
 
     [Fact]
-    public async Task CommunicationAuthorizationAdapter_AuthorizeServerCleanupAsync_TerminalCallWithServerClaim_ReturnsTrue()
+    public async Task CommunicationAuthorizationAdapter_AuthorizeServerCleanupAsync_TerminalCallWithServerAuthority_ReturnsTrue()
     {
         using var f = await CallDevelopmentFixture.CreateAsync(ChatModule.Social);
         var callId = await f.ConnectingAsync();
@@ -672,10 +672,7 @@ public sealed class CallDevelopmentTests
         // Simulate ended call with CleanupPending = true
         f.Repository.Calls[callId] = f.Repository.Calls[callId] with { CleanupPending = true };
 
-        var serverContext = new DefaultHttpContext();
-        serverContext.User = new ClaimsPrincipal(new ClaimsIdentity([
-            new Claim("scope", "server_cleanup")
-        ], "TestServerAuth"));
+        var serverAuth = new TestServerExecutionAuthority(isAuthorized: true);
 
         var adapter = new CommunicationAuthorizationAdapter(
             new TestCurrentUser(f.A),
@@ -686,16 +683,17 @@ public sealed class CallDevelopmentTests
             groupsDbOptions: null,
             clock: f.Chat.Time,
             sessionReader: null,
-            httpContextAccessor: new TestHttpContextAccessor(serverContext),
+            httpContextAccessor: null,
             callRepository: f.Repository,
-            callAuthority: f.Grants);
+            callAuthority: f.Grants,
+            serverAuthority: serverAuth);
 
         var authorized = await adapter.AuthorizeServerCleanupAsync(f.Module, Conversation, callId);
         Assert.True(authorized);
     }
 
     [Fact]
-    public async Task CommunicationAuthorizationAdapter_AuthorizeServerCleanupAsync_FailedCallWithServerRole_ReturnsTrue()
+    public async Task CommunicationAuthorizationAdapter_AuthorizeServerCleanupAsync_FailedCallWithServerAuthority_ReturnsTrue()
     {
         using var f = await CallDevelopmentFixture.CreateAsync(ChatModule.Social);
         var callId = await f.RingAsync();
@@ -707,10 +705,7 @@ public sealed class CallDevelopmentTests
         Assert.Equal(CallStatus.Failed, f.Repository.Calls[callId].Status);
         Assert.True(f.Repository.Calls[callId].CleanupPending);
 
-        var serverContext = new DefaultHttpContext();
-        serverContext.User = new ClaimsPrincipal(new ClaimsIdentity([
-            new Claim(ClaimTypes.Role, "Server")
-        ], "TestServerAuth"));
+        var serverAuth = new TestServerExecutionAuthority(isAuthorized: true);
 
         var adapter = new CommunicationAuthorizationAdapter(
             new TestCurrentUser(f.A),
@@ -721,9 +716,10 @@ public sealed class CallDevelopmentTests
             groupsDbOptions: null,
             clock: f.Chat.Time,
             sessionReader: null,
-            httpContextAccessor: new TestHttpContextAccessor(serverContext),
+            httpContextAccessor: null,
             callRepository: f.Repository,
-            callAuthority: f.Grants);
+            callAuthority: f.Grants,
+            serverAuthority: serverAuth);
 
         var authorized = await adapter.AuthorizeServerCleanupAsync(f.Module, Conversation, callId);
         Assert.True(authorized);
@@ -773,10 +769,7 @@ public sealed class CallDevelopmentTests
         }
         f.Repository.Calls[callId] = f.Repository.Calls[callId] with { CleanupPending = cleanupPending };
 
-        var serverContext = new DefaultHttpContext();
-        serverContext.User = new ClaimsPrincipal(new ClaimsIdentity([
-            new Claim("scope", "server_cleanup")
-        ], "TestServerAuth"));
+        var serverAuth = new TestServerExecutionAuthority(isAuthorized: true);
 
         var adapter = new CommunicationAuthorizationAdapter(
             new TestCurrentUser(f.A),
@@ -787,9 +780,10 @@ public sealed class CallDevelopmentTests
             groupsDbOptions: null,
             clock: f.Chat.Time,
             sessionReader: null,
-            httpContextAccessor: new TestHttpContextAccessor(serverContext),
+            httpContextAccessor: null,
             callRepository: f.Repository,
-            callAuthority: f.Grants);
+            callAuthority: f.Grants,
+            serverAuthority: serverAuth);
 
         var authorized = await adapter.AuthorizeServerCleanupAsync(f.Module, Conversation, callId);
         Assert.False(authorized);
@@ -803,8 +797,7 @@ public sealed class CallDevelopmentTests
         await f.Calls.EndCallAsync(f.A, f.Module, callId);
         f.Repository.Calls[callId] = f.Repository.Calls[callId] with { CleanupPending = true };
 
-        var serverContext = new DefaultHttpContext();
-        serverContext.User = new ClaimsPrincipal(new ClaimsIdentity([new Claim("scope", "server_cleanup")], "Test"));
+        var serverAuth = new TestServerExecutionAuthority(isAuthorized: true);
 
         var adapter = new CommunicationAuthorizationAdapter(
             new TestCurrentUser(f.A),
@@ -815,9 +808,10 @@ public sealed class CallDevelopmentTests
             groupsDbOptions: null,
             clock: f.Chat.Time,
             sessionReader: null,
-            httpContextAccessor: new TestHttpContextAccessor(serverContext),
+            httpContextAccessor: null,
             callRepository: f.Repository,
-            callAuthority: f.Grants);
+            callAuthority: f.Grants,
+            serverAuthority: serverAuth);
 
         // Non-existent call ID
         Assert.False(await adapter.AuthorizeServerCleanupAsync(f.Module, Conversation, Guid.NewGuid()));
