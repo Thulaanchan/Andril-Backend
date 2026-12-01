@@ -28,7 +28,7 @@ function Test-QaPositiveInteger($Value) {
 
 function Read-QaHistoryDispositions([string]$Path, [switch]$RequireComplete) {
     # Exact complete-record authorization: thirteen unchanged FIX03/SEC01 records,
-    # four existing Catalogue occurrences and two STEP54 M6-authorized historical occurrences.
+    # five non-STEP54 Catalogue occurrences (including this PUB-06 record) and two STEP54 dispositions.
     # New fingerprints require independent M2 reviewer acceptance before merge.
     # Canonical field order is $fields below, LF-separated UTF-8.
     # All metadata, including evidence, introducing commit and decision, is pinned.
@@ -50,6 +50,7 @@ function Read-QaHistoryDispositions([string]$Path, [switch]$RequireComplete) {
         'f8f30f25cbb2501760d51e3b2a4941b9a4b45b2b:contracts/flutter/learning_catalogue_v1.g.dart:generic-api-key:2' = 'ae62624ebdb49136bc2baa79d942539bffc358a66b1f665751729fde9a6edce1'
         '3238d4d28fc51eaebc9ba56443fe1d2e2abfb661:contracts/flutter/learning_catalogue_v1.g.dart:generic-api-key:2' = 'c6385cb8f41b6c6494c90964c387ad2f863e73c38e55f481c9e6e07d099d202d'
         '078e26a4fcd3185d9e0cbbd70cbb023b85ef76d2:contracts/flutter/learning_catalogue_v1.g.dart:generic-api-key:2' = '149fb6a892c9eaebafeef5810cf40b788788405baa231c889a6dee88928eff7a'
+        '0fca296724e42f3cfb2be04835746ac296a9acfe:contracts/flutter/learning_catalogue_v1.g.dart:generic-api-key:2' = '8d9528a0406660aae337a4bc3e6498aeffc87e2eeee13a7bdb288881a1b94941'
         '9e66a1876e100c5d0c96544ec247401aea29f75e:contracts/flutter/learning_catalogue_v1.g.dart:generic-api-key:2' = 'fff60372a5dc978263152dd6c18b72b3926b384f40f89ac87a6f1e741b46f19c'
         '07bd7c48bd2753b16460696a1505eea0a0bd1a4f:tests/Andril.SecurityTests/Groups/GroupMembershipControllerTests.cs:generic-api-key:487' = '126bc15653ac7978cd3ff5a1d3d487250ba6e7a7fce473757ccc633f27b1e432'
     }
