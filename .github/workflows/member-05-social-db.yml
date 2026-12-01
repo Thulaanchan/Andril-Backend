@@ -2,7 +2,7 @@ name: ANDRIL Member-05 Social PostgreSQL
 
 on:
   push:
-    branches: [Member-5]
+    branches: [Develop]
   pull_request:
     branches: [Develop]
 
@@ -16,6 +16,13 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+      - name: Cache NuGet packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.nuget/packages
+          key: nuget-m5-${{ runner.os }}-${{ hashFiles('**/*.csproj') }}
+          restore-keys: |
+            nuget-m5-${{ runner.os }}-
       - uses: actions/setup-dotnet@v4
         with:
           global-json-file: global.json
