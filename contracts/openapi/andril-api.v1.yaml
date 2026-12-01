@@ -68,8 +68,8 @@ components:
       properties:
         nextStep:
           type: string
-          enum: [initialize_account, complete_demographics, age_ineligible, review_policies, select_starter, profile_setup]
-          description: Derived on every read from server records. age_ineligible blocks progression. profile_setup remains the final step identifier even when Social setup is complete. Check onboardingComplete to distinguish those states.
+          enum: [initialize_account, complete_demographics, age_ineligible, review_policies, select_starter, profile_setup, activate_module, reactivate_module, create_private_profile, complete_module_setup, onboarding_complete, account_restricted]
+          description: Derived on every read from server records. age_ineligible and account_restricted block progression.
         progress:
           type: object
           additionalProperties: false
@@ -88,7 +88,7 @@ components:
               type: boolean
             privateProfileComplete:
               type: boolean
-              description: True only for approved Social-first completion from confirmed identity, initialized account, current Terms/Privacy, age 18+, explicit persisted opt-in, Social starter membership and an owner-scoped profile with a valid display name. Biography, photo, interests, preferences and questionnaire are optional. Learning and Hobbies remain false. This is never module-entry authorization.
+              description: True when the authenticated account meets current module-specific completion requirements for its active starter module (Learning setup + canonical profile, Hobbies C04 canonical profile, or Social 18+ opt-in profile).
         selectedModule:
           type: string
           nullable: true
@@ -97,14 +97,33 @@ components:
         blockingDependency:
           type: string
           nullable: true
-          enum: [private_profile_infrastructure, private_profile_missing, social_display_name, approved_profile_contract, null]
-          description: Null for an approved complete Social private profile; social_display_name indicates a missing or invalid stored Social name. A null dependency does not grant module entry. Other modules retain their existing dependencies.
+          enum: [private_profile_infrastructure, private_profile_missing, social_display_name, social_profile_visibility, hobbies_display_name, hobbies_profile_bio, hobbies_profile_visibility, learning_display_name, learning_profile_bio, learning_profile_visibility, learning_setup_incomplete, learning_setup_unavailable, account_standing_restricted, module_lifecycle_inactive, module_not_active, approved_profile_contract, null]
+          description: Null when the selected module satisfies current admission prerequisites and profile/setup evidence.
         onboardingComplete:
           type: boolean
-          description: True only when the authenticated Social starter currently meets all approved setup requirements, including private-profile completion. Learning and Hobbies remain false. This flag does not grant module access.
+          description: True when the authenticated user currently satisfies all approved onboarding, standing, and module-specific profile/setup requirements for selectedModule.
         moduleHomeAuthorized:
           type: boolean
-          enum: [false]
+          description: Server-authoritative module Home admission result; true only when verified identity, active owner standing, active module lifecycle, starter/age/policy prerequisites, canonical profile, and module-specific evidence all succeed.
+    ModuleHomeAdmissionResponse:
+      type: object
+      additionalProperties: false
+      required: [module, admitted, onboardingComplete, moduleHomeAuthorized, nextStep, blockingDependency]
+      properties:
+        module:
+          type: string
+          enum: [learning, hobbies, social]
+        admitted:
+          type: boolean
+        onboardingComplete:
+          type: boolean
+        moduleHomeAuthorized:
+          type: boolean
+        nextStep:
+          type: string
+        blockingDependency:
+          type: string
+          nullable: true
     StarterModuleSelection:
       type: object
       additionalProperties: false
@@ -779,25 +798,19 @@ paths:
   /api/v1/onboarding/status:
     get:
       operationId: getOnboardingStatus
-      summary: Read private onboarding progress and resume step
+      summary: Read private onboarding progress and three-module Home admission status
       description: >-
         Requires a validated JWT and live matching confirmed Supabase identity.
         Read-only; never initializes accounts or accepts client completion flags.
-        Sequence is account, demographics and age, current Terms/Privacy, starter,
-        private profile. Approved Social-first privateProfileComplete may be true when all
-        mandatory persisted evidence exists; optional biography, photo, interests, preferences
-        and questionnaire do not gate it. A completed Social setup reports onboardingComplete
-        true with nextStep profile_setup and blockingDependency null. Clients should show
-        setup complete with entry unavailable. moduleHomeAuthorized remains false.
-        Reuse this endpoint after login/restart and after successful progress writes.
-        Progress booleans describe stored prerequisites independently, not cumulative authorization.
-        Missing policy configuration returns 503 for initialized accounts. Uninitialized
-        accounts return initialize_account without requiring the policy catalog.
+        Evaluates account, demographics and age, current Terms/Privacy, starter,
+        owner standing, active module lifecycle, canonical profile, and module-specific
+        completion (Learning persisted setup skill + goal, Hobbies C04 profile, or Social
+        18+ opt-in profile). moduleHomeAuthorized is true only when all gates pass.
         All responses including errors have Cache-Control no-store. Account and onboarding
         routes share the existing per-subject request limit. No request body or account ID.
       responses:
         '200':
-          description: Server-derived status, including blocked age or missing profile infrastructure.
+          description: Server-derived status across onboarding prerequisites and three-module Home admission.
           headers:
             Cache-Control:
               schema:
@@ -809,7 +822,7 @@ paths:
                 $ref: '#/components/schemas/OnboardingStatus'
               examples:
                 socialOnboardingComplete:
-                  summary: Approved Social setup complete with module entry unavailable
+                  summary: Approved Social setup complete with authorized Home entry
                   value:
                     nextStep: profile_setup
                     progress:
@@ -822,7 +835,7 @@ paths:
                     selectedModule: social
                     blockingDependency: null
                     onboardingComplete: true
-                    moduleHomeAuthorized: false
+                    moduleHomeAuthorized: true
         '401':
           description: Missing/invalid JWT or mismatched/revoked Supabase identity. Bearer challenge; no completion information.
         '403':
@@ -831,6 +844,34 @@ paths:
           description: Subject rate limit exceeded; Retry-After header provided.
         '503':
           description: Identity verification, policy configuration, account database or trusted status dependency unavailable. No completion information.
+  /api/v1/onboarding/modules/{module}/admission:
+    get:
+      operationId: getModuleHomeAdmission
+      summary: Evaluate canonical Home admission for a specific module
+      parameters:
+        - { name: module, in: path, required: true, schema: { type: string, enum: [learning, hobbies, social] } }
+      responses:
+        '200':
+          description: Server-authoritative module Home admission decision (without internal account/profile identifiers).
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ModuleHomeAdmissionResponse'
+        '400':
+          description: Unsupported module name.
+        '401':
+          description: Missing/invalid JWT or mismatched/revoked Supabase identity.
+        '403':
+          description: Supabase identity is unconfirmed.
+        '429':
+          description: Subject rate limit exceeded; Retry-After header provided.
+        '503':
+          description: Trusted admission dependency unavailable.
   /api/v1/account/starter-module:
     get:
       operationId: getStarterModuleStatus
