@@ -41,10 +41,10 @@ function Confirm-Checkout {
     $tree = Run-Checked git @('-C',$repo,'rev-parse','HEAD^{tree}')
     if ($head -cne $env:GITHUB_SHA -or $head -cnotmatch '^[a-f0-9]{40}$' -or $tree -cnotmatch '^[a-f0-9]{40}$') { throw 'Wrong checkout.' }
     if ($env:GITHUB_EVENT_NAME -ceq 'push') {
-        if ($env:GITHUB_REF -cne 'refs/heads/Member-3') { throw 'Wrong candidate ref.' }
+        if ($env:GITHUB_REF -cnotin @('refs/heads/Develop', 'refs/heads/Member-3')) { throw 'Wrong candidate ref.' }
     } elseif ($env:GITHUB_EVENT_NAME -ceq 'pull_request') {
         $event = Get-Content -LiteralPath $env:GITHUB_EVENT_PATH -Raw | ConvertFrom-Json
-        if ($event.pull_request.head.repo.full_name -cne $env:GITHUB_REPOSITORY -or $event.pull_request.head.ref -cne 'Member-3' -or
+        if ($event.pull_request.head.repo.full_name -cne $env:GITHUB_REPOSITORY -or $event.pull_request.head.ref -cnotin @('Member-3', 'Member-5') -or
             $event.pull_request.base.ref -cne 'Develop' -or $env:GITHUB_REF -cnotmatch '^refs/pull/[1-9][0-9]*/merge$') {
             throw 'Wrong combined-tree ref.'
         }
@@ -235,7 +235,7 @@ try {
     Copy-Item -LiteralPath $inventory -Destination (Join-Path $out 'expected-identities.txt')
     $summary.stage = 'restore'
     $null = Run-Checked dotnet @('restore',$project,'--configfile',(Join-Path $PSScriptRoot 'NuGet.Member02.config'),
-        '--packages',(Join-Path $raw 'packages'),'--no-http-cache','--force','-p:NuGetAudit=true','-p:NuGetAuditMode=all',
+        '--no-http-cache','-p:NuGetAudit=true','-p:NuGetAuditMode=all',
         '-p:NuGetAuditLevel=low','-warnAsError:NU1900,NU1903,NU1904,NU1905')
     $summary.stage = 'release-build'
     $null = Run-Checked dotnet @('build',$project,'-c','Release','--no-restore')
