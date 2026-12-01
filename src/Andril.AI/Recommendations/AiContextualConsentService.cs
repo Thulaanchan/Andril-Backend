@@ -77,6 +77,20 @@ public sealed class AiContextualConsentService
         return result;
     }
 
+    public async Task<AiConsentResult> CheckCompletedResultAsync(AiConsentPendingReference pending, string content, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(pending);
+        var lifecycle = await ResolveAsync(pending.Reference, cancellationToken);
+        await _privacy.RequireSameActorSatisfiedAsync(pending.Reference.Operation.Actor, cancellationToken);
+        var digest = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(content)));
+        var result = await _repository.CheckCompletedResultAsync(pending, digest, cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
+        ValidateResult(result, pending.Reference, lifecycle, null, AiConsentOutcome.DisclosureVerified);
+        if (result.Outcome == AiConsentOutcome.DisclosureVerified &&
+            (result.Snapshot?.State != AiConsentState.Completed || result.Snapshot.AttemptId != pending.AttemptId)) throw Invalid();
+        return result;
+    }
+
     public async Task<AiConsentSystemResult> InvalidateFromSystemAsync(AiConsentSystemInvalidation evidence, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();

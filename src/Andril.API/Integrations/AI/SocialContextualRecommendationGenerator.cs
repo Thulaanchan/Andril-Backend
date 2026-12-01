@@ -37,6 +37,7 @@ public sealed class SocialContextualRecommendationGenerator : IAiContextualRecom
     private readonly IAiProviderDispatchBoundary _dispatchBoundary;
     private readonly IAiSafetyReviewGateway _safetyGateway;
     private readonly IAiPrivacyAcknowledgementRepository _acknowledgementRepository;
+    private readonly IAiPrivacyPolicyVersionSource? _policySource;
 
     public SocialContextualRecommendationGenerator(
         DbContextOptions<AccountsDbContext> accountsOptions,
@@ -46,7 +47,8 @@ public sealed class SocialContextualRecommendationGenerator : IAiContextualRecom
         IAiContextualConsentRepository consentRepository,
         IAiProviderDispatchBoundary dispatchBoundary,
         IAiSafetyReviewGateway safetyGateway,
-        IAiPrivacyAcknowledgementRepository acknowledgementRepository)
+        IAiPrivacyAcknowledgementRepository acknowledgementRepository,
+        IAiPrivacyPolicyVersionSource? policySource = null)
     {
         _accountsOptions = accountsOptions ?? throw new ArgumentNullException(nameof(accountsOptions));
         _socialOptions = socialOptions ?? throw new ArgumentNullException(nameof(socialOptions));
@@ -56,6 +58,7 @@ public sealed class SocialContextualRecommendationGenerator : IAiContextualRecom
         _dispatchBoundary = dispatchBoundary ?? throw new ArgumentNullException(nameof(dispatchBoundary));
         _safetyGateway = safetyGateway ?? throw new ArgumentNullException(nameof(safetyGateway));
         _acknowledgementRepository = acknowledgementRepository ?? throw new ArgumentNullException(nameof(acknowledgementRepository));
+        _policySource = policySource;
     }
 
     public SocialContextualRecommendationGenerator(
@@ -66,7 +69,8 @@ public sealed class SocialContextualRecommendationGenerator : IAiContextualRecom
         IAiProviderDispatchBoundary dispatchBoundary,
         IAiSafetyReviewGateway safetyGateway,
         IAiPrivacyAcknowledgementRepository acknowledgementRepository,
-        IAiConversationRepository? conversationRepository = null)
+        IAiConversationRepository? conversationRepository = null,
+        IAiPrivacyPolicyVersionSource? policySource = null)
         : this(
             accountsOptions,
             socialOptions,
@@ -75,7 +79,8 @@ public sealed class SocialContextualRecommendationGenerator : IAiContextualRecom
             consentRepository,
             dispatchBoundary,
             safetyGateway,
-            acknowledgementRepository)
+            acknowledgementRepository,
+            policySource)
     {
     }
 
@@ -100,6 +105,9 @@ public sealed class SocialContextualRecommendationGenerator : IAiContextualRecom
         {
             throw new UnauthorizedAccessException("Valid actor-bound canonical pending consent reference is required.");
         }
+
+        if (_policySource is null)
+            throw new UnauthorizedAccessException("Contextual AI policy authority is unavailable.");
 
         await using var accountsDb = new AccountsDbContext(_accountsOptions);
         await using var socialDb = new SocialDbContext(_socialOptions);
@@ -221,6 +229,10 @@ public sealed class SocialContextualRecommendationGenerator : IAiContextualRecom
         var opRef = pendingRef.Reference.Operation;
         var purpose = pendingRef.Reference.Purpose;
         AiConsentLifecycle? initialLifecycle = null;
+        // Canonical durable execution claim; a losing/replayed caller must never fail the winning attempt.
+        var claim = await _consentRepository.ClaimExecutionAsync(pendingRef, cancellationToken);
+        if (claim.Outcome != AiConsentOutcome.ExecutionClaimed)
+            throw new UnauthorizedAccessException("Contextual AI execution claim was denied or requires reconciliation.");
 
         try
         {
@@ -291,11 +303,15 @@ public sealed class SocialContextualRecommendationGenerator : IAiContextualRecom
                 cancellationToken);
 
             // M2 Acknowledgement Binding + M1 Provider Execution Dispatch Boundary (F03)
-            var ackRevision = await ResolveAcknowledgementRevisionAsync(actor, cancellationToken);
+            await RequireCurrentPendingAsync(pendingRef, cancellationToken);
+            var acknowledgement = await ResolveAcknowledgementAsync(actor, cancellationToken);
             AiProviderResponse? generatedResponse = null;
-            var dispatchBinding = new AiProviderDispatchBinding(actor, opRef.OperationId, ackRevision);
-            var receipt = await _dispatchBoundary!.DispatchAsync(dispatchBinding, async ct =>
+            var dispatchBinding = new AiProviderDispatchBinding(actor, opRef.OperationId, acknowledgement.Revision);
+            var receipt = await _dispatchBoundary!.DispatchContextualAsync(dispatchBinding, pendingRef, async ct =>
             {
+                await RequireCurrentPendingAsync(pendingRef, ct);
+                if (await ResolveAcknowledgementAsync(actor, ct) != acknowledgement)
+                    throw new UnauthorizedAccessException("AI acknowledgement changed before dispatch.");
                 generatedResponse = await _responseProvider.GenerateAsync(prompt, ct);
             }, cancellationToken);
 
@@ -350,12 +366,20 @@ public sealed class SocialContextualRecommendationGenerator : IAiContextualRecom
             await VerifySelfSafetyDecisionAsync(socialDb, actor.ModuleProfileId, "Generated response withheld by safety moderation policy.", cancellationToken);
 
             // Canonical attempt completion (F01, F02)
-            var completedResult = await _consentRepository.CompleteAttemptAsync(pendingRef, postLifecycle, cancellationToken);
+            if (await ResolveAcknowledgementAsync(actor, cancellationToken) != acknowledgement)
+                throw new UnauthorizedAccessException("AI acknowledgement changed; result withheld.");
+            var resultDigest = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(generatedResponse.Text)));
+            var completedResult = await _consentRepository.CompleteResultAsync(pendingRef, resultDigest, cancellationToken);
             if (completedResult.Outcome != AiConsentOutcome.Completed)
             {
                 throw new UnauthorizedAccessException("Consent completion could not be committed atomically; result withheld.");
             }
 
+            var disclosure = await _consentRepository.CheckCompletedResultAsync(pendingRef, resultDigest, cancellationToken);
+            if (disclosure.Outcome != AiConsentOutcome.DisclosureVerified ||
+                await ResolveAcknowledgementAsync(actor, cancellationToken) != acknowledgement)
+                throw new UnauthorizedAccessException("Contextual AI disclosure was denied; result withheld.");
+            cancellationToken.ThrowIfCancellationRequested();
             return generatedResponse.Text;
         }
         catch
@@ -365,21 +389,34 @@ public sealed class SocialContextualRecommendationGenerator : IAiContextualRecom
         }
     }
 
-    private async Task<AiAcknowledgementRevision> ResolveAcknowledgementRevisionAsync(
+    private async Task RequireCurrentPendingAsync(AiConsentPendingReference pending, CancellationToken token)
+    {
+        var lifecycle = await _consentRepository.ReadLifecycleAsync(pending.Reference.Operation, token);
+        if (lifecycle is null) throw new UnauthorizedAccessException("Contextual consent unavailable before dispatch.");
+        var result = await _consentRepository.CheckPendingAsync(pending, lifecycle, token);
+        token.ThrowIfCancellationRequested();
+        if (result.Outcome != AiConsentOutcome.ContinuationVerified ||
+            !AiContextualConsentPolicy.CanContinue(result.Snapshot, pending.Reference, result.Lifecycle,
+                pending.AttemptId, pending.ConsentRevision))
+            throw new UnauthorizedAccessException("Contextual consent revoked before dispatch.");
+    }
+
+    private async Task<AiAcknowledgementState> ResolveAcknowledgementAsync(
         AiAuthorizedActor actor,
         CancellationToken cancellationToken)
     {
+        var version = _policySource is null ? null : await _policySource.ReadCurrentVersionAsync(actor, cancellationToken);
         var ackResult = await _acknowledgementRepository.ReadAsync(actor, cancellationToken);
         if (ackResult.Outcome != AiAcknowledgementOutcome.Available ||
             ackResult.State is not { Acknowledged: true } state ||
-            string.IsNullOrWhiteSpace(state.PolicyVersion) ||
+            string.IsNullOrWhiteSpace(version) || state.PolicyVersion != version ||
             state.Revision.Generation == Guid.Empty ||
             state.Revision.Version <= 0)
         {
             throw new UnauthorizedAccessException("Verified M2 privacy acknowledgement evidence is required before AI provider dispatch.");
         }
 
-        return state.Revision;
+        return state;
     }
 
     private async Task AssessContentSafetyAsync(
