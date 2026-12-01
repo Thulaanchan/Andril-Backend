@@ -142,7 +142,10 @@
     "Andril.IntegrationTests.Database.FinancialAuthorityPostgresTests.MissingAuthoritiesExpiredRecordsAndDatabaseFailureNeverFabricateBalances",
     "Andril.IntegrationTests.Database.FinancialAuthorityPostgresTests.PrivilegedOrWriterCapableRuntimeConnectionsAreRejected",
     "Andril.IntegrationTests.Database.FinancialAuthorityPostgresTests.ProviderRevocationCommittedDuringAwaitIsObservedBeforeResponseRelease",
-    "Andril.IntegrationTests.Database.FinancialAuthorityPostgresTests.WritersRequireSeparateCapabilitiesAndKeepAuditAtomic"
+    "Andril.IntegrationTests.Database.FinancialAuthorityPostgresTests.WritersRequireSeparateCapabilitiesAndKeepAuditAtomic",
+    "Andril.IntegrationTests.Database.ThreeModuleHomeAdmissionPostgresTests.HobbiesC04HomeAdmission_RequiresStandingLifecycleAndProfileWithoutUnrelatedHobbiesActivity",
+    "Andril.IntegrationTests.Database.ThreeModuleHomeAdmissionPostgresTests.LearningHomeAdmission_RequiresActiveStandingLifecycleCatalogueSkillAndGoal",
+    "Andril.IntegrationTests.Database.ThreeModuleHomeAdmissionPostgresTests.SocialHomeAdmission_RequiresAdultAgeOptInPoliciesStandingLifecycleWithoutQuestionnaire"
   ],
   "offlineOnlySkips": [
     "Andril.IntegrationTests.Communication.Calls.LiveKitSandboxTests.D12ActualSandboxRoomTokensInspectionAndCleanup",

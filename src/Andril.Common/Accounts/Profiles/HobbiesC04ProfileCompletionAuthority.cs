@@ -41,6 +41,12 @@ public sealed class HobbiesC04ProfileCompletionAuthority(
     public ProfileCompletionStatus EvaluateProfile(
         PrivateModuleProfile? profile,
         bool lifecycleActive,
+        bool standingAllowsAccess) =>
+        EvaluateC04Profile(profile, lifecycleActive, standingAllowsAccess);
+
+    public static ProfileCompletionStatus EvaluateC04Profile(
+        PrivateModuleProfile? profile,
+        bool lifecycleActive,
         bool standingAllowsAccess)
     {
         if (!standingAllowsAccess)

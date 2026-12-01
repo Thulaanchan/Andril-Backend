@@ -61,7 +61,7 @@ public sealed class ControlledProfileCoordinationTests
         var complete = await Resume();
         Assert.Equal("onboarding_complete", complete.NextStep);
         Assert.True(complete.OnboardingComplete);
-        Assert.False(complete.ModuleHomeAuthorized);
+        Assert.True(complete.ModuleHomeAuthorized);
 
         purpose.DeniedOperation = PrivateProfileOperation.Read;
         await Assert.ThrowsAsync<OnboardingDependencyException>(Resume);
@@ -71,6 +71,7 @@ public sealed class ControlledProfileCoordinationTests
         var inactive = await Resume();
         Assert.Equal("reactivate_module", inactive.NextStep);
         Assert.False(inactive.OnboardingComplete);
+        Assert.False(inactive.ModuleHomeAuthorized);
         await using var owner = db.Open();
         Assert.Equal(profile.ProfileId, (await owner.PrivateProfiles.SingleAsync()).Id);
     }

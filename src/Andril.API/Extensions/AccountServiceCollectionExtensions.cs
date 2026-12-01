@@ -50,6 +50,9 @@ public static class AccountServiceCollectionExtensions
         services.TryAddScoped<IHobbiesC04ProfileCompletionAuthority, HobbiesC04ProfileCompletionAuthority>();
         services.TryAddScoped<ILearningProfileAdmissionAuthority, CanonicalLearningProfileAdmissionAuthority>();
         services.TryAddScoped<IHobbiesGalleryProfileAccessReader, AccountBackedHobbiesProfileAccessReader>();
+        services.TryAddScoped<Andril.Common.Accounts.Onboarding.IModuleHomeStandingAndLifecycleReader, PostgresModuleHomeStandingAndLifecycleReader>();
+        services.TryAddScoped<Andril.Common.Accounts.Onboarding.ILearningSetupCompletionReader, PostgresLearningSetupCompletionReader>();
+        services.TryAddScoped<Andril.Common.Accounts.Onboarding.IModuleHomeAdmissionService, Andril.Common.Accounts.Onboarding.ModuleHomeAdmissionService>();
         services.AddExceptionHandler<PrivateProfileExceptionHandler>();
         services.AddScoped<Andril.Common.Accounts.Onboarding.IOnboardingIdentity, Andril.API.Authentication.OnboardingIdentity>();
         services.AddScoped<Andril.Common.Accounts.Onboarding.IOnboardingStatusService, Andril.Common.Accounts.Onboarding.OnboardingStatusService>();

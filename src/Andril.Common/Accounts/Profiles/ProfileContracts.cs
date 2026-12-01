@@ -1,5 +1,7 @@
+using Andril.Common.Accounts.Onboarding;
 using Andril.Common.Accounts.StarterModules;
 using Andril.Common.Validators;
+using Andril.Shared.Authentication;
 using ModuleNames = Andril.Common.Accounts.StarterModules.StarterModules;
 
 namespace Andril.Common.Accounts.Profiles;
@@ -69,7 +71,11 @@ public interface IPrivateProfileCompletionReader
     Task<ProfileCompletionStatus> ReadAsync(string module, CancellationToken cancellationToken = default);
 }
 
-public sealed class PrivateProfileCompletionReader(IPrivateProfileService profiles) : IPrivateProfileCompletionReader
+public sealed class PrivateProfileCompletionReader(
+    IPrivateProfileService profiles,
+    ILearningSetupCompletionReader? learningSetup = null,
+    IAccountRepository? accounts = null,
+    ICurrentUser? currentUser = null) : IPrivateProfileCompletionReader
 {
     public async Task<ProfileCompletionStatus> ReadAsync(string module, CancellationToken cancellationToken = default)
     {
@@ -78,20 +84,82 @@ public sealed class PrivateProfileCompletionReader(IPrivateProfileService profil
         // within the profile repository transaction. Do not replace it with a raw profile lookup.
         try { profile = await profiles.GetAsync(module, cancellationToken); }
         catch (ProfileMissingException) { return new("private_profile_missing"); }
-        return Evaluate(module, profile);
+
+        var initial = Evaluate(module, profile);
+        if (module != ModuleNames.Learning || !initial.IsComplete)
+            return initial;
+
+        if (learningSetup is null || accounts is null || currentUser?.UserId is not Guid subject || subject == Guid.Empty)
+            return new("approved_profile_contract");
+
+        var account = await accounts.FindBySubjectAsync(subject, cancellationToken);
+        if (account is null || account.Id == Guid.Empty || account.SupabaseUserId != subject)
+            throw new ProfileAccessDeniedException();
+
+        return await learningSetup.EvaluateSetupAsync(account.Id, profile.ProfileId, cancellationToken);
     }
 
     internal static ProfileCompletionStatus Evaluate(string module, PrivateProfileDto profile)
     {
-        if (module == ModuleNames.Social)
+        if (profile.Module != module || profile.ProfileId == Guid.Empty) throw new ProfileAccessDeniedException();
+        return module switch
         {
-            if (profile.Module != module || profile.ProfileId == Guid.Empty) throw new ProfileAccessDeniedException();
-            // AND-M2-SOC-ONB-DEC-20261121-01: optional fields do not gate completion.
-            return PrivateProfileFieldValidator.TryNormalizeDisplayName(profile.DisplayName, out var normalized)
-                && normalized == profile.DisplayName
-                ? new(null, true) : new("social_display_name");
-        }
-        return new("approved_profile_contract");
+            ModuleNames.Social => string.Equals(profile.Visibility, "private", StringComparison.Ordinal)
+                && PrivateProfileFieldValidator.TryNormalizeDisplayName(profile.DisplayName, out var socialName)
+                && socialName == profile.DisplayName
+                ? new(null, true) : new("social_display_name"),
+            ModuleNames.Hobbies => EvaluateHobbiesProfile(profile),
+            ModuleNames.Learning => EvaluateLearningProfile(profile),
+            _ => new("approved_profile_contract")
+        };
+    }
+
+    internal static ProfileCompletionStatus EvaluateHobbiesProfile(PrivateModuleProfile profile)
+    {
+        if (!string.Equals(profile.Visibility, "private", StringComparison.Ordinal))
+            return new("hobbies_profile_visibility");
+        if (!PrivateProfileFieldValidator.TryNormalizeDisplayName(profile.DisplayName, out var normalized)
+            || !string.Equals(normalized, profile.DisplayName, StringComparison.Ordinal))
+            return new("hobbies_display_name");
+        if (!PrivateProfileFieldValidator.IsValidBio(profile.Bio))
+            return new("hobbies_profile_bio");
+        return new(null, true);
+    }
+
+    internal static ProfileCompletionStatus EvaluateHobbiesProfile(PrivateProfileDto profile)
+    {
+        if (!string.Equals(profile.Visibility, "private", StringComparison.Ordinal))
+            return new("hobbies_profile_visibility");
+        if (!PrivateProfileFieldValidator.TryNormalizeDisplayName(profile.DisplayName, out var normalized)
+            || !string.Equals(normalized, profile.DisplayName, StringComparison.Ordinal))
+            return new("hobbies_display_name");
+        if (!PrivateProfileFieldValidator.IsValidBio(profile.Bio))
+            return new("hobbies_profile_bio");
+        return new(null, true);
+    }
+
+    internal static ProfileCompletionStatus EvaluateLearningProfile(PrivateModuleProfile profile)
+    {
+        if (!string.Equals(profile.Visibility, "private", StringComparison.Ordinal))
+            return new("learning_profile_visibility");
+        if (!PrivateProfileFieldValidator.TryNormalizeDisplayName(profile.DisplayName, out var normalized)
+            || !string.Equals(normalized, profile.DisplayName, StringComparison.Ordinal))
+            return new("learning_display_name");
+        if (!PrivateProfileFieldValidator.IsValidBio(profile.Bio))
+            return new("learning_profile_bio");
+        return new(null, true);
+    }
+
+    private static ProfileCompletionStatus EvaluateLearningProfile(PrivateProfileDto profile)
+    {
+        if (!string.Equals(profile.Visibility, "private", StringComparison.Ordinal))
+            return new("learning_profile_visibility");
+        if (!PrivateProfileFieldValidator.TryNormalizeDisplayName(profile.DisplayName, out var normalized)
+            || !string.Equals(normalized, profile.DisplayName, StringComparison.Ordinal))
+            return new("learning_display_name");
+        if (!PrivateProfileFieldValidator.IsValidBio(profile.Bio))
+            return new("learning_profile_bio");
+        return new(null, true);
     }
 }
 
