@@ -21,7 +21,9 @@ try {
     }
     function Assert-Result($Condition, [string]$Message) {
         if (!$Condition) { throw $Message }
+        $script:assertionCount++
     }
+    $script:assertionCount = 0
     $finding = @{
         Commit = $commit; File = $path; RuleID = $rule; StartLine = $entry.line; EndLine = $entry.endLine
         StartColumn = $entry.startColumn; EndColumn = $entry.endColumn; Fingerprint = $fingerprint; Secret = 'synthetic placeholder'
@@ -119,7 +121,7 @@ try {
            StartColumn = $_.startColumn; EndColumn = $_.endColumn; Fingerprint = $_.fingerprint }
     })
     Write-TestArray $approved $manifest
-    $allDispositions = Read-QaHistoryDispositions $manifest
+    $allDispositions = Read-QaHistoryDispositions $manifest -RequireComplete
     Write-TestArray $allFindings $report
     $result = Get-QaGitleaksResult git 42 $report $allDispositions
     Assert-Result ($result.status -ceq 'passed' -and $result.acceptedHistory -eq 19 -and $result.missingDispositions -eq 0) 'Nineteen exact records did not pass.'
@@ -127,6 +129,9 @@ try {
     Assert-Result ((Get-QaGitleaksResult git 42 $report $allDispositions).missingDispositions -eq 1) 'Missing expected occurrence was accepted.'
     Write-TestArray @($approved[0..17]) $manifest
     $incomplete = Read-QaHistoryDispositions $manifest
+    $invalid = $false
+    try { $null = Read-QaHistoryDispositions $manifest -RequireComplete } catch { $invalid = $true }
+    Assert-Result $invalid 'The mandatory gate accepted an incomplete manifest.'
     Write-TestArray $allFindings $report
     Assert-Result ((Get-QaGitleaksResult git 42 $report $incomplete).unresolvedHistory -eq 1) 'Missing expected disposition was accepted.'
     foreach ($record in (@($catalogue) + @($f01) + @($step54))) {
@@ -142,7 +147,51 @@ try {
             Assert-Result $invalid 'An additional fingerprint or unauthorized decision was accepted.'
         }
     }
-    Write-Host 'Gitleaks disposition verifier tests passed (existing cases plus exact nineteen-record authorization and Catalogue fingerprint controls).'
+    $repo = Join-Path $PSScriptRoot '../..'
+    $scope = Get-QaHistoryScope $repo HEAD $allDispositions
+    Assert-Result ($scope.expected.Count + $scope.outside.Length -eq $allDispositions.Count) 'HEAD scope lost dispositions.'
+    Assert-Result ($scope.logOptions -ceq "--full-history --diff-merges=first-parent $($scope.revision)") 'HEAD scan was not pinned.'
+    $headRecords = @($allFindings | Where-Object { $scope.expected.ContainsKey($_.Fingerprint) })
+    Write-TestArray $headRecords $report
+    Assert-Result ((Get-QaGitleaksResult git 42 $report $scope.expected).status -ceq 'passed') 'Derived HEAD inventory was rejected.'
+
+    # Reuse only safe metadata. Bind the F01/F04 shapes to actual fixture boundaries
+    # within this checkout so these controls do not require the historical objects.
+    $boundaries = @(& git -C $repo log --first-parent -3 --format=%H $scope.revision)
+    Assert-Result ($LASTEXITCODE -eq 0 -and $boundaries.Count -eq 3) 'Could not establish fixture boundaries.'
+    $fixtureDispositions = [Collections.Generic.Dictionary[string, object]]::new([StringComparer]::Ordinal)
+    $fixtureFindings = @()
+    for ($i = 0; $i -lt 2; $i++) {
+        $item = @{} + $allDispositions[(@($expectedF01[0], $expectedCatalogue[0])[$i])]
+        $item.commit = $boundaries[$i]
+        $item.fingerprint = '{0}:{1}:{2}:{3}' -f $item.commit, $item.path, $item.rule, $item.line
+        $fixtureDispositions.Add($item.fingerprint, $item)
+        $fixtureFindings += @{
+            Commit = $item.commit; File = $item.path; RuleID = $item.rule; StartLine = $item.line; EndLine = $item.endLine
+            StartColumn = $item.startColumn; EndColumn = $item.endColumn; Fingerprint = $item.fingerprint
+        }
+    }
+    $outsideScope = Get-QaHistoryScope $repo $boundaries[2] $fixtureDispositions
+    Assert-Result ($outsideScope.expected.Count -eq 0 -and $outsideScope.outside.Length -eq 2) 'F01/F04 fixture exclusions failed.'
+    Write-TestArray @() $report
+    Assert-Result ((Get-QaGitleaksResult git 0 $report $outsideScope.expected).status -ceq 'passed') 'Excluded occurrences counted as missing.'
+    $insideScope = Get-QaHistoryScope $repo $boundaries[0] $fixtureDispositions
+    Assert-Result ($insideScope.expected.Count -eq 2 -and $insideScope.outside.Length -eq 0) 'F01/F04 fixture inclusions failed.'
+    Write-TestArray $fixtureFindings $report
+    Assert-Result ((Get-QaGitleaksResult git 42 $report $insideScope.expected).status -ceq 'passed') 'In-scope F01/F04 fixtures were rejected.'
+    Assert-Result ((Get-QaGitleaksResult git 42 $report $outsideScope.expected).unresolvedHistory -eq 2) 'Unexpected authorized occurrences passed.'
+    Write-TestArray @($fixtureFindings[0]) $report
+    Assert-Result ((Get-QaGitleaksResult git 42 $report $insideScope.expected).missingDispositions -eq 1) 'Missing in-scope fixture passed.'
+    foreach ($case in @(
+        @{ Path = $repo; Revision = '--all' },
+        @{ Path = $repo; Revision = '0000000000000000000000000000000000000000' },
+        @{ Path = (Join-Path $testRoot 'missing-repository'); Revision = 'HEAD' }
+    )) {
+        $invalid = $false
+        try { $null = Get-QaHistoryScope $case.Path $case.Revision $fixtureDispositions } catch { $invalid = $true }
+        Assert-Result $invalid 'Invalid traversal or Git error was treated as exclusion.'
+    }
+    Write-Host "Gitleaks verifier passed $script:assertionCount assertions (existing, F01, STEP54 and traversal controls)."
 } finally {
     Remove-Item -LiteralPath $report, $manifest -ErrorAction SilentlyContinue
     [IO.Directory]::Delete($testRoot)
