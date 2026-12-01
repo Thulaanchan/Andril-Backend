@@ -539,9 +539,10 @@ public sealed class SocialContextualConsentRepositoryPostgresTests
 
         public async Task<bool> FencePendingAsync(SocialDbContext db, AiConsentReference reference, Guid attempt, CancellationToken token) =>
             await db.Database.ExecuteSqlInterpolatedAsync($"""
-                UPDATE andril_consent_fixture.admissions SET fenced = true
-                WHERE operation_id = {reference.Operation.OperationId} AND attempt_id = {attempt}
-                """, token) == 1;
+                INSERT INTO andril_consent_fixture.admissions (attempt_id, operation_id, fenced)
+                VALUES ({attempt}, {reference.Operation.OperationId}, true)
+                ON CONFLICT (operation_id) DO UPDATE SET attempt_id = {attempt}, fenced = true
+                """, token) >= 1;
 
         public Task<bool> VerifySystemEventAsync(SocialDbContext db, AiConsentSystemInvalidation evidence, CancellationToken token) =>
             HasEvent(db, evidence.Reference, evidence.EventId, "system", null, (int)evidence.Reason, token);
