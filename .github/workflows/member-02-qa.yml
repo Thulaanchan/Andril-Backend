@@ -2,7 +2,10 @@ name: ANDRIL Member-02 QA
 
 on:
   push:
-    branches: [Member-2]
+    branches: [Develop, Member-2]
+  pull_request:
+    branches: [Develop]
+    types: [opened, synchronize, reopened]
   workflow_dispatch:
 
 permissions:
@@ -14,7 +17,7 @@ defaults:
 
 jobs:
   offline:
-    if: github.ref == 'refs/heads/Member-2'
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'push' || (github.event.pull_request.head.repo.full_name == github.repository && (github.event.pull_request.head.ref == 'Member-2' || github.event.pull_request.head.ref == 'Member-5'))
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     env:
@@ -22,11 +25,19 @@ jobs:
     outputs:
       details: ${{ steps.details.outputs.details }}
     steps:
-      - name: Verify exact Member-2 ref
-        run: if ($env:GITHUB_REF -cne 'refs/heads/Member-2') { throw 'Unauthorized ref.' }
+      - name: Verify authorized event ref
+        run: |
+          if ($env:GITHUB_EVENT_NAME -ceq 'push' -and $env:GITHUB_REF -cnotin @('refs/heads/Develop', 'refs/heads/Member-2')) { throw 'Unauthorized push ref.' }
+          if ($env:GITHUB_EVENT_NAME -ceq 'pull_request' -and $env:GITHUB_REF -cnotmatch '^refs/pull/[1-9][0-9]*/merge$') { throw 'Unauthorized pull request ref.' }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: actions/cache@v4
+        with:
+          path: ~/.nuget/packages
+          key: nuget-m2-offline-${{ runner.os }}-${{ hashFiles('**/*.csproj') }}
+          restore-keys: |
+            nuget-m2-offline-${{ runner.os }}-
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           global-json-file: global.json
@@ -63,7 +74,7 @@ jobs:
           retention-days: 7
 
   postgres:
-    if: github.ref == 'refs/heads/Member-2'
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'push' || (github.event.pull_request.head.repo.full_name == github.repository && (github.event.pull_request.head.ref == 'Member-2' || github.event.pull_request.head.ref == 'Member-5'))
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     env:
@@ -86,11 +97,19 @@ jobs:
           --health-timeout 3s
           --health-retries 12
     steps:
-      - name: Verify exact Member-2 ref
-        run: if ($env:GITHUB_REF -cne 'refs/heads/Member-2') { throw 'Unauthorized ref.' }
+      - name: Verify authorized event ref
+        run: |
+          if ($env:GITHUB_EVENT_NAME -ceq 'push' -and $env:GITHUB_REF -cnotin @('refs/heads/Develop', 'refs/heads/Member-2')) { throw 'Unauthorized push ref.' }
+          if ($env:GITHUB_EVENT_NAME -ceq 'pull_request' -and $env:GITHUB_REF -cnotmatch '^refs/pull/[1-9][0-9]*/merge$') { throw 'Unauthorized pull request ref.' }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: actions/cache@v4
+        with:
+          path: ~/.nuget/packages
+          key: nuget-m2-pg-${{ runner.os }}-${{ hashFiles('**/*.csproj') }}
+          restore-keys: |
+            nuget-m2-pg-${{ runner.os }}-
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           global-json-file: global.json
@@ -120,7 +139,7 @@ jobs:
           retention-days: 7
 
   secrets:
-    if: github.ref == 'refs/heads/Member-2'
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'push' || (github.event.pull_request.head.repo.full_name == github.repository && (github.event.pull_request.head.ref == 'Member-2' || github.event.pull_request.head.ref == 'Member-5'))
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:
@@ -128,8 +147,10 @@ jobs:
     outputs:
       details: ${{ steps.details.outputs.details }}
     steps:
-      - name: Verify exact Member-2 ref
-        run: if ($env:GITHUB_REF -cne 'refs/heads/Member-2') { throw 'Unauthorized ref.' }
+      - name: Verify authorized event ref
+        run: |
+          if ($env:GITHUB_EVENT_NAME -ceq 'push' -and $env:GITHUB_REF -cnotin @('refs/heads/Develop', 'refs/heads/Member-2')) { throw 'Unauthorized push ref.' }
+          if ($env:GITHUB_EVENT_NAME -ceq 'pull_request' -and $env:GITHUB_REF -cnotmatch '^refs/pull/[1-9][0-9]*/merge$') { throw 'Unauthorized pull request ref.' }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
@@ -165,11 +186,11 @@ jobs:
     steps:
       - name: Summarize and enforce all required jobs
         run: |
-          $allowed = $env:GITHUB_REF -ceq 'refs/heads/Member-2'
+          $allowed = $env:GITHUB_REF -cin @('refs/heads/Develop', 'refs/heads/Member-2') -or ($env:GITHUB_EVENT_NAME -ceq 'pull_request' -and $env:GITHUB_REF -cmatch '^refs/pull/[1-9][0-9]*/merge$')
           $results = @($env:OFFLINE_RESULT, $env:POSTGRES_RESULT, $env:SECRETS_RESULT)
           $success = $allowed -and ($results.Where({ $_ -cne 'success' }).Count -eq 0)
           $verdict = if ($success) { 'Passed' } else { 'Failed' }
-          $branch = if ($allowed) { 'Member-2' } else { 'Unauthorized ref' }
+          $branch = if ($env:GITHUB_REF -ceq 'refs/heads/Member-2') { 'Member-2' } elseif ($env:GITHUB_REF -ceq 'refs/heads/Develop') { 'Develop' } elseif ($allowed) { 'Pull Request -> Develop' } else { 'Unauthorized ref' }
           $lines = @(
             "# Member-02 QA — $verdict"
             ''
