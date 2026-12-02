@@ -594,6 +594,60 @@ components:
         and top-level email_confirmed_at through the configured Auth endpoint. This
         does not establish onboarding completion, module eligibility or instant revocation.
 paths:
+  /api/v1/communication/chat/conversations/{conversationId}/messages/{messageId}/receipts:
+    parameters:
+      - { name: conversationId, in: path, required: true, schema: { type: string, format: uuid } }
+      - { name: messageId, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      operationId: acknowledgeChatMessage
+      summary: Persist the recipient's delivery or read acknowledgement
+      description: >-
+        Available only with Communication:Chat:Enabled and the messaging migrations installed.
+        Requires confirmed identity, a current session, current conversation authority and persisted
+        participation. The sender cannot acknowledge its own message. Read implies delivered;
+        retries preserve the first recorded timestamps and cannot regress read state. Dispatch alone
+        never proves device delivery. No-store response.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [module, read]
+              properties:
+                module: { type: string, enum: [learning, hobbies, social] }
+                read: { type: boolean }
+      responses:
+        '204': { description: Recipient acknowledgement persisted or already recorded. }
+        '400': { description: Invalid module or UUID. }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: Current authority or message acknowledgement denied. }
+    get:
+      operationId: getChatMessageReceipts
+      summary: Read persisted acknowledgements within an authorized conversation
+      description: >-
+        Available only with Communication:Chat:Enabled and the messaging migrations installed.
+        Requires confirmed identity, current session, current conversation authority and persisted
+        participation. Empty results disclose no reason for absent acknowledgements. No-store response.
+      parameters:
+        - { name: module, in: query, required: true, schema: { type: string, enum: [learning, hobbies, social] } }
+      responses:
+        '200':
+          description: Persisted acknowledgements for this exact module, conversation and message.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  required: [recipientProfileId, deliveredAtUtc, readAtUtc]
+                  properties:
+                    recipientProfileId: { type: string, format: uuid }
+                    deliveredAtUtc: { type: string, format: date-time }
+                    readAtUtc: { type: string, format: date-time, nullable: true }
+        '400': { description: Invalid module or UUID. }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: Current conversation authority denied. }
   /api/v1/account/profiles/{module}/photos/{photoId}:
     parameters:
       - { name: module, in: path, required: true, schema: { type: string, enum: [learning, hobbies, social] } }

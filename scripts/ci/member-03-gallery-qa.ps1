@@ -44,7 +44,7 @@ function Confirm-Checkout {
         if ($env:GITHUB_REF -cnotin @('refs/heads/Develop', 'refs/heads/Member-3')) { throw 'Wrong candidate ref.' }
     } elseif ($env:GITHUB_EVENT_NAME -ceq 'pull_request') {
         $event = Get-Content -LiteralPath $env:GITHUB_EVENT_PATH -Raw | ConvertFrom-Json
-        if ($event.pull_request.head.repo.full_name -cne $env:GITHUB_REPOSITORY -or $event.pull_request.head.ref -cnotin @('Member-3', 'Member-5') -or
+        if ($event.pull_request.head.repo.full_name -cne $env:GITHUB_REPOSITORY -or $event.pull_request.head.ref -cnotin @('Member-3', 'Member-5', 'codex/b05-persistent-chat') -or
             $event.pull_request.base.ref -cne 'Develop' -or $env:GITHUB_REF -cnotmatch '^refs/pull/[1-9][0-9]*/merge$') {
             throw 'Wrong combined-tree ref.'
         }

@@ -75,6 +75,55 @@ public sealed class WorkstreamFCommunicationPostgresTests
             var bobHistory = await messaging.ReadMessagesAsync(bob.Subject, ChatModule.Social, conversationId, bob.Profile, 10);
             Assert.Single(bobHistory);
 
+
+            // Replays return the original committed values; conflicting payloads never masquerade as success.
+            var replay = await messaging.AppendMessageAsync(alice.Subject, ChatModule.Social,
+                conversationId, alice.Profile, saved!.MessageId, "verified runtime message");
+            Assert.Equal(saved, replay);
+            Assert.Null(await messaging.AppendMessageAsync(alice.Subject, ChatModule.Social,
+                conversationId, alice.Profile, saved.MessageId, "conflicting payload"));
+            Assert.Null(await messaging.AppendMessageAsync(bob.Subject, ChatModule.Social,
+                conversationId, bob.Profile, saved.MessageId, "verified runtime message"));
+
+            // An existing direct conversation has an immutable pair, including under retries.
+            Assert.True(await messaging.CreateOrGetConversationAsync(bob.Subject, ChatModule.Social,
+                conversationId, bob.Profile, alice.Profile));
+            Assert.False(await messaging.CreateOrGetConversationAsync(outsider.Subject, ChatModule.Social,
+                conversationId, outsider.Profile, bob.Profile));
+            Assert.False(await messaging.CreateOrGetConversationAsync(alice.Subject, ChatModule.Social,
+                conversationId, alice.Profile, outsider.Profile));
+            Assert.Empty(await messaging.ReadMessagesAsync(outsider.Subject, ChatModule.Social,
+                conversationId, outsider.Profile, 10));
+
+            // Delivery and read are recipient acknowledgements, never inferred from server dispatch.
+            Assert.False(await messaging.RecordReceiptAsync(alice.Subject, ChatModule.Social,
+                conversationId, alice.Profile, saved.MessageId, read: true));
+            Assert.False(await messaging.RecordReceiptAsync(outsider.Subject, ChatModule.Social,
+                conversationId, outsider.Profile, saved.MessageId, read: true));
+            Assert.False(await messaging.RecordReceiptAsync(bob.Subject, ChatModule.Learning,
+                conversationId, bob.Profile, saved.MessageId, read: true));
+            Assert.True(await messaging.RecordReceiptAsync(bob.Subject, ChatModule.Social,
+                conversationId, bob.Profile, saved.MessageId, read: false));
+            var delivered = Assert.Single(await messaging.ReadReceiptsAsync(alice.Subject, ChatModule.Social,
+                conversationId, alice.Profile, saved.MessageId));
+            Assert.Equal(bob.Profile, delivered.RecipientProfileId);
+            Assert.Null(delivered.ReadAtUtc);
+            Assert.True(await messaging.RecordReceiptAsync(bob.Subject, ChatModule.Social,
+                conversationId, bob.Profile, saved.MessageId, read: true));
+            var read = Assert.Single(await messaging.ReadReceiptsAsync(alice.Subject, ChatModule.Social,
+                conversationId, alice.Profile, saved.MessageId));
+            Assert.Equal(delivered.DeliveredAtUtc, read.DeliveredAtUtc);
+            Assert.NotNull(read.ReadAtUtc);
+            Assert.True(read.ReadAtUtc >= read.DeliveredAtUtc);
+            Assert.True(await messaging.RecordReceiptAsync(bob.Subject, ChatModule.Social,
+                conversationId, bob.Profile, saved.MessageId, read: false));
+            Assert.True(await messaging.RecordReceiptAsync(bob.Subject, ChatModule.Social,
+                conversationId, bob.Profile, saved.MessageId, read: true));
+            Assert.Equal(read, Assert.Single(await messaging.ReadReceiptsAsync(alice.Subject, ChatModule.Social,
+                conversationId, alice.Profile, saved.MessageId)));
+            Assert.Empty(await messaging.ReadReceiptsAsync(outsider.Subject, ChatModule.Social,
+                conversationId, outsider.Profile, saved.MessageId));
+
             // Non-participant outsider cannot read messages:
             var outsiderHistory = await messaging.ReadMessagesAsync(outsider.Subject, ChatModule.Social, conversationId, outsider.Profile, 10);
             Assert.Empty(outsiderHistory);

@@ -5,6 +5,9 @@ using Microsoft.EntityFrameworkCore;
 
 namespace Andril.Persistence.Repositories.Communication;
 
+public sealed record StoredMessageReceipt(
+    Guid RecipientProfileId, DateTimeOffset DeliveredAtUtc, DateTimeOffset? ReadAtUtc);
+
 public sealed record StoredMessagingMessage(
     Guid MessageId,
     Guid ConversationId,
@@ -86,9 +89,17 @@ public sealed class PostgresMessagingStore(
                 {createdAtUtc}) AS "Value"
             """).SingleAsync(cancellationToken);
 
-        return persisted
-            ? new StoredMessagingMessage(messageId, conversationId, module, senderProfileId, text, createdAtUtc)
-            : null;
+        if (!persisted)
+            return null;
+
+        // Return the committed canonical row on retries, including its original timestamp.
+        var canonical = await db.Database.SqlQuery<MessageRow>($"""
+            SELECT message_id AS "MessageId", sender_module_profile_id AS "SenderProfileId",
+                text AS "Text", created_at_utc AS "CreatedAtUtc"
+            FROM andril_chat.read_message({subjectId}, {moduleKey}, {conversationId}, {senderProfileId}, {messageId})
+            """).SingleOrDefaultAsync(cancellationToken);
+        return canonical is null ? null : new StoredMessagingMessage(
+            canonical.MessageId, conversationId, module, canonical.SenderProfileId, canonical.Text, canonical.CreatedAtUtc);
     }
 
     public async Task<IReadOnlyList<StoredMessagingMessage>> ReadMessagesAsync(
@@ -132,6 +143,41 @@ public sealed class PostgresMessagingStore(
                 r.Text,
                 r.CreatedAtUtc))
             .ToArray();
+    }
+
+
+    public async Task<bool> RecordReceiptAsync(
+        Guid subjectId, ChatModule module, Guid conversationId, Guid actorProfileId,
+        Guid messageId, bool read, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var moduleKey = ToModuleKey(module);
+        if (moduleKey is null || subjectId == Guid.Empty || conversationId == Guid.Empty
+            || actorProfileId == Guid.Empty || messageId == Guid.Empty)
+            return false;
+
+        return await db.Database.SqlQuery<bool>($"""
+            SELECT andril_chat.record_message_receipt(
+                {subjectId}, {moduleKey}, {conversationId}, {actorProfileId}, {messageId}, {read}) AS "Value"
+            """).SingleAsync(cancellationToken);
+    }
+
+    public async Task<IReadOnlyList<StoredMessageReceipt>> ReadReceiptsAsync(
+        Guid subjectId, ChatModule module, Guid conversationId, Guid actorProfileId,
+        Guid messageId, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var moduleKey = ToModuleKey(module);
+        if (moduleKey is null || subjectId == Guid.Empty || conversationId == Guid.Empty
+            || actorProfileId == Guid.Empty || messageId == Guid.Empty)
+            return [];
+
+        return await db.Database.SqlQuery<StoredMessageReceipt>($"""
+            SELECT recipient_module_profile_id AS "RecipientProfileId",
+                delivered_at_utc AS "DeliveredAtUtc", read_at_utc AS "ReadAtUtc"
+            FROM andril_chat.read_message_receipts(
+                {subjectId}, {moduleKey}, {conversationId}, {actorProfileId}, {messageId})
+            """).ToListAsync(cancellationToken);
     }
 
     private static string? ToModuleKey(ChatModule module) => module switch

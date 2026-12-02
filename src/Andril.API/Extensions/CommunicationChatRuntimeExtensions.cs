@@ -212,6 +212,45 @@ public static class CommunicationChatRuntimeExtensions
             }));
         });
 
+
+        group.MapPost("/conversations/{conversationId:guid}/messages/{messageId:guid}/receipts", async (
+            Guid conversationId, Guid messageId, ChatReceiptHttpRequest request,
+            HttpContext context, ICurrentUser currentUser, IOnboardingIdentity identity,
+            IChatAccessAuthorizer authorizer, PostgresMessagingStore store, CancellationToken cancellationToken) =>
+        {
+            context.Response.Headers.CacheControl = "no-store";
+            if (VerifiedUserSubject.GetId(context.User) is not { } subject
+                || !currentUser.IsAuthenticated || currentUser.UserId != subject || !identity.IsConfirmedFor(subject))
+                return Results.Unauthorized();
+            if (request is null || conversationId == Guid.Empty || messageId == Guid.Empty
+                || !TryParseChatModule(request.Module, out var module))
+                return Results.BadRequest(new { error = "invalid_chat_receipt_request" });
+            var actor = await authorizer.AuthorizeConversationAsync(module, conversationId, cancellationToken);
+            if (actor is null)
+                return Results.Forbid();
+            return await store.RecordReceiptAsync(subject, module, conversationId, actor.ModuleProfileId,
+                messageId, request.Read, cancellationToken)
+                ? Results.NoContent() : Results.Forbid();
+        });
+
+        group.MapGet("/conversations/{conversationId:guid}/messages/{messageId:guid}/receipts", async (
+            Guid conversationId, Guid messageId, string module,
+            HttpContext context, ICurrentUser currentUser, IOnboardingIdentity identity,
+            IChatAccessAuthorizer authorizer, PostgresMessagingStore store, CancellationToken cancellationToken) =>
+        {
+            context.Response.Headers.CacheControl = "no-store";
+            if (VerifiedUserSubject.GetId(context.User) is not { } subject
+                || !currentUser.IsAuthenticated || currentUser.UserId != subject || !identity.IsConfirmedFor(subject))
+                return Results.Unauthorized();
+            if (conversationId == Guid.Empty || messageId == Guid.Empty || !TryParseChatModule(module, out var parsedModule))
+                return Results.BadRequest(new { error = "invalid_chat_receipt_query" });
+            var actor = await authorizer.AuthorizeConversationAsync(parsedModule, conversationId, cancellationToken);
+            if (actor is null)
+                return Results.Forbid();
+            return Results.Ok(await store.ReadReceiptsAsync(subject, parsedModule, conversationId,
+                actor.ModuleProfileId, messageId, cancellationToken));
+        });
+
         if (options.RealtimeEnabled)
         {
             app.MapHub<VerifiedChatHub>("/hubs/chat")
@@ -245,6 +284,8 @@ public static class CommunicationChatRuntimeExtensions
         string Module,
         Guid ConversationId,
         Guid PeerProfileId);
+
+    public sealed record ChatReceiptHttpRequest(string Module, bool Read);
 
     public sealed record AppendChatMessageHttpRequest(
         string Module,
