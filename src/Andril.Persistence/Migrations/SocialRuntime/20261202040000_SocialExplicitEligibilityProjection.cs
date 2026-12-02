@@ -34,14 +34,14 @@ public partial class SocialExplicitEligibilityProjection : Migration
                     (lifecycle.state = 'active') AS is_active,
                     EXISTS (
                         SELECT 1 FROM andril_social.social_profile_blocks b
-                        WHERE b.blocker_profile_id = caller
-                            AND b.blocked_profile_id = evidence.profile_id
+                        WHERE b.actor_profile_id = caller
+                            AND b.target_profile_id = evidence.profile_id
                             AND b.module = 'social'
                     ) AS is_blocked_by_caller,
                     EXISTS (
                         SELECT 1 FROM andril_social.social_profile_blocks b
-                        WHERE b.blocker_profile_id = evidence.profile_id
-                            AND b.blocked_profile_id = caller
+                        WHERE b.actor_profile_id = evidence.profile_id
+                            AND b.target_profile_id = caller
                             AND b.module = 'social'
                     ) AS is_caller_blocked_by_candidate
                 FROM andril_social.read_social_matching_evidence(caller, exact_profile, maximum) evidence
