@@ -68,25 +68,45 @@ public sealed class WorkstreamDHobbiesPostgresTests
         {
             await using (var acct = groupsDb.Database.OpenAccounts())
             {
+                await using (var seedTx = await acct.Database.BeginTransactionAsync())
+                {
+                    foreach (var (actor, displayName, bio) in new[]
+                    {
+                        (actorA, "Alpha Explorer", "Hiking and sketching"),
+                        (actorB, "Bravo Painter", "Watercolors outdoors"),
+                        (actorIncomplete, (string?)null, "Hobbyist bio")
+                    })
+                    {
+                        await acct.Database.ExecuteSqlInterpolatedAsync($"""
+                            SELECT set_config('andril.account', {actor.Account.ToString()}, true),
+                                   set_config('andril.subject', {actor.Subject.ToString()}, true),
+                                   set_config('andril.module', 'hobbies', true),
+                                   set_config('andril.hobbies_profile', {actor.Profile.ToString()}, true)
+                            """);
+                        var updated = await acct.Database.ExecuteSqlInterpolatedAsync($"""
+                            UPDATE andril_identity.private_module_profiles
+                            SET display_name = {displayName}, bio = {bio}, visibility = 'private'
+                            WHERE id = {actor.Profile} AND module = 'hobbies'
+                            """);
+                        Assert.Equal(1, updated);
+                    }
+
+                    await acct.Database.ExecuteSqlInterpolatedAsync($"""
+                        SELECT set_config('andril.hobbies_profile', {actorIncomplete.Profile.ToString()}, true)
+                        """);
+                    await acct.Database.ExecuteSqlInterpolatedAsync($"""
+                        INSERT INTO andril_hobbies.hobby_preferences
+                        (owner_profile_id, interests_json, activity_style, is_discoverable_for_connections, revision, updated_at_utc)
+                        VALUES ({actorIncomplete.Profile}, '["Cycling"]'::jsonb, 'Solo', true, 1, now())
+                        """);
+                    await seedTx.CommitAsync();
+                }
+
                 await acct.Database.ExecuteSqlRawAsync($"""
-                    UPDATE andril_identity.private_module_profiles
-                    SET display_name = 'Alpha Explorer', bio = 'Hiking and sketching', visibility = 'private'
-                    WHERE id = '{actorA.Profile}';
-                    UPDATE andril_identity.private_module_profiles
-                    SET display_name = 'Bravo Painter', bio = 'Watercolors outdoors', visibility = 'private'
-                    WHERE id = '{actorB.Profile}';
-                    UPDATE andril_identity.private_module_profiles
-                    SET display_name = '   ', bio = 'Hobbyist bio', visibility = 'private'
-                    WHERE id = '{actorIncomplete.Profile}';
                     CREATE ROLE "{communityRole}" NOLOGIN NOINHERIT NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE;
                     GRANT "{communityRole}" TO CURRENT_USER;
                     """);
                 await acct.Database.ExecuteSqlRawAsync(HobbiesCommunityRuntimePermissions.GrantSql(communityRole));
-                await acct.Database.ExecuteSqlRawAsync($"""
-                    INSERT INTO andril_hobbies.hobby_preferences
-                    (owner_profile_id, interests_json, activity_style, is_discoverable_for_connections, revision, updated_at_utc)
-                    VALUES ('{actorIncomplete.Profile}', '["Cycling"]'::jsonb, 'Solo', true, 1, now());
-                    """);
             }
 
             // C04 enforcement in Hobbies Clubs scope: incomplete actor fails closed, complete actor succeeds.
@@ -196,7 +216,11 @@ public sealed class WorkstreamDHobbiesPostgresTests
             await using (var blkDb = groupsDb.Database.OpenAccounts())
             await using (var blkTx = await blkDb.Database.BeginTransactionAsync())
             {
-                await LearningPrivateCvRuntimePostgresTests.Fixture.Bind(blkDb, actorA);
+                await blkDb.Database.ExecuteSqlInterpolatedAsync($"""
+                    SELECT set_config('andril.subject', {actorA.Subject.ToString()}, true),
+                           set_config('andril.account', {actorA.Account.ToString()}, true),
+                           set_config('andril.module', 'hobbies', true)
+                    """);
                 Assert.True(await blkDb.Database.SqlQuery<bool>(
                     $"SELECT andril_groups.write_authority('hobbies', {actorB.Profile}, 'block', true) AS \"Value\"").SingleAsync());
                 await blkTx.CommitAsync();
@@ -229,11 +253,13 @@ public sealed class WorkstreamDHobbiesPostgresTests
         var inactiveAttraction = Guid.NewGuid();
         var sessionA = Guid.NewGuid();
         var contribApproved = Guid.NewGuid();
+        var mediaId = Guid.NewGuid();
         var decisionId = Guid.NewGuid();
         var now = DateTimeOffset.UtcNow;
         var evidenceJson = JsonSerializer.Serialize(new MapContributionLocationEvidence(6.9271, 79.8612, 6.9271, 79.8612, 5.0, now, now));
 
         await fixture.ExecOwnerAsync($"""
+            BEGIN;
             INSERT INTO andril_hobbies.map_attractions (attraction_id, name, latitude, longitude)
             VALUES
             ('{activeAttraction}', 'Beacon Hill', 6.9271, 79.8612),
@@ -248,12 +274,16 @@ public sealed class WorkstreamDHobbiesPostgresTests
             INSERT INTO andril_hobbies.map_contributions
             (contribution_id, owner_hobbies_module_profile_id, attraction_id, capture_session_id, private_photo_storage_object_key, description, location_evidence, submitted_at_utc, moderation_status)
             VALUES ('{contribApproved}', '{ownerA}', '{activeAttraction}', '{sessionA}', 'map/a.jpg', 'Sunrise', '{evidenceJson}'::jsonb, '{now:O}', 1);
-            INSERT INTO andril_hobbies.map_moderation_audit (decision_id) VALUES ('{decisionId}');
+            INSERT INTO andril_hobbies.map_private_media
+            (media_id, subject_id, profile_id, attraction_id, session_id, challenge, reserved_at, upload_expires_at, private_reference, version, sha256, captured_at, finalized_at)
+            VALUES ('{mediaId}', '{reviewerId}', '{ownerA}', '{activeAttraction}', '{sessionA}', '{Guid.NewGuid()}', '{now.AddMinutes(-2):O}', '{now.AddMinutes(10):O}', 'map/a.jpg', 'v1', '{new string('A', 64)}', '{now.AddMinutes(-1):O}', '{now:O}');
             INSERT INTO andril_hobbies.map_moderation_receipts
-            (decision_id, contribution_id, attraction_id, profile_id, session_id, reviewer_subject, action, expected_revision, revision, decided_at)
-            VALUES ('{decisionId}', '{contribApproved}', '{activeAttraction}', '{ownerA}', '{sessionA}', '{reviewerId}', 1, 0, 1, '{now:O}');
+            (decision_id, contribution_id, attraction_id, profile_id, session_id, reviewer_subject, action, expected_revision, revision, decided_at, media_id)
+            VALUES ('{decisionId}', '{contribApproved}', '{activeAttraction}', '{ownerA}', '{sessionA}', '{reviewerId}', 1, 0, 1, '{now:O}', '{mediaId}');
+            INSERT INTO andril_hobbies.map_moderation_audit (decision_id) VALUES ('{decisionId}');
+            COMMIT;
             GRANT USAGE ON SCHEMA andril_hobbies TO "{fixture.RuntimeRole}";
-            GRANT SELECT ON andril_hobbies.map_attractions, andril_hobbies.map_attraction_lifecycle TO "{fixture.RuntimeRole}";
+            GRANT SELECT ON andril_hobbies.map_attractions, andril_hobbies.map_attraction_lifecycle, andril_hobbies.map_private_media TO "{fixture.RuntimeRole}";
             GRANT SELECT, INSERT, UPDATE ON andril_hobbies.map_attraction_lifecycle, andril_hobbies.map_attraction_lifecycle_receipts, andril_hobbies.map_attraction_lifecycle_audit TO "{fixture.RuntimeRole}";
             GRANT SELECT ON andril_hobbies.map_contributions, andril_hobbies.map_contribution_capture_sessions, andril_hobbies.map_moderation_receipts, andril_hobbies.map_moderation_audit TO "{fixture.RuntimeRole}";
             GRANT SELECT, INSERT ON andril_hobbies.flight_point_ledger TO "{fixture.RuntimeRole}";
