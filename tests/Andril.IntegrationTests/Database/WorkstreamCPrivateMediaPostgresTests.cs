@@ -228,8 +228,8 @@ public sealed class WorkstreamCPrivateMediaPostgresTests
             await mapOwner.OpenAsync();
             await using var insertMap = new NpgsqlCommand($"""
                 GRANT USAGE ON SCHEMA andril_hobbies TO "{roleName}";
-                GRANT EXECUTE ON FUNCTION andril_hobbies.claim_due_map_private_media_orphans(integer,timestamptz) TO "{roleName}";
-                GRANT EXECUTE ON FUNCTION andril_hobbies.mark_map_private_media_cleaned(uuid,uuid,timestamptz) TO "{roleName}";
+                GRANT SELECT, UPDATE ON andril_hobbies.map_private_media TO "{roleName}";
+                GRANT SELECT ON andril_hobbies.map_contributions TO "{roleName}";
 
                 INSERT INTO andril_hobbies.map_attractions (attraction_id, name, latitude, longitude)
                 VALUES (@attrId, 'Orphan Cleanup Attraction', 6.9271, 79.8612);
@@ -264,7 +264,10 @@ public sealed class WorkstreamCPrivateMediaPostgresTests
 
         var mapFactory = new SimpleMapDbContextFactory(restrictedConn);
         var mapReconciler = new PostgresMapOrphanCleanupBatchReconciler(mapFactory, mapWriter, TimeProvider.System);
-        var mapCleaned = await mapReconciler.CleanDueOrphansAsync(10);
+        // Foreign actor under FORCE RLS sees and cleans 0 orphans belonging to target owner:
+        Assert.Equal(0, await mapReconciler.CleanDueOrphansForActorAsync(Guid.NewGuid(), Guid.NewGuid(), 10));
+        // Authorized actor scope under FORCE RLS cleans ONLY the expired (>24h) unfinalized orphan:
+        var mapCleaned = await mapReconciler.CleanDueOrphansForActorAsync(subject, profile.Id, 10);
         Assert.Equal(1, mapCleaned);
         Assert.Single(mapWriter.DeletedMediaIds, orphanMediaId);
     }

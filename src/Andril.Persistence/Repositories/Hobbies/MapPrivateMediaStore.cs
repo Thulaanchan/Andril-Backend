@@ -201,6 +201,7 @@ internal sealed class MapPrivateMediaCleanup(MapPrivateMediaStore store,
 public interface IMapOrphanCleanupBatchReconciler
 {
     Task<int> CleanDueOrphansAsync(int maxCandidates, CancellationToken cancellationToken = default);
+    Task<int> CleanDueOrphansForActorAsync(Guid subjectId, Guid profileId, int maxCandidates, CancellationToken cancellationToken = default);
 }
 
 internal sealed class PostgresMapOrphanCleanupBatchReconciler(
@@ -215,51 +216,63 @@ internal sealed class PostgresMapOrphanCleanupBatchReconciler(
             return 0;
 
         await using var db = await contexts.CreateDbContextAsync(cancellationToken);
+        return await CleanWithContextAsync(db, maxCandidates, cancellationToken);
+    }
+
+    public async Task<int> CleanDueOrphansForActorAsync(Guid subjectId, Guid profileId, int maxCandidates, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (subjectId == Guid.Empty || profileId == Guid.Empty || maxCandidates < 1)
+            return 0;
+
+        await using var db = await contexts.CreateDbContextAsync(cancellationToken);
+        await using var tx = await db.Database.BeginTransactionAsync(cancellationToken);
+        await db.Database.ExecuteSqlInterpolatedAsync($"""
+            SELECT set_config('andril.subject', {subjectId.ToString("D")}, true),
+                   set_config('andril.hobbies_profile', {profileId.ToString("D")}, true)
+            """, cancellationToken);
+
+        var cleaned = await CleanWithContextAsync(db, maxCandidates, cancellationToken);
+        await tx.CommitAsync(cancellationToken);
+        return cleaned;
+    }
+
+    private async Task<int> CleanWithContextAsync(HobbiesMapDbContext db, int maxCandidates, CancellationToken cancellationToken)
+    {
         var cutoff = clock.GetUtcNow().ToUniversalTime().AddHours(-24);
-        var due = await db.Database.SqlQuery<ClaimedMapOrphanRow>($"""
-            SELECT media_id AS "MediaId",
-                   subject_id AS "SubjectId",
-                   profile_id AS "ProfileId",
-                   attraction_id AS "AttractionId",
-                   session_id AS "SessionId",
-                   capture_challenge AS "CaptureChallenge",
-                   reserved_at AS "ReservedAt",
-                   upload_expires_at AS "UploadExpiresAt",
-                   cleanup_claim AS "CleanupClaim"
-              FROM andril_hobbies.claim_due_map_private_media_orphans({Math.Min(maxCandidates, 100)}, {cutoff})
-            """).ToListAsync(cancellationToken);
+        var due = await db.Set<MapPrivateMediaRow>().AsNoTracking()
+            .Where(x => x.FinalizedAt == null && x.CleanedAt == null
+                && x.CleanupClaim == null && x.ReservedAt <= cutoff
+                && !db.MapContributions.Any(y => y.CaptureSessionId == x.SessionId))
+            .OrderBy(x => x.ReservedAt)
+            .ThenBy(x => x.MediaId)
+            .Take(Math.Min(maxCandidates, 100))
+            .ToListAsync(cancellationToken);
 
         var cleaned = 0;
         var now = clock.GetUtcNow().ToUniversalTime();
         foreach (var row in due)
         {
-            var reservation = new MapMediaReservation(
-                new MapMediaScope(row.SubjectId, row.ProfileId, row.AttractionId, row.SessionId),
-                row.MediaId,
-                row.CaptureChallenge,
-                row.ReservedAt,
-                row.UploadExpiresAt);
-            if (!await storage.DeleteOrphanAsync(reservation, cancellationToken))
+            var claim = Guid.NewGuid();
+            var claimed = await db.Set<MapPrivateMediaRow>()
+                .Where(x => x.MediaId == row.MediaId && x.FinalizedAt == null && x.CleanedAt == null
+                    && x.CleanupClaim == null && x.ReservedAt <= cutoff
+                    && !db.MapContributions.Any(y => y.CaptureSessionId == x.SessionId))
+                .ExecuteUpdateAsync(u => u.SetProperty(x => x.CleanupClaim, claim), cancellationToken);
+            if (claimed != 1)
                 continue;
 
-            var marked = await db.Database.SqlQuery<bool>($"""
-                SELECT andril_hobbies.mark_map_private_media_cleaned({row.MediaId}, {row.CleanupClaim}, {now}) AS "Value"
-                """).SingleOrDefaultAsync(cancellationToken);
-            if (marked)
+            if (!await storage.DeleteOrphanAsync(row.Reservation(), cancellationToken))
+                continue;
+
+            var marked = await db.Set<MapPrivateMediaRow>()
+                .Where(x => x.MediaId == row.MediaId && x.CleanupClaim == claim
+                    && x.FinalizedAt == null && x.CleanedAt == null)
+                .ExecuteUpdateAsync(u => u.SetProperty(x => x.CleanedAt, now), cancellationToken);
+            if (marked == 1)
                 cleaned++;
         }
 
         return cleaned;
     }
-
-    private sealed record ClaimedMapOrphanRow(
-        Guid MediaId,
-        Guid SubjectId,
-        Guid ProfileId,
-        Guid AttractionId,
-        Guid SessionId,
-        Guid CaptureChallenge,
-        DateTimeOffset ReservedAt,
-        DateTimeOffset UploadExpiresAt,
-        Guid CleanupClaim);
 }
