@@ -26,7 +26,12 @@ public sealed class AdminGrantLifecycle(
     {
         cancellationToken.ThrowIfCancellationRequested();
         var now = clock.GetUtcNow();
-        if (request is null || !request.IsValid(now)) return AdminGrantMutationResult.Denied;
+        if (request is null ||
+            !request.IsValid(now) ||
+            !ApprovedAdminPermissions.IsApproved(request.Permission, request.ModuleScope))
+        {
+            return AdminGrantMutationResult.Denied;
+        }
 
         // Scope is exact: global grants (empty) never authorize a module-scoped permission.
         if (VerifiedUserSubject.GetId(http.HttpContext?.User) is not Guid operatorId ||
@@ -56,96 +61,52 @@ public sealed class AdminGrantLifecycle(
             await using var connection = new NpgsqlConnection(options.ConnectionString);
             await connection.OpenAsync(cancellationToken);
             await using var tx = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
-            // Serialize all admin grant mutations until a higher-throughput reviewed per-key scheme exists.
-            await using (var lockTable = new NpgsqlCommand(
-                "LOCK TABLE andril_identity.admin_permission_grants IN SHARE ROW EXCLUSIVE MODE", connection, tx))
-                await lockTable.ExecuteNonQueryAsync(cancellationToken);
-
-            if (!await HasAuthorityAsync(operatorId, privilege, request.ModuleScope, cancellationToken))
-                return AdminGrantMutationResult.Denied;
 
             var scope = request.ModuleScope ?? "";
             var intent = ComputeIntentHash(operatorId, request);
-            await using (var prior = new NpgsqlCommand(
-                "SELECT intent_hash FROM andril_identity.admin_permission_grant_audit WHERE request_key=@request_key",
-                connection, tx))
-            {
-                prior.Parameters.AddWithValue("request_key", request.RequestKey);
-                var existing = await prior.ExecuteScalarAsync(cancellationToken);
-                if (existing is string old)
-                    return old == intent ? AdminGrantMutationResult.Replayed : AdminGrantMutationResult.Conflict;
-            }
+            var expiresAt = request.ExpiresAtUtc?.ToUniversalTime();
 
-            // The target must already exist in the canonical M2 account root.
-            await using (var exists = new NpgsqlCommand(
-                "SELECT EXISTS(SELECT 1 FROM andril_identity.accounts WHERE supabase_user_id=@target)",
-                connection, tx))
-            {
-                exists.Parameters.AddWithValue("target", request.TargetSubject);
-                if (await exists.ExecuteScalarAsync(cancellationToken) is not true)
-                    return AdminGrantMutationResult.Denied;
-            }
-
-            long revision;
-            if (request.Kind == AdminGrantChangeKind.Grant)
-            {
-                await using var cmd = new NpgsqlCommand("""
-                    INSERT INTO andril_identity.admin_permission_grants
-                    (subject_id, permission, module_scope, active, revision, granted_at_utc, expires_at_utc, revoked_at_utc)
-                    VALUES (@target,@permission,@scope,true,1,@time,@expiry,NULL)
-                    ON CONFLICT (subject_id,permission,module_scope)
-                    DO UPDATE SET active=true, revision=andril_identity.admin_permission_grants.revision+1,
-                        granted_at_utc=EXCLUDED.granted_at_utc, expires_at_utc=EXCLUDED.expires_at_utc,
-                        revoked_at_utc=NULL
-                    RETURNING revision
-                    """, connection, tx);
-                cmd.Parameters.AddWithValue("target", request.TargetSubject);
-                cmd.Parameters.AddWithValue("permission", request.Permission);
-                cmd.Parameters.AddWithValue("scope", scope);
-                cmd.Parameters.AddWithValue("time", now);
-                cmd.Parameters.AddWithValue("expiry", request.ExpiresAtUtc!.Value.ToUniversalTime());
-                revision = Convert.ToInt64(await cmd.ExecuteScalarAsync(cancellationToken));
-            }
-            else
-            {
-                await using var cmd = new NpgsqlCommand("""
-                    UPDATE andril_identity.admin_permission_grants
-                       SET active=false, revoked_at_utc=@time, revision=revision+1
-                     WHERE subject_id=@target AND permission=@permission AND module_scope=@scope
-                       AND active AND revoked_at_utc IS NULL
-                    RETURNING revision
-                    """, connection, tx);
-                cmd.Parameters.AddWithValue("target", request.TargetSubject);
-                cmd.Parameters.AddWithValue("permission", request.Permission);
-                cmd.Parameters.AddWithValue("scope", scope);
-                cmd.Parameters.AddWithValue("time", now);
-                var result = await cmd.ExecuteScalarAsync(cancellationToken);
-                if (result is null) return AdminGrantMutationResult.Denied;
-                revision = Convert.ToInt64(result);
-            }
-
-            await using (var audit = new NpgsqlCommand("""
-                INSERT INTO andril_identity.admin_permission_grant_audit
-                    (request_key,subject_id,operator_subject_id,permission,module_scope,operation,
-                     intent_hash,resulting_revision,recorded_at_utc)
-                VALUES (@request_key,@target,@operator,@permission,@scope,@operation,
-                        @intent_hash,@revision,@time)
+            string? outcome = null;
+            await using (var cmd = new NpgsqlCommand("""
+                SELECT outcome, resulting_revision
+                  FROM andril_identity.admin_apply_grant_change(
+                    @request_key, @operator, @target, @permission, @scope,
+                    @kind, @intent_hash, @now, @expires_at)
                 """, connection, tx))
             {
-                audit.Parameters.AddWithValue("request_key", request.RequestKey);
-                audit.Parameters.AddWithValue("target", request.TargetSubject);
-                audit.Parameters.AddWithValue("operator", operatorId);
-                audit.Parameters.AddWithValue("permission", request.Permission);
-                audit.Parameters.AddWithValue("scope", scope);
-                audit.Parameters.AddWithValue("operation", request.Kind.ToString());
-                audit.Parameters.AddWithValue("intent_hash", intent);
-                audit.Parameters.AddWithValue("revision", revision);
-                audit.Parameters.AddWithValue("time", now);
-                await audit.ExecuteNonQueryAsync(cancellationToken);
+                cmd.Parameters.AddWithValue("request_key", request.RequestKey);
+                cmd.Parameters.AddWithValue("operator", operatorId);
+                cmd.Parameters.AddWithValue("target", request.TargetSubject);
+                cmd.Parameters.AddWithValue("permission", request.Permission);
+                cmd.Parameters.AddWithValue("scope", scope);
+                cmd.Parameters.AddWithValue("kind", request.Kind.ToString());
+                cmd.Parameters.AddWithValue("intent_hash", intent);
+                cmd.Parameters.AddWithValue("now", now);
+                cmd.Parameters.Add("expires_at", NpgsqlTypes.NpgsqlDbType.TimestampTz).Value =
+                    expiresAt.HasValue ? expiresAt.Value : DBNull.Value;
+
+                await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
+                if (await reader.ReadAsync(cancellationToken) && !reader.IsDBNull(0))
+                    outcome = reader.GetString(0);
             }
+
+            if (outcome is not "Applied")
+            {
+                await tx.RollbackAsync(cancellationToken);
+                return outcome switch
+                {
+                    "Replayed" => AdminGrantMutationResult.Replayed,
+                    "Conflict" => AdminGrantMutationResult.Conflict,
+                    _ => AdminGrantMutationResult.Denied
+                };
+            }
+
             // Do not publish a grant when current verified session/MFA changed mid-transaction.
             if (!await HasAuthorityAsync(operatorId, privilege, request.ModuleScope, cancellationToken))
+            {
+                await tx.RollbackAsync(cancellationToken);
                 return AdminGrantMutationResult.Denied;
+            }
 
             await tx.CommitAsync(cancellationToken);
             return AdminGrantMutationResult.Applied;

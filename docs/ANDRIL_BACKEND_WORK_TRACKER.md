@@ -8,15 +8,11 @@ Repository: `Thulaanchan/Andril-Backend` | Working branch: `Member-5` | Target: 
 
 ## Verified Checkpoint
 
-- **Batch 03 Base (`Develop` Before PR `#843`):** `e6373eeda25b0ef3a5e9143fd2edc05df485139b` (`PR #838` -> `#842` all merged cleanly; 8/8 PR checks + 5/5 post-merge `Develop` CI workflows green on every PR).
-- **`PR #838` (Batch 03 Workstream A `B03-T01..T05`):** Merged -> `960c9ba`; 8/8 PR checks + 5/5 post-merge CI passed.
-- **`PR #839` (Batch 03 Workstream B `B03-T06..T10`):** Merged -> `1bdf6eb`; 8/8 PR checks + 5/5 post-merge CI passed.
-- **`PR #840` (Batch 03 Workstream C `B03-T11..T15`):** Merged -> `697cf27`; 8/8 PR checks + 5/5 post-merge CI passed.
-- **`PR #841` (Batch 03 Workstream D `B03-T16..T20`):** Commit `107dc50` -> merged `7f98d0cd52897ad969f607be0af28ef043e8145f`; 8/8 PR checks (`social-questionnaire-postgres` 4m32s) + 5/5 post-merge CI (`46820761589`, `46820761587`, `46820761578`, `46820761602`, `46820761583`).
-- **`PR #842` (Batch 03 Workstream E `B03-T21..T25`):** Merged -> `e6373eeda25b0ef3a5e9143fd2edc05df485139b`; 8/8 PR checks (`M2 143/143`, `M5 270/270`) + 5/5 post-merge CI (`46829813305`, `46829813364`, `46829813235`, `46829813220`, `46829813257`).
-- **Batch 02 Historical Baseline (`Develop` `d9353f7b3b731c4d8ee7006c0778d52ee27113f4`):** PRs `#833`–`#837` all passed 8/8 PR checks + 5/5 post-merge `Develop` CI workflows.
-- **Workstream F Local Preflight Baseline (`Member-5`, pre-PR `#843`):** `Andril.SecurityTests` **2075/2075**, `Andril.ArchitectureTests` **43/43**, `Andril.UnitTests` **7582/7582**, `Andril.IntegrationTests` filtered offline model/migration checks **154/154** passed (`3` skipped `[LocalPostgresFact]` in `HobbiesMapMigrationTests`), manifests verified (`requiredM2=143` zero duplicates, `offlineOnlySkips=873`, `member-05=80` zero duplicates).
-- **Preserved External State:** External PR `#827` untouched; `B02-T02` (`Develop` branch protection/ruleset governance) retained; 3 unstaged UTF-8 BOM-only working-tree files (`AdminModulePermissionHandler.cs`, `AdminPermissionHandler.cs`, `ModerationReportSubmissionServiceTests.cs`) excluded from commits.
+- **`Develop` HEAD (Batch 03 Closure / Batch 04 Baseline):** `8766106008b06b9c26f74ef4d2c023f049ce5357` (PRs `#838`–`#843` all merged cleanly; `8/8` mandatory PR checks + `5/5` post-merge `Develop` CI workflows passed on every PR).
+- **`PR #843` Verification (Workstream F `B03-T26..T30`):** Commit `1fc9c69` -> merged `8766106008b06b9c26f74ef4d2c023f049ce5357`; `8/8` PR checks (`social-questionnaire-postgres` **271/271** in 3m47s) + `5/5` post-merge CI workflows (`46832407907`, `46832407922`, `46832407846`, `46832407825`, `46832408118`).
+- **Batch 03 PRs Summary (`#838`–`#843`):** `#838` (`960c9ba`), `#839` (`1bdf6eb`), `#840` (`697cf27`), `#841` (`7f98d0cd`), `#842` (`e6373eed`), `#843` (`87661060`).
+- **Batch 02 Historical Baseline (`Develop` `d9353f7b3b731c4d8ee7006c0778d52ee27113f4`):** PRs `#833`–`#837` all passed `8/8` PR checks + `5/5` post-merge `Develop` CI workflows.
+- **Preserved External State:** External PR `#827` intentionally remains closed (its unmerged expanded PostgreSQL tests reconciled cleanly via `B04-T01`); `B02-T02` (`Develop` branch protection/ruleset governance) retained; 3 unstaged UTF-8 BOM-only working-tree files (`AdminModulePermissionHandler.cs`, `AdminPermissionHandler.cs`, `ModerationReportSubmissionServiceTests.cs`) excluded from commits.
 
 ---
 
@@ -113,11 +109,50 @@ Repository: `Thulaanchan/Andril-Backend` | Working branch: `Member-5` | Target: 
 | `B03-T23` | E | Likes, matches, unmatch, block & Social abuse reporting runtime | Yes | Yes | Yes | Merged PR `#842` (`e6373ee`); `SocialAbuseReporting`, `PostgresSocialAbuseReportRepository`, `/api/v1/social/safety/reports` |
 | `B03-T24` | E | Shared Groups runtime & lifecycle/dormancy completeness | Yes | Yes | Yes | Merged PR `#842` (`e6373ee`); `FixLearningApplicantProfileEvidence` (`FORCE RLS` host review) + deletion hold preserved |
 | `B03-T25` | E | Contextual AI consent/revocation readiness (confirming zero AI Document Discovery) | Yes | Yes | Yes | Merged PR `#842` (`e6373ee`); `SocialContextualAiRuntimeExtensions` + `PostgresSocialConsentTransactionAuthority`; fail-closed dispatch |
-| `B03-T26` | F | Persistent Chat runtime wiring behind verified opt-in & authorization | Yes | Pending PR | Local OK (PG Pending) | `MessagingStoreDbContext` (`andril_chat`, RLS) + `PostgresMessagingStore` + `CommunicationChatRuntimeExtensions` (`Enabled=false` default) |
-| `B03-T27` | F | MoodTone validation & realtime SignalR hub composition | Yes | Pending PR | Local OK (PG Pending) | `ChatMoodTonePolicy` fail-closed + `ck_chat_message_mood_tone_pending` + `VerifiedChatHub` (`/hubs/chat`, `RealtimeEnabled=false` default) |
-| `B03-T28` | F | Notifications runtime PostgreSQL repository & fail-closed push dispatch | Yes | Pending PR | Local OK (PG Pending) | `NotificationsDbContext` (`andril_notifications`, `FORCE RLS`) + `PostgresNotificationRecipientAccessReader`; `DenyAll` FCM/APNs preserved |
-| `B03-T29` | F | Calling/streaming & safety moderation human-review integration | Yes | Pending PR | Local OK (PG Pending) | `andril_moderation` (`ModerationCaseHumanReviewPersistence`, `PostgresModerationCaseStore`, opt-in reviewer endpoints); zero fake LiveKit/LLM/FCM/APNs |
-| `B03-T30` | F | Comprehensive Batch 03 acceptance, metric recalculation & consolidated report | Yes | Pending PR | Local OK (PG Pending) | `SecurityTests 2075/2075`, `ArchitectureTests 43/43`, `UnitTests 7582/7582`, `IntegrationTests` offline `154/154`; `M1..M6` & `153`-denominator reconciled |
+| `B03-T26` | F | Persistent Chat runtime wiring behind verified opt-in & authorization | Yes | Yes | Yes | Merged PR `#843` (`8766106`); `MessagingStoreDbContext` (`andril_chat`, RLS) + `PostgresMessagingStore` + `CommunicationChatRuntimeExtensions` (`Enabled=false` default) |
+| `B03-T27` | F | MoodTone validation & realtime SignalR hub composition | Yes | Yes | Yes | Merged PR `#843` (`8766106`); `ChatMoodTonePolicy` fail-closed + `ck_chat_message_mood_tone_pending` + `VerifiedChatHub` (`/hubs/chat`, `RealtimeEnabled=false` default) |
+| `B03-T28` | F | Notifications runtime PostgreSQL repository & fail-closed push dispatch | Yes | Yes | Yes | Merged PR `#843` (`8766106`); `NotificationsDbContext` (`andril_notifications`, `FORCE RLS`) + `PostgresNotificationRecipientAccessReader`; `DenyAll` FCM/APNs preserved |
+| `B03-T29` | F | Calling/streaming & safety moderation human-review integration | Yes | Yes | Yes | Merged PR `#843` (`8766106`); `andril_moderation` (`ModerationCaseHumanReviewPersistence`, `PostgresModerationCaseStore`, opt-in reviewer endpoints); zero fake LiveKit/LLM/FCM/APNs |
+| `B03-T30` | F | Comprehensive Batch 03 acceptance, metric recalculation & consolidated report | Yes | Yes | Yes | Merged PR `#843` (`8766106`); `SecurityTests 2075/2075`, `ArchitectureTests 43/43`, `UnitTests 7582/7582`, `M2 143/143`, `M5 271/271`, 8/8 + 5/5 CI green |
+
+---
+
+## Batch 04 Execution Register (`B04-T01 .. B04-T30`)
+
+> Operational Note: Each Batch 04 task tracks `Impl`, `Merged`, `Verified`, `Config Ready`, and `Prod Operational` separately. Tasks whose live external providers/credentials remain unprovisioned (live PSP secrets, Supabase Storage bucket keys, approved Social MoodTone vocabulary, FCM/APNs keys, LiveKit credentials, LLM keys, or `B02-T02` branch ruleset) cannot be labeled `Prod Operational = Yes`.
+
+| Batch 04 ID | WS | Scope | Impl | Merged | Verified | Config Ready | Prod Operational | External Dependencies / Evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `B04-T01` | A | Admin foundation reconciliation (`PR #827` tests + `AdminGrantRuntimeAndBootstrap` SQL functions) | Yes | Pending PR | Pending CI | Yes | Yes (under config) | Reconciled commit `94e67c1` into `AdminGrantFoundationPostgresTests` without reopening PR `#827` |
+| `B04-T02` | A | Canonical current-session MFA (`SupabaseCurrentMfaEvidenceReader`, `/auth/v1/user` factors, `aal2` + fresh `amr`) | Yes | Pending PR | Pending CI | Yes | Yes (requires Supabase MFA config) | Bound to `session_id`, `exp`, verified factor match & optional session revocation reader |
+| `B04-T03` | A | Admin grant mutation authority (`PostgresAdminGrantMutationAuthority`, `ApprovedAdminPermissions`, atomic `AdminGrantLifecycle`) | Yes | Pending PR | Pending CI | Yes | Yes (under config) | Uses `SECURITY DEFINER` `admin_apply_grant_change`, rejects unapproved keys & self-grants |
+| `B04-T04` | A | Admin permission runtime (`AdminRuntimeExtensions`: `AddVerifiedAdminRuntime` / `MapVerifiedAdminRuntime`) | Yes | Pending PR | Pending CI | Yes | Yes (under `Admin:Runtime:Enabled`) | Preserves `DenyAll` default; restricted role verified via `AdminRuntimePrivilegeCheck` |
+| `B04-T05` | A | Admin bootstrap & lifecycle (`AdminBootstrapService`, `SuperadminBootstrapTool --apply`, owner suspension) | Yes | Pending PR | Pending CI | Yes | Yes (under master secret) | One-time bootstrap fails Conflict if active `admin.grant.issue` exists; zero hardcoded credentials |
+| `B04-T06` | B | Admin API inventory vs `Thulaanchan/Andril-Admin` V4 scaffold | Pending | No | No | - | No | Angular Admin scaffold inspected read-only |
+| `B04-T07` | B | Moderation reviewer security (MFA + reviewer authority separation) | Pending | No | No | - | No | Reconcile `ModerationCase` endpoints & `ConfirmedIdentityRequired` |
+| `B04-T08` | B | Moderation case lifecycle (report->case assignment, evidence, decisions, dispositions) | Pending | No | No | - | No | Pending enforcement policies fail closed |
+| `B04-T09` | B | Learning & Hobbies administration (catalogue curation, Map approval->reward) | Pending | No | No | - | No | Exact module permissions enforced |
+| `B04-T10` | B | AI safety administration (scam/harassment flags & human review) | Pending | No | No | - | No | Major sanctions require human review |
+| `B04-T11` | C | Storage transport verification (`SupabasePrivateStorageClient` unification) | Pending | No | No | - | No | Requires external Supabase bucket URL & `sb_secret_*` |
+| `B04-T12` | C | Profile photo & additional photos operational readiness & cleanup | Pending | No | No | - | No | Requires SixLabors license & bucket creds |
+| `B04-T13` | C | Gallery media lifecycle, versioning & orphan cleanup readiness | Pending | No | No | - | No | Requires `hobbies-gallery-private` bucket creds |
+| `B04-T14` | C | Map capture-to-publication provenance & reward integration | Pending | No | No | - | No | Requires camera statement verifier / bucket creds |
+| `B04-T15` | C | Storage deployment readiness checks & configuration validation | Pending | No | No | - | No | Unavailable storage stays fail closed |
+| `B04-T16` | D | Payment provider contract reconciliation (`PaymentProviderReadiness`) | Pending | No | No | - | No | Requires approved PSP selection & secrets |
+| `B04-T17` | D | Payment verification adapters where contracts exist | Pending | No | No | - | No | Stripe HMAC / Apple JWS / Google Play verifier gating |
+| `B04-T18` | D | Durable webhook processing, signature verification & PostgreSQL replay prevention | Pending | No | No | - | No | Replace in-memory-only webhook replay with persisted store |
+| `B04-T19` | D | Premium lifecycle integration (purchase/upgrade/cancel/expiry & benefit publication) | Pending | No | No | - | No | Requires approved PSP billing credentials |
+| `B04-T20` | D | Refund & financial acceptance (preserving zero invented coin clawback) | Pending | No | No | - | No | Unresolved coin clawback policy retained |
+| `B04-T21` | E | Persistent chat security closure (`MessagingStore` participant/module/match bounds) | Pending | No | No | - | No | Requires match/block verification integration |
+| `B04-T22` | E | SignalR realtime contracts & MoodTone safety | Pending | No | No | - | No | Social MoodTone vocabulary pending approval |
+| `B04-T23` | E | Push notifications device-token lifecycle & fail-closed FCM/APNs dispatch | Pending | No | No | - | No | Requires external FCM/APNs credentials |
+| `B04-T24` | E | Calling & streaming (`LiveKit` Twirp/JWT/webhook contracts fail closed) | Pending | No | No | - | No | Production calling/LiveKit secrets absent |
+| `B04-T25` | E | Learning AI (500-char limit) & Social Contextual AI provider dispatch | Pending | No | No | - | No | Requires external LLM provider keys; zero AI Doc Discovery |
+| `B04-T26` | F | Authoritative full BRD API inventory reconciliation | Pending | No | No | - | No | Distinguishes default/config/QA/dormant/fail-closed/missing |
+| `B04-T27` | F | OpenAPI & generated contract schema reconciliation (`contracts/openapi/*`) | Pending | No | No | - | No | P-19 cross-repo publication note |
+| `B04-T28` | F | Integrated cross-module security, isolation, revocation & concurrency suite | Pending | No | No | - | No | All 3 modules verified isolated |
+| `B04-T29` | F | Deployment, migration & `B02-T02` repository governance readiness | Pending | No | No | - | No | `B02-T02` external repo admin retained |
+| `B04-T30` | F | Comprehensive Batch 04 acceptance, CI parity & completion scoring | Pending | No | No | - | No | Final Batch 04 report (stop before Batch 05) |
 
 ---
 
