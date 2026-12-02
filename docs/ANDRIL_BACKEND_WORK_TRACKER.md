@@ -143,16 +143,16 @@ Repository: `Thulaanchan/Andril-Backend` | Working branch: `Member-5` | Target: 
 | `B04-T18` | D | Durable webhook processing, signature verification & PostgreSQL replay prevention (`20261202090000_EconomyWebhookReplayLedger`) | Yes | Yes | Yes | Yes | Yes (when Stripe configured) | Merged PR `#847` (`cea4efa`); `PostgresWebhookReplayGuard` + `POST /api/v1/economy/webhooks/stripe` |
 | `B04-T19` | D | Premium lifecycle integration (`FulfillAsync` benefit publication & revocation sync) | Yes | Yes | Yes | Yes | No (needs PSP billing creds) | Merged PR `#847` (`cea4efa`); syncs active/revoked `andril_economy.premium_entitlements` alongside `premium_coverages` |
 | `B04-T20` | D | Refund & financial acceptance (`GET /api/v1/economy/reconciliation`) | Yes | Yes | Yes | Yes | Yes (under Economy runtime) | Merged PR `#847` (`cea4efa`); zero invented coin clawback preserved; refund revocation & reconciliation verified |
-| `B04-T21` | E | Persistent chat security closure (`ConfirmedIdentityRequired` on `/api/v1/communication/chat` & `/hubs/chat`) | Yes | Pending PR | Pending CI | Yes | Yes (under Chat flag) | Explicit `VerifiedChatHub` caller identity guard + participant isolation verified |
-| `B04-T22` | E | SignalR realtime contracts & MoodTone safety (`LeaveConversation`, `NotifyTyping`, `ChatMoodTonePolicy`) | Yes | Pending PR | Pending CI | Yes | No (MoodTone vocab pending) | Realtime hub contracts fail closed; Social MoodTone vocabulary remains fail closed |
-| `B04-T23` | E | Push notifications device-token lifecycle (`20261202100000_NotificationsDeviceTokensPersistence`, `NotificationsRuntimeExtensions`) | Yes | Pending PR | Pending CI | Yes | No (needs FCM/APNs keys) | Hashed tokens under `FORCE RLS` + `NotificationPushOrchestrationService` (`DenyAllNotificationPushSender`) |
-| `B04-T24` | E | Calling & streaming readiness (`LiveKitReadinessInspector` + `/health/ready` `checks.communication`) | Yes | Pending PR | Pending CI | Yes | No (needs LiveKit creds) | Fails closed (`fail_closed_disabled`); validates TLS/WSS/256-bit secret when enabled |
-| `B04-T25` | E | Learning AI (500-char limit) & Social Contextual AI provider readiness (`AiProviderReadinessInspector`, `"OpenAiResponses"`) | Yes | Pending PR | Pending CI | Yes | No (needs LLM API keys) | Hardened `IHttpClientFactory` gated on valid config; dispatch fails closed without grant; zero AI Doc Discovery |
-| `B04-T26` | F | Authoritative full BRD API inventory reconciliation | Pending | No | No | - | No | Distinguishes default/config/QA/dormant/fail-closed/missing |
-| `B04-T27` | F | OpenAPI & generated contract schema reconciliation (`contracts/openapi/*`) | Pending | No | No | - | No | P-19 cross-repo publication note |
-| `B04-T28` | F | Integrated cross-module security, isolation, revocation & concurrency suite | Pending | No | No | - | No | All 3 modules verified isolated |
-| `B04-T29` | F | Deployment, migration & `B02-T02` repository governance readiness | Pending | No | No | - | No | `B02-T02` external repo admin retained |
-| `B04-T30` | F | Comprehensive Batch 04 acceptance, CI parity & completion scoring | Pending | No | No | - | No | Final Batch 04 report (stop before Batch 05) |
+| `B04-T21` | E | Persistent chat security closure (`ConfirmedIdentityRequired` on `/api/v1/communication/chat` & `/hubs/chat`) | Yes | Yes | Yes | Yes | Yes (under Chat flag) | Merged PR `#848` (`d551d6b`); `VerifiedChatHub` caller identity guard + participant isolation |
+| `B04-T22` | E | SignalR realtime contracts & MoodTone safety (`LeaveConversation`, `NotifyTyping`, `ChatMoodTonePolicy`) | Yes | Yes | Yes | Yes | No (MoodTone vocab pending) | Merged PR `#848` (`d551d6b`); Social MoodTone vocabulary remains fail closed |
+| `B04-T23` | E | Push notifications device-token lifecycle (`20261202100000_NotificationsDeviceTokensPersistence`, `NotificationsRuntimeExtensions`) | Yes | Yes | Yes | Yes | No (needs FCM/APNs keys) | Merged PR `#848` (`d551d6b`); hashed tokens under `FORCE RLS` + `NotificationPushOrchestrationService` |
+| `B04-T24` | E | Calling & streaming readiness (`LiveKitReadinessInspector` + `/health/ready` `checks.communication`) | Yes | Yes | Yes | Yes | No (needs LiveKit creds) | Merged PR `#848` (`d551d6b`); fails closed (`fail_closed_disabled`) without credentials |
+| `B04-T25` | E | Learning AI (500-char limit) & Social Contextual AI provider readiness (`AiProviderReadinessInspector`, `"OpenAiResponses"`) | Yes | Yes | Yes | Yes | No (needs LLM API keys) | Merged PR `#848` (`d551d6b`); hardened `IHttpClientFactory` gated on valid config; zero AI Doc Discovery |
+| `B04-T26` | F | Authoritative full BRD API inventory reconciliation | Yes | Pending PR | Pending CI | Yes | Yes (inventory verified) | Verified counts: `162` prod/config-gated controller/Minimal API ops (`48` controllers + `114` Minimal APIs) + `/health`/`/health/ready`, `35` Controlled QA ops, `42` dormant `[NonController]` ops, `100` contract ops across 6 `contracts/openapi/*` files |
+| `B04-T27` | F | OpenAPI & generated contract schema reconciliation (`M2OpenApiServiceCollectionExtensions`, `contracts/openapi/*`) | Yes | Pending PR | Pending CI | Yes | Yes (contract parity verified) | Dynamic `NotificationsController` OpenAPI description + `WorkstreamFOpenApiAndReadinessTests`; preserves `andril-api.v1.yaml` (`55`) and Social/Groups (`37`) parity |
+| `B04-T28` | F | Integrated cross-module security, isolation, revocation & concurrency suite (`WorkstreamFCrossModuleBatch04PostgresTests`) | Yes | Pending PR | Pending CI | Yes | Yes (PostgreSQL verified) | Verifies 10 DbContexts `HasPendingModelChanges() == false` + 3-module Learning/Hobbies/Social isolation, revocation & concurrent updates on Postgres |
+| `B04-T29` | F | Deployment, migration & `B02-T02` repository governance readiness | Yes | Pending PR | Pending CI | Yes | No (`B02-T02` admin retained) | `/health/ready` checks 6 subsystems cleanly without secrets; `B02-T02` branch protection remains external repo admin |
+| `B04-T30` | F | Comprehensive Batch 04 acceptance, CI parity & completion scoring | Yes | Pending PR | Pending CI | Yes | Yes (Batch 04 closed) | All 30 tasks (`B04-T01..T30`) accounted for with external blockers isolated and Batch 05 proposed separately |
 
 ---
 
@@ -174,52 +174,52 @@ Repository: `Thulaanchan/Andril-Backend` | Working branch: `Member-5` | Target: 
 
 ---
 
-## Batch 03 Verified Metrics Reconciliation (`M1..M6` & Endpoint Inventory)
+## Batch 04 Verified Metrics Reconciliation (`M1..M6` & Endpoint Inventory)
 
-### Measured Endpoint Inventory (`src/Andril.API`, Post-Batch 03)
+### Measured Endpoint Inventory (`src/Andril.API`, Post-Batch 04)
 - **Active MVC Controller Operations (`[Http*]` excluding `[NonController]`):** `48` across 16 active controllers (`Accounts=21`, `Social=15`, `Groups=9`, `Communication/Notifications=3`).
-- **Root + Runtime-Wired Minimal API & SignalR Hub Operations (`Map*` excluding `Controlled*`):** `101` (`Program.cs /health=1`, `Accounts=17`, `Communication=3`, `Economy=14`, `Health/Readiness=1`, `Hobbies=26`, `Learning=32`, `Moderation=2`, `Social=5`) — total **149** non-controlled production/feature-gated operations (compared against the `09_ANDRIL_Final_Audit_Validation.md` baseline of `22` default + `74` config-active + `14` gated = `110` inside the original `153`-denominator audit).
-- **Controlled QA/Test Endpoints (`Controlled*Extensions`):** `35` (isolated to controlled test/development fixtures).
-- **Dormant Legacy Controller Actions (`[NonController]`):** `42` across 15 controller files (explicitly superseded or held pending contracts; excluded from operational counts).
-- **OpenAPI Contract (`contracts/openapi/andril-api.v1.yaml`):** `44` paths / `55` operations at default unconfigured startup.
+- **Root + Runtime-Wired Minimal API & SignalR Hub Operations (excluding `Controlled*` QA):** `115` (`Program.cs /health=1` + `114` `.Map*`/`.MapHub` calls across `Andril.API/Extensions`: `Accounts=17`, `Admin=7`, `Communication=3`, `Economy=17`, `Moderation=5`, `Notifications=2`, `Health/Readiness=1`, `Hobbies=26`, `Learning=32`, `Social=5`) — total **163** production / configuration-gated HTTP & SignalR operations (expanding from `149` post-Batch 03 with Batch 04 Admin, Moderation, Economy webhook/reconciliation, and Notification push-device runtime surfaces).
+- **Controlled QA / Sandbox Endpoints (`ControlledQaCombinedHostExtensions` + `ControlledLearning*`):** `35` (`19` combined host + `16` Learning controlled endpoints).
+- **Dormant Legacy Controller Actions (`[NonController]`):** `42` (preserved as `[NonController]`, excluded from runtime exposure).
+- **OpenAPI Contracts (`contracts/openapi/*`):** `100` operations across 6 contract specs (`andril-api.v1.yaml=55`, `social-matching.v1.yaml=19`, `shared-groups.v1.yaml=15`, `social-questionnaire.v1.yaml=3`, `social-received-likes.v1.yaml=2`, `learning-catalogue.v1.json=6`), with `M2OpenApiServiceCollectionExtensions` dynamically reflecting fail-closed vs active PostgreSQL `NotificationsController` registration.
 
-### Module-by-Module Progression (`M1..M6` vs `09_ANDRIL_Final_Audit_Validation.md` Baseline)
-*(Production Readiness remains conservative wherever external provider secrets/contracts are absent and fail closed.)*
+### Module-by-Module Progression (`M1..M6` Post-Batch 04)
+*(Production Operational = Yes only where external provider keys, legal/product approvals, and live infrastructure contracts are present; unconfigured subsystems strictly fail closed.)*
 
-| Module | Baseline (`09_ANDRIL`) | Batch 03 Delivered Capability & Measured State | Remaining External / Production Blockers |
-| --- | --- | --- | --- |
-| **`M1` (Learning)** | `73.0%` | `32` non-controlled Minimal APIs wired via `AddVerified*`/`MapVerified*` (`Classrooms`, `CV`, `Portfolio`, `Diary`, `Imports`, `Catalogue`, `Setup`, `Circles`, `AI History`, `AI 500-char cap`, `XP`); Learning Home admission (`T03`) verified | External LLM API provider keys; catalogue content seeding |
-| **`M2` (Accounts / Economy)** | `81.0%` | `21` controller + `17` Accounts + `14` Economy Minimal APIs wired (`Home Admission`, `Session`, `Owner Lifecycle`, `Module Lifecycle`, `Privacy`, `Location`, `AdditionalPhotos`, `Entitlements`, `Phase04 Purchases/Transfers/Gifts`, `HMAC PSP verifier`, `Refund audit`) | External PSP webhook secrets (`Stripe`, `Apple StoreKit 2`, `Google Play`); coin-clawback policy; Supabase Storage bucket creds |
-| **`M3` (Hobbies)** | `59.5%` (`0% API`) | `26` non-controlled Minimal APIs wired (`Gallery`, `Community`, `Preferences`, `People/Connections`, `Clubs C04`, `Map` discovery & capture sessions, `FlightPoints` +5/+10 ledger, private media signer & cleanup); Events strictly excluded | Supabase Storage bucket credentials for Gallery/Map private objects |
-| **`M4` (Communication)** | `44.0%` (`40% DB / 25% API`) | `MessagingStoreDbContext` (`andril_chat`, `FORCE RLS`), MoodTone fail-closed policy + SQL check, `/hubs/chat` SignalR + chat endpoints (`3` Minimal APIs), `NotificationsDbContext` (`andril_notifications`, `FORCE RLS`) + `PostgresNotificationRecipientAccessReader` + `3` Notification controller ops | External `LiveKit` WebRTC calling credentials, `FCM`/`APNs` device registration & push transport keys, approved Social MoodTone vocabulary |
-| **`M5` (Social / Groups)** | `81.5%` | `15` Social + `9` Groups controller ops + `5` Social Minimal APIs (`SocialMatching` 18+ opt-in projection, optional Personality, `/api/v1/social/safety/reports` abuse reporting, `FixLearningApplicantProfileEvidence` `FORCE RLS`, Contextual AI consent/revocation + `andril_moderation` cases) | External LLM keys for Contextual AI dispatch (currently fail-closed); bucket credentials |
-| **`M6` (Admin / Moderation)** | `31.0%` (`0% API / 30% DB`) | `/health/ready`, `DenyAll` default admin RBAC + `AddAdminModuleAuthorization`, Map moderation lifecycle (`M3`), `andril_moderation` (`reviewer_grants`, `cases`, `case_audit_events`, M2-only `authorize_reviewer` + `2` opt-in case endpoints) | Full Admin user-management HTTP surface & `B02-T02` repository governance ruleset |
+| Module | Batch 04 Delivered Capability & Hardening | Remaining External / Production Blockers |
+| --- | --- | --- |
+| **`M1` (Learning)** | `AdminPermissionBackedLearningCatalogueCurationAuthority`, Learning AI `500`-grapheme cap verified, zero AI Document Discovery, `AiProviderReadinessInspector` + hardened `"OpenAiResponses"` `HttpClient` pipeline (`Learning:AiRuntime`) | Live external LLM API keys & catalogue content seeding |
+| **`M2` (Accounts / Economy)** | `StripeHmacPaymentAdapter`, `20261202090000_EconomyWebhookReplayLedger` + `PostgresWebhookReplayGuard`, `POST /api/v1/economy/webhooks/stripe`, `GET /api/v1/economy/reconciliation`, `FulfillAsync` & revocation sync on `premium_entitlements`, dynamic `NotificationsController` OpenAPI | Live Stripe webhook secret (`Stripe:WebhookSecret`), Apple StoreKit 2 & Google Play billing keys, commercial coin-clawback policy, SixLabors license & Supabase Storage creds |
+| **`M3` (Hobbies)** | `StorageReadinessInspector` (`checks.storage`), `SupabasePrivateStorageClient` `.supabase.co`/`sb_secret_` hardening, `20261202080000_AdditionalPhotoIntegrityAndCleanup` SHA-256 digest & orphan queue, `PostgresMapOrphanCleanupBatchReconciler` (`Hobbies:Map:EnableOrphanCleanup`) preserving 6-migration `HobbiesMapDbContext` invariant | Live Supabase private Storage bucket credentials & hardware map capture attestation service |
+| **`M4` (Communication)** | `ConfirmedIdentityRequired` on `/api/v1/communication/chat` & `/hubs/chat`, `VerifiedChatHub` caller validation + `LeaveConversation`/`NotifyTyping`, `20261202100000_NotificationsDeviceTokensPersistence` hashed device-token store (`FORCE RLS` + `SECURITY DEFINER`), `NotificationPushOrchestrationService` (`DenyAll` push sender), `LiveKitReadinessInspector` (`checks.communication`) | Live `LiveKit` calling credentials, `FCM`/`APNs` push provider keys, approved Social `MoodTone` vocabulary |
+| **`M5` (Social / Groups)** | 3-module `Learning`/`Hobbies`/`Social` cross-module isolation, `SocialContextualAi` hardened `"OpenAiResponses"` client wiring (dispatch stays fail closed without grant), adult-only matching & abuse/group isolation verified on PostgreSQL | Live external LLM API keys & private media bucket credentials |
+| **`M6` (Admin / Moderation)** | `20261202070100_AdminUserStandingReadFunction` (`/users/{accountId}/standing`), `/system/health`, `20261202070000_AiSafetyReviewQueuePersistence` + `/api/v1/admin/ai-safety/*`, `ModerationCaseRuntimeExtensions` (`ConfirmedIdentityRequired` + optional MFA + `GET`/case assignment), `AdminPermissionBackedLearningCatalogueCurationAuthority` | Automated AI safety classifier model/provider & `B02-T02` repository branch protection ruleset |
 
 ---
 
 ## Retained External & Business Blockers (Not Fabricated)
 
 1. **`B02-T02` (Governance Blocker):** `Develop` branch protection/ruleset configuration remains external repository administration outside authorized automated code changes.
-2. **External PSP Webhook Secrets / Store Billing Credentials:** No production Stripe, Apple App Store, or Google Play webhook secret/signing key is configured in repo; `FailClosedPhase04PaymentAdapter`, `IApprovedUpgradeBilling`, and `IApprovedRenewalEvidence` fail closed (`503`) outside Development/QA fixtures.
-3. **Unresolved Commercial Refund, Storage, Communication & LLM Contracts:** No invented coin-clawback policy for refunded/chargeback gift purchases (`ReconciliationRequired` routes safely to review); private object storage (`ProfilePhotos`, `AdditionalProfilePhotos`, `Gallery`, `Map`) lacks Supabase bucket credentials (`503`/`DenyAll`); `LiveKit` calling, `FCM`/`APNs` push tokens, approved Social `MoodTone` vocabulary, and production LLM provider keys remain absent and strictly fail closed.
+2. **External PSP Webhook Secrets, Store Billing Credentials & Refund Policy:** Apple App StoreKit 2, Google Play Billing, and live Stripe `whsec_*` signing secrets remain absent from source/CI; commercial coin-clawback rules for gift chargebacks remain unapproved (`ReconciliationRequired`).
+3. **Private Storage, Media License, Comms & LLM Credentials:** Supabase `sb_secret_*` storage keys, commercial `SixLabors` license key, `LiveKit` production calling keys, `FCM`/`APNs` push keys, approved Social `MoodTone` vocabulary, and external OpenAI/LLM API keys remain absent and strictly fail closed.
 
 ---
 
-## Proposed Next 30 Tasks (Batch 04 Candidates — Proposed, Not Started)
+## Proposed Next 30 Tasks (Batch 05 Candidates — Proposed, Not Started)
 
-1. Approved Supabase Storage HTTP/S3 object transport adapters and live bucket integration for `ProfilePhotos`, `AdditionalProfilePhotos`, `Gallery`, and `Map` private media.
-2. External billing & commerce hardening: production Stripe / Apple StoreKit 2 / Google Play Billing webhook handlers + approved commercial gift-refund clawback rules.
-3. Communication transport activation: approved Social `MoodTone` vocabulary configuration, `FCM`/`APNs` device token registration & push provider adapters, and `LiveKit` call signaling/room authorization.
-4. External LLM provider adapters (Learning AI + Social Contextual AI), `M6` Admin user/moderation endpoint expansion, and `B02-T02` repository branch protection rollout.
+1. Provision and wire live secrets/adapters for Stripe/StoreKit/Google Play webhooks, Supabase Storage buckets, `SixLabors` photo normalizer license, `LiveKit` calling rooms, `FCM`/`APNs` push transport, and approved Social `MoodTone` vocabulary.
+2. Activate production external LLM provider dispatch gates (Learning AI & Social Contextual AI) and AI safety classifier ingestion backed by durable token budgets.
+3. Expand `M6` Admin management workflows (`Andril-Admin` operator UI reconciliation, full dispute/refund resolution actions) and close `B02-T02` external branch protection ruleset.
+4. Execute pre-production load, failover, observability, and secret-rotation drills across the full PostgreSQL & readiness stack.
 
 ---
 
 ## Predicted Failure Risks, Automatically Resolved Failures & Prevention Log
 
 - **Workstreams A–F Prevention Rules Enforced:**
-  - Kept `SocialDbContext` (`11` migrations) and `ChatDbContext` (`internal sealed`, empty migrations, `null` snapshot) strictly isolated using `SocialRuntimeDbContext`, `MessagingStoreDbContext`, and `NotificationsDbContext` with independent `__EFMigrationsHistory_*` tables.
-  - Corrected `FlightPointsRewardProducerService` RLS reads (`PR #841`), `account_starter_memberships`/`social_profile_blocks` schema alignment & `andril_social_ai` grants (`PR #842`), and `ModerationCaseCoordinationService` dependency argument order + `DenyAllNotificationPushSender` composition (`Workstream F`).
-  - Kept `requiredM2 == 143` invariant exact in `scripts/ci/member-02-required-db-tests.json` while adding runtime PostgreSQL tests to `member-05-runtime-required-db-tests.txt` (`80` total entries) + `offlineOnlySkips` (`873`).
+  - Kept `HobbiesMapDbContext` (6 migrations), `EconomyDbContext` (3 migrations), `Phase04FinancialApi` (18 ops), `AddNotifications()` (3 scoped defaults), `NotificationsDbContext` entity model (single entity), `SocialDbContext` (11 migrations), and `requiredM2 == 143` strictly intact while extending `Notifications` with unmanaged SQL table + `SECURITY DEFINER` RPCs (`20261202100000_NotificationsDeviceTokensPersistence`).
+  - Fixed live DI resolution gap where `PostgresNotificationRepository` (`DbContext`) failed inside `AddVerifiedNotificationsRuntime` by binding it explicitly to `NotificationsDbContext` and registering `HttpCurrentUser`/`OnboardingIdentity` via `TryAddScoped`.
+  - Maintained dual-manifest parity across `scripts/ci/member-05-runtime-required-db-tests.txt` and `offlineOnlySkips` in `scripts/ci/member-02-required-db-tests.json` with zero duplicate entries.
 
 ---
 
