@@ -52,6 +52,9 @@ builder.Services.AddDenyAllAdminAuthorization();
 builder.Services.AddAdminModuleAuthorization();
 builder.Services.AddVerifiedSocialAbuseReportingRuntime(builder.Configuration);
 builder.Services.AddVerifiedSocialContextualAiRuntime(builder.Configuration);
+builder.Services.AddVerifiedCommunicationChatRuntime(builder.Configuration);
+builder.Services.AddVerifiedNotificationsRuntime(builder.Configuration);
+builder.Services.AddVerifiedModerationCaseRuntime(builder.Configuration);
 
 if (builder.Environment.IsDevelopment())
 {
@@ -135,6 +138,8 @@ app.MapVerifiedAccountPrivacyAndLocations();
 app.MapVerifiedEconomyRuntime();
 app.MapVerifiedSocialAbuseReportingRuntime();
 app.MapVerifiedSocialContextualAiRuntime();
+app.MapVerifiedCommunicationChatRuntime();
+app.MapVerifiedModerationCaseRuntime();
 app.MapGet("/health", () => Results.Ok(new { status = "ok" }))
    .WithName("HealthCheck")
    .AllowAnonymous();
