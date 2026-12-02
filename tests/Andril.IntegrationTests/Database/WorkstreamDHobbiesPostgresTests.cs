@@ -115,7 +115,7 @@ public sealed class WorkstreamDHobbiesPostgresTests
                 var incompleteScope = new GroupsPostgresScope(
                     scopeAccounts,
                     groupsDb.Options(),
-                    new SharedGroupsDatabase.FixtureProfileService(new PrivateProfileRepository(scopeAccounts), actorIncomplete.Account),
+                    new FullFixtureProfileService(new PrivateProfileRepository(scopeAccounts), actorIncomplete.Account),
                     actorIncomplete,
                     groupsDb.Role,
                     new HashSet<string>(["hobbies"], StringComparer.Ordinal),
@@ -126,7 +126,7 @@ public sealed class WorkstreamDHobbiesPostgresTests
                 var completeScope = new GroupsPostgresScope(
                     scopeAccounts,
                     groupsDb.Options(),
-                    new SharedGroupsDatabase.FixtureProfileService(new PrivateProfileRepository(scopeAccounts), actorA.Account),
+                    new FullFixtureProfileService(new PrivateProfileRepository(scopeAccounts), actorA.Account),
                     actorA,
                     groupsDb.Role,
                     new HashSet<string>(["hobbies"], StringComparer.Ordinal),
@@ -275,8 +275,8 @@ public sealed class WorkstreamDHobbiesPostgresTests
             (contribution_id, owner_hobbies_module_profile_id, attraction_id, capture_session_id, private_photo_storage_object_key, description, location_evidence, submitted_at_utc, moderation_status)
             VALUES ('{contribApproved}', '{ownerA}', '{activeAttraction}', '{sessionA}', 'map/a.jpg', 'Sunrise', '{evidenceJson}'::jsonb, '{now:O}', 1);
             INSERT INTO andril_hobbies.map_private_media
-            (media_id, subject_id, profile_id, attraction_id, session_id, challenge, reserved_at, upload_expires_at, private_reference, version, sha256, captured_at, finalized_at)
-            VALUES ('{mediaId}', '{reviewerId}', '{ownerA}', '{activeAttraction}', '{sessionA}', '{Guid.NewGuid()}', '{now.AddMinutes(-2):O}', '{now.AddMinutes(10):O}', 'map/a.jpg', 'v1', '{new string('A', 64)}', '{now.AddMinutes(-1):O}', '{now:O}');
+            (media_id, subject_id, profile_id, attraction_id, session_id, capture_challenge, reserved_at, upload_expires_at, private_reference, version, sha256, captured_at, finalized_at)
+            VALUES ('{mediaId}', '{reviewerId}', '{ownerA}', '{activeAttraction}', '{sessionA}', '{Guid.NewGuid()}', '{now.AddSeconds(-30):O}', '{now.AddSeconds(60):O}', 'map/a.jpg', 'v1', '{new string('A', 64)}', '{now.AddSeconds(-5):O}', '{now:O}');
             INSERT INTO andril_hobbies.map_moderation_receipts
             (decision_id, contribution_id, attraction_id, profile_id, session_id, reviewer_subject, action, expected_revision, revision, decided_at, media_id)
             VALUES ('{decisionId}', '{contribApproved}', '{activeAttraction}', '{ownerA}', '{sessionA}', '{reviewerId}', 1, 0, 1, '{now:O}', '{mediaId}');
@@ -411,6 +411,20 @@ public sealed class WorkstreamDHobbiesPostgresTests
     private sealed record PeopleResponse(HobbiesDiscoveryCardDto[] People);
     private sealed record FlightPointsClaimResponse(string Outcome, int PointsAwarded, bool IncludesFirstExplorerBonus, long? NetBalance);
     private sealed record BalanceResponse(long NetBalance);
+
+    private sealed class FullFixtureProfileService(PrivateProfileRepository repository, Guid account) : IPrivateProfileService
+    {
+        public Task<T> WithAuthorizedProfileAsync<T>(string module, Func<PrivateProfileDto, Task<T>> action, CancellationToken token) =>
+            repository.WithAuthorizedProfileAsync(account, module, _ => { },
+                profile => action(new PrivateProfileDto(profile.Id, profile.Module, profile.CreatedAtUtc)
+                {
+                    DisplayName = profile.DisplayName,
+                    Bio = profile.Bio,
+                    Visibility = profile.Visibility
+                }), token);
+        public Task<PrivateProfileDto> GetAsync(string module, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task<PrivateProfileDto> CreateAsync(string module, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+    }
 
     private sealed class MutableTestActor(SharedGroupsDatabase.Actor initial) : ICurrentUser, IOnboardingIdentity
     {
