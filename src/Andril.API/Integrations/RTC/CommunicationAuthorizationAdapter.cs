@@ -417,7 +417,10 @@ public sealed class CommunicationAuthorizationAdapter : IChatAccessAuthorizer
                 return null;
             }
 
-            return new ChatAuthorizedActor(subjectId, account.Id, profile.ProfileId, module, conversationId, directPeerProfileId);
+            return new ChatAuthorizedActor(subjectId, account.Id, profile.ProfileId, module, conversationId)
+            {
+                DirectPeerProfileId = directPeerProfileId
+            };
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {

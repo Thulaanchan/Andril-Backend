@@ -20,9 +20,10 @@ public sealed record ChatAuthorizedActor(
     Guid AccountId,
     Guid ModuleProfileId,
     ChatModule Module,
-    Guid ConversationId,
-    Guid? DirectPeerProfileId = null)
+    Guid ConversationId)
 {
+    public Guid? DirectPeerProfileId { get; init; }
+
     public override string ToString() => nameof(ChatAuthorizedActor);
 }
 
