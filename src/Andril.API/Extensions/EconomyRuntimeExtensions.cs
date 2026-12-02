@@ -1,6 +1,7 @@
 using System.Data;
 using Andril.API.Authentication;
 using Andril.API.Authorization.Economy;
+using Andril.API.Integrations.Payments;
 using Andril.Common.Accounts;
 using Andril.Common.Accounts.Onboarding;
 using Andril.Economy.Premium;
@@ -58,7 +59,7 @@ public static class EconomyRuntimeExtensions
         services.TryAddScoped<LiveFinancialAuthority>();
         services.TryAddScoped<IPhase04FinancialAuthority>(sp => sp.GetRequiredService<LiveFinancialAuthority>());
         services.TryAddScoped<IApprovedFinancialCatalogue, ApprovedFinancialCatalogue>();
-        services.TryAddScoped<IPhase04PaymentAdapter, FailClosedPhase04PaymentAdapter>();
+        services.TryAddScoped<IPhase04PaymentAdapter, ConfiguredPhase04PaymentRouter>();
         services.TryAddScoped<Phase04FinancialStore>();
         services.TryAddScoped<ICoinWalletRepository, PostgresCoinWalletRepository>();
         services.TryAddScoped<ICoinWalletService, CoinWalletService>();

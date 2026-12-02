@@ -1,4 +1,5 @@
 using Andril.API.Extensions;
+using Andril.API.Integrations.Payments;
 using Andril.Economy.Premium;
 using Andril.Economy.Wallet;
 using Andril.Persistence.DbContexts;
@@ -36,6 +37,31 @@ public sealed class EconomyRuntimeCompositionTests
         var ex = await Assert.ThrowsAsync<FinancialContractException>(() =>
             adapter.VerifyAsync("opaque-webhook-or-receipt", CancellationToken.None));
         Assert.Equal("psp_provider_contract", ex.Code);
+    }
+
+    [Fact]
+    public async Task PaymentProviderReadinessInspector_AndRouter_FailClosedWithoutConfiguredCredentialsAndRedactSecrets()
+    {
+        var emptyConfig = new ConfigurationBuilder().AddInMemoryCollection([]).Build();
+        var emptyReport = PaymentProviderReadinessInspector.Inspect(emptyConfig);
+        Assert.False(emptyReport.AnyProviderReady);
+        Assert.Equal(3, emptyReport.Providers.Count);
+        Assert.All(emptyReport.Providers, p => Assert.False(p.CredentialsConfigured));
+
+        var router = new ConfiguredPhase04PaymentRouter([], emptyConfig);
+        Assert.Equal("unconfigured", router.Provider);
+        var ex = await Assert.ThrowsAsync<FinancialContractException>(() =>
+            router.VerifyAsync("signed-payload", CancellationToken.None));
+        Assert.Equal("psp_provider_contract", ex.Code);
+
+        var options = new PaymentProviderOptions
+        {
+            Stripe = new() { Enabled = true, WebhookSigningSecret = "secret_value_redacted", ApiKey = "sk_live_redacted" }
+        };
+        var text = options.ToString();
+        Assert.DoesNotContain("secret_value_redacted", text);
+        Assert.DoesNotContain("sk_live_redacted", text);
+        Assert.Contains("StripeConfigured=True", text);
     }
 
     [Fact]
