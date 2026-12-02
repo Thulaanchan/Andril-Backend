@@ -51,7 +51,7 @@ internal sealed class BridgeAdminProviderSessionValidator(
         CancellationToken cancellationToken)
     {
         if (sessionReader is null)
-            return true;
+            return false;
 
         try
         {
@@ -193,7 +193,7 @@ internal sealed class HttpSupabaseMfaFactorVerifier(
 
 /// <summary>
 /// Canonical current-session MFA evidence reader bound to the active verified Supabase JWT,
-/// upstream verified factor record, session freshness/expiry, and optional provider session revocation projection (`B04-T02`).
+/// upstream verified factor record, session freshness/expiry, and mandatory provider session revocation projection (`B04-T02`).
 /// Never trusts client-supplied MFA headers, boolean claims, or cached roles.
 /// </summary>
 public sealed class SupabaseCurrentMfaEvidenceReader(
@@ -242,7 +242,7 @@ public sealed class SupabaseCurrentMfaEvidenceReader(
             return false;
         }
 
-        if (sessionValidator is not null &&
+        if (sessionValidator is null ||
             !await sessionValidator.IsCurrentSessionActiveAsync(verifiedSubject, sessionId, cancellationToken))
         {
             return false;
@@ -253,8 +253,11 @@ public sealed class SupabaseCurrentMfaEvidenceReader(
             header.Parameter,
             methods,
             cancellationToken);
-        if (upstream != SupabaseMfaFactorVerification.Verified)
+        if (upstream != SupabaseMfaFactorVerification.Verified ||
+            !await sessionValidator.IsCurrentSessionActiveAsync(verifiedSubject, sessionId, cancellationToken))
+        {
             return false;
+        }
 
         // Revalidate identity, token expiry, MFA freshness, and session binding after upstream I/O.
         var postIoNow = clock.GetUtcNow();

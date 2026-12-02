@@ -177,6 +177,13 @@ Repository: `Thulaanchan/Andril-Backend` | Working branch: `Member-5` | Target: 
 
 ---
 
+## Batch 05 B05-T22 Security Checkpoint
+
+- Implemented candidate: missing current-session MFA now denies Moderation Case review, AI Safety decisions and Learning catalogue curation. Missing provider session validation/projection denies Admin MFA; session validity is rechecked after upstream factor verification.
+- Verification: regression cases cover absent MFA/session authorities and provider-session revocation during factor verification. Mandatory CI and independent security acceptance remain pending; this checkpoint does not mark `B05-T21..T25` complete, merged or operational.
+
+---
+
 ## Angular Admin (`Thulaanchan/Andril-Admin`) API Inventory Reconciliation (`B04-T06`)
 
 > Inspected read-only from `Thulaanchan/Andril-Admin` (`V4 folder-only scaffold`; no TypeScript HTTP DTOs/services generated yet in frontend repo). Maps all 13 Admin scaffold areas to verified backend contracts and routes:

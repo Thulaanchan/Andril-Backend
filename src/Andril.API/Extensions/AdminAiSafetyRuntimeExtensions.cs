@@ -103,7 +103,7 @@ public static class AdminAiSafetyRuntimeExtensions
             }
 
             var mfa = httpContext.RequestServices.GetService<IAdminCurrentMfaEvidenceReader>();
-            if (mfa is not null && !await mfa.HasCurrentMfaAsync(subject, cancellationToken))
+            if (mfa is null || !await mfa.HasCurrentMfaAsync(subject, cancellationToken))
                 return Results.Forbid();
 
             var modulePolicy = PolicyPrefix + request.ModuleScope;
@@ -116,7 +116,7 @@ public static class AdminAiSafetyRuntimeExtensions
                 return Results.Forbid();
 
             // Re-verify MFA and module grant immediately before persistence.
-            if ((mfa is not null && !await mfa.HasCurrentMfaAsync(subject, cancellationToken)) ||
+            if ((mfa is null || !await mfa.HasCurrentMfaAsync(subject, cancellationToken)) ||
                 !(await authorization.AuthorizeAsync(httpContext.User, null, modulePolicy)).Succeeded)
             {
                 return Results.Forbid();

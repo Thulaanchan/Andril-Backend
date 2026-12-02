@@ -9,7 +9,7 @@ namespace Andril.API.Authorization.Learning;
 
 /// <summary>
 /// Server-authoritative Learning Catalogue curation authority backed by M6 module admin grants,
-/// verified current-session MFA (when configured), confirmed identity, and explicit Product approval reference (`B04-T09`).
+/// verified current-session MFA, confirmed identity, and explicit Product approval reference (`B04-T09`).
 /// Revalidates authorization both before executing and immediately before commit.
 /// </summary>
 public sealed class AdminPermissionBackedLearningCatalogueCurationAuthority(
@@ -60,7 +60,7 @@ public sealed class AdminPermissionBackedLearningCatalogueCurationAuthority(
 
         try
         {
-            if (mfa is not null && !await mfa.HasCurrentMfaAsync(subject, cancellationToken))
+            if (mfa is null || !await mfa.HasCurrentMfaAsync(subject, cancellationToken))
                 return null;
 
             var granted = await permissions.HasPermissionAsync(
@@ -71,7 +71,7 @@ public sealed class AdminPermissionBackedLearningCatalogueCurationAuthority(
             if (!granted)
                 return null;
 
-            if (mfa is not null && !await mfa.HasCurrentMfaAsync(subject, cancellationToken))
+            if (mfa is null || !await mfa.HasCurrentMfaAsync(subject, cancellationToken))
                 return null;
 
             return currentUser.IsAuthenticated &&

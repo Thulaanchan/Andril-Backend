@@ -53,6 +53,13 @@ public sealed class WorkstreamBAdminAndSafetySecurityTests
             [new LearningCatalogueSkill(Guid.NewGuid(), categoryId, "Japanese", true, LearningSkillCatalogueStatus.Active)]));
 
         var executed = 0;
+        // A granted permission alone must never bypass a missing MFA authority.
+        var noMfaAuthority = new AdminPermissionBackedLearningCatalogueCurationAuthority(
+            current, identity, reader, "learning.catalogue.publish");
+        Assert.Equal(LearningCatalogueOutcome.Denied, await noMfaAuthority.WithAuthorizedPublicationAsync(
+            Guid.NewGuid(), validPub, _ => { executed++; return Task.FromResult(LearningCatalogueOutcome.Available); }));
+        Assert.Equal(0, executed);
+
         // Missing MFA denies without invoking callback:
         mfa.Allow = false;
         Assert.Equal(LearningCatalogueOutcome.Denied, await authority.WithAuthorizedPublicationAsync(

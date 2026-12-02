@@ -34,6 +34,45 @@ public sealed class WorkstreamAAdminAndMfaSecurityTests
         Assert.True(await reader.HasCurrentMfaAsync(subject));
     }
 
+    [Fact]
+    public async Task SupabaseCurrentMfaEvidenceReader_DeniesWhenSessionValidatorIsMissing()
+    {
+        var subject = Guid.NewGuid();
+        var now = DateTimeOffset.UtcNow;
+        var reader = CreateMfaReader(
+            subject, Guid.NewGuid(), now, "aal2",
+            $"[{{\"method\":\"totp\",\"timestamp\":{now.AddSeconds(-30).ToUnixTimeSeconds()}}}]",
+            SupabaseMfaFactorVerification.Verified, true,
+            omitSessionValidator: true);
+
+        Assert.False(await reader.HasCurrentMfaAsync(subject));
+    }
+
+    [Fact]
+    public async Task BridgeAdminProviderSessionValidator_DeniesWithoutProviderSessionProjection()
+    {
+        var validator = new BridgeAdminProviderSessionValidator(TimeProvider.System);
+        Assert.False(await validator.IsCurrentSessionActiveAsync(
+            Guid.NewGuid(), Guid.NewGuid(), CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task SupabaseCurrentMfaEvidenceReader_DeniesSessionRevokedDuringFactorVerification()
+    {
+        var subject = Guid.NewGuid();
+        var sessionId = Guid.NewGuid();
+        var now = DateTimeOffset.UtcNow;
+        var session = new RevocableSessionValidator(subject, sessionId);
+        var reader = CreateMfaReader(
+            subject, sessionId, now, "aal2",
+            $"[{{\"method\":\"totp\",\"timestamp\":{now.AddSeconds(-30).ToUnixTimeSeconds()}}}]",
+            SupabaseMfaFactorVerification.Verified, true,
+            sessionValidatorOverride: session,
+            onFactorVerification: () => session.Valid = false);
+
+        Assert.False(await reader.HasCurrentMfaAsync(subject));
+    }
+
     [Theory]
     [InlineData("aal1", 120, SupabaseMfaFactorVerification.Verified, true)]
     [InlineData("aal2", 1200, SupabaseMfaFactorVerification.Verified, true)] // stale > 900s default
@@ -170,7 +209,10 @@ public sealed class WorkstreamAAdminAndMfaSecurityTests
         SupabaseMfaFactorVerification factorResult,
         bool sessionValid,
         bool includeClientFakeHeader = false,
-        Claim? extraClaim = null)
+        Claim? extraClaim = null,
+        bool omitSessionValidator = false,
+        IAdminProviderSessionValidator? sessionValidatorOverride = null,
+        Action? onFactorVerification = null)
     {
         var claims = new List<Claim>
         {
@@ -200,10 +242,10 @@ public sealed class WorkstreamAAdminAndMfaSecurityTests
             new StubCurrentUser(subject),
             new StubOnboardingIdentity(subject),
             accessor,
-            new StubFactorVerifier(factorResult),
+            new StubFactorVerifier(factorResult, onFactorVerification),
             config,
             new FixedClock(now),
-            new StubSessionValidator(subject, sessionId, sessionValid));
+            omitSessionValidator ? null : sessionValidatorOverride ?? new StubSessionValidator(subject, sessionId, sessionValid));
     }
 
     private sealed class FixedClock(DateTimeOffset now) : TimeProvider
@@ -224,11 +266,21 @@ public sealed class WorkstreamAAdminAndMfaSecurityTests
         public bool IsConfirmedFor(Guid target) => target == subject;
     }
 
-    private sealed class StubFactorVerifier(SupabaseMfaFactorVerification result) : ISupabaseMfaFactorVerifier
+    private sealed class StubFactorVerifier(SupabaseMfaFactorVerification result, Action? onVerify = null) : ISupabaseMfaFactorVerifier
     {
         public Task<SupabaseMfaFactorVerification> VerifyVerifiedMfaFactorAsync(
-            Guid subject, string accessToken, IReadOnlyCollection<string> claimedAmrMethods, CancellationToken cancellationToken) =>
-            Task.FromResult(result);
+            Guid subject, string accessToken, IReadOnlyCollection<string> claimedAmrMethods, CancellationToken cancellationToken)
+        {
+            onVerify?.Invoke();
+            return Task.FromResult(result);
+        }
+    }
+
+    private sealed class RevocableSessionValidator(Guid subject, Guid session) : IAdminProviderSessionValidator
+    {
+        public bool Valid { get; set; } = true;
+        public Task<bool> IsCurrentSessionActiveAsync(Guid s, Guid sid, CancellationToken cancellationToken) =>
+            Task.FromResult(Valid && s == subject && sid == session);
     }
 
     private sealed class StubSessionValidator(Guid subject, Guid session, bool valid) : IAdminProviderSessionValidator
