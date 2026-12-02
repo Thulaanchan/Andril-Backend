@@ -45,22 +45,22 @@ public sealed class AdminGrantRuntimeAndBootstrap : Migration
                    OR p_permission IS NULL OR p_scope IS NULL OR p_kind NOT IN ('Grant', 'Revoke')
                    OR p_intent_hash IS NULL OR p_intent_hash COLLATE "C" !~ '^[0-9A-F]{64}$'
                    OR p_now IS NULL OR NOT isfinite(p_now) THEN
-                    RETURN QUERY SELECT 'Denied'::text, 0::bigint;
+                    RETURN QUERY SELECT 'Denied:Params'::text, 0::bigint;
                     RETURN;
                 END IF;
 
                 IF p_kind = 'Grant' AND (p_expires_at IS NULL OR NOT isfinite(p_expires_at) OR p_expires_at <= p_now) THEN
-                    RETURN QUERY SELECT 'Denied'::text, 0::bigint;
+                    RETURN QUERY SELECT 'Denied:GrantExpiry'::text, 0::bigint;
                     RETURN;
                 END IF;
 
                 IF p_kind = 'Revoke' AND p_expires_at IS NOT NULL THEN
-                    RETURN QUERY SELECT 'Denied'::text, 0::bigint;
+                    RETURN QUERY SELECT 'Denied:RevokeExpiry'::text, 0::bigint;
                     RETURN;
                 END IF;
 
                 IF p_kind = 'Grant' AND p_target_subject = p_operator_subject THEN
-                    RETURN QUERY SELECT 'Denied'::text, 0::bigint;
+                    RETURN QUERY SELECT 'Denied:SelfGrant'::text, 0::bigint;
                     RETURN;
                 END IF;
 
@@ -83,7 +83,7 @@ public sealed class AdminGrantRuntimeAndBootstrap : Migration
                 v_required_operator_perm := CASE WHEN p_kind = 'Grant' THEN 'admin.grant.issue' ELSE 'admin.grant.revoke' END;
 
                 IF NOT andril_identity.admin_permission_current(p_operator_subject, v_required_operator_perm, p_scope) THEN
-                    RETURN QUERY SELECT 'Denied'::text, 0::bigint;
+                    RETURN QUERY SELECT 'Denied:OperatorPerm'::text, 0::bigint;
                     RETURN;
                 END IF;
 
@@ -94,7 +94,7 @@ public sealed class AdminGrantRuntimeAndBootstrap : Migration
                      WHERE t.supabase_user_id = p_target_subject
                        AND ts.state = 'Active'
                 ) THEN
-                    RETURN QUERY SELECT 'Denied'::text, 0::bigint;
+                    RETURN QUERY SELECT 'Denied:TargetState'::text, 0::bigint;
                     RETURN;
                 END IF;
 
@@ -112,21 +112,21 @@ public sealed class AdminGrantRuntimeAndBootstrap : Migration
                         granted_at_utc = EXCLUDED.granted_at_utc,
                         expires_at_utc = EXCLUDED.expires_at_utc,
                         revoked_at_utc = NULL
-                    RETURNING revision INTO v_revision;
+                    RETURNING andril_identity.admin_permission_grants.revision INTO v_revision;
                 ELSE
                     UPDATE andril_identity.admin_permission_grants
                        SET active = false,
                            revoked_at_utc = p_now,
-                           revision = revision + 1
+                           revision = andril_identity.admin_permission_grants.revision + 1
                      WHERE subject_id = p_target_subject
                        AND permission = p_permission COLLATE "C"
                        AND module_scope = p_scope COLLATE "C"
                        AND active
                        AND revoked_at_utc IS NULL
-                    RETURNING revision INTO v_revision;
+                    RETURNING andril_identity.admin_permission_grants.revision INTO v_revision;
 
                     IF NOT FOUND THEN
-                        RETURN QUERY SELECT 'Denied'::text, 0::bigint;
+                        RETURN QUERY SELECT 'Denied:RevokeNotFound'::text, 0::bigint;
                         RETURN;
                     END IF;
                 END IF;

@@ -424,8 +424,24 @@ public sealed class AdminGrantFoundationPostgresTests
             // Operator lacks global admin.grant.revoke (global revoke denied) while holding hobbies admin.grant.revoke (hobbies revoke applied):
             Assert.Equal(AdminGrantMutationResult.Denied, await lifecycle.ExecuteAsync(
                 new AdminGrantChangeRequest(Guid.NewGuid(), targetSubject, "admin.audit.read", null, AdminGrantChangeKind.Revoke, null)));
-            Assert.Equal(AdminGrantMutationResult.Applied, await lifecycle.ExecuteAsync(
-                new AdminGrantChangeRequest(Guid.NewGuid(), targetSubject, "hobbies.map.moderation", "hobbies", AdminGrantChangeKind.Revoke, null)));
+            Assert.True(await mutationAuthority.CanMutateAsync(operatorSubject, "admin.grant.revoke", "hobbies"));
+            var revokeResult = await lifecycle.ExecuteAsync(
+                new AdminGrantChangeRequest(Guid.NewGuid(), targetSubject, "hobbies.map.moderation", "hobbies", AdminGrantChangeKind.Revoke, null));
+            if (revokeResult != AdminGrantMutationResult.Applied)
+            {
+                await using var dbg = new NpgsqlConnection(restrictedBuilder.ConnectionString);
+                await dbg.OpenAsync();
+                await using var dbgCmd = new NpgsqlCommand("""
+                    SELECT outcome FROM andril_identity.admin_apply_grant_change(
+                        @k, @op, @tgt, 'hobbies.map.moderation', 'hobbies', 'Revoke', @h, CURRENT_TIMESTAMP, NULL)
+                    """, dbg);
+                dbgCmd.Parameters.AddWithValue("k", Guid.NewGuid());
+                dbgCmd.Parameters.AddWithValue("op", operatorSubject);
+                dbgCmd.Parameters.AddWithValue("tgt", targetSubject);
+                dbgCmd.Parameters.AddWithValue("h", new string('B', 64));
+                var rawOutcome = (await dbgCmd.ExecuteScalarAsync())?.ToString();
+                Assert.Fail($"Expected Applied on hobbies revoke, got {revokeResult}; direct SQL outcome={rawOutcome}");
+            }
             Assert.False(await readerAllowed.HasPermissionAsync(targetSubject.ToString("D"), "hobbies.map.moderation", "hobbies"));
         });
     }
