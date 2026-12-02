@@ -2,6 +2,7 @@ using Andril.API.Authorization.Groups;
 using Andril.Common.Accounts.Policies;
 using Andril.Common.Accounts.Profiles;
 using Andril.Groups.Entities;
+using Andril.Groups.Interfaces;
 using Andril.Groups.Policies;
 using Andril.Groups.Services;
 using Andril.Learning.Activities;
@@ -87,6 +88,19 @@ public sealed class WorkstreamCLearningCirclesPostgresTests
             return await action(management, membership);
         }
 
+        internal async Task<GroupAdmissionTransactionResult> ApproveMemberAsync(
+            SharedGroupsDatabase.Actor actor,
+            Guid groupId,
+            GroupModuleScope scope,
+            Guid applicantProfileId)
+        {
+            await using var accounts = Groups.Database.OpenAccounts();
+            var profileService = new SharedGroupsDatabase.FixtureProfileService(new PrivateProfileRepository(accounts), actor.Account);
+            var execution = new GroupsPostgresScope(accounts, Groups.Options(), profileService, actor, Groups.Role);
+            return await new PostgresGroupMembershipTransactionRepository(execution)
+                .ProcessAdmissionAtomicAsync(groupId, scope, applicantProfileId, true, actor.Profile, DateTime.UtcNow);
+        }
+
         internal async Task BlockLearningAsync(SharedGroupsDatabase.Actor actor, SharedGroupsDatabase.Actor target)
         {
             await using var db = Groups.Database.OpenAccounts();
@@ -136,8 +150,8 @@ public sealed class WorkstreamCLearningCirclesPostgresTests
             m.CreateAsync(learningScope, new("Backend Study Circle", "Shared goals", true, "public"), default));
 
         Assert.True((await f.RunGroupAsync(member, (_, ms) => ms.SubmitJoinRequestStrictAsync(group.Id, learningScope))).Success);
-        var pending = Assert.Single(await f.RunGroupAsync(host, (m, _) => m.ReadPendingAsync(group.Id, learningScope, 10, default)));
-        Assert.True((await f.RunGroupAsync(host, (m, _) => m.DecideAsync(group.Id, learningScope, pending.RequestId, true, default))).MembershipCreated);
+        Assert.Single(await f.RunGroupAsync(host, (m, _) => m.ReadPendingAsync(group.Id, learningScope, 10, default)));
+        Assert.True((await f.ApproveMemberAsync(host, group.Id, learningScope, member.Profile)).MembershipCreated);
 
         // Hobbies Club cannot be bound as a Learning Circle.
         var club = await f.RunGroupAsync(hobbiesHost, (m, _) =>
@@ -194,8 +208,8 @@ public sealed class WorkstreamCLearningCirclesPostgresTests
         // New joiner immediately gains access via Shared Groups membership without client overrides.
         var newcomer = await f.Groups.SeedAsync("learning");
         Assert.True((await f.RunGroupAsync(newcomer, (_, ms) => ms.SubmitJoinRequestStrictAsync(group.Id, learningScope))).Success);
-        var newcomerPending = Assert.Single(await f.RunGroupAsync(host, (m, _) => m.ReadPendingAsync(group.Id, learningScope, 10, default)));
-        Assert.True((await f.RunGroupAsync(host, (m, _) => m.DecideAsync(group.Id, learningScope, newcomerPending.RequestId, true, default))).MembershipCreated);
+        Assert.Single(await f.RunGroupAsync(host, (m, _) => m.ReadPendingAsync(group.Id, learningScope, 10, default)));
+        Assert.True((await f.ApproveMemberAsync(host, group.Id, learningScope, newcomer.Profile)).MembershipCreated);
 
         await using (var newcomerDb = f.Groups.Database.OpenAccounts())
         {
