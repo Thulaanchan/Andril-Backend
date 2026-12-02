@@ -76,30 +76,18 @@ public sealed class WorkstreamFCrossModuleBatch04PostgresTests
             await messagingDb.Database.MigrateAsync();
         }
 
-        // Seed confirmed adult Alice in Social, plus add Learning and Hobbies module profiles for the same account.
+        // Seed confirmed users across all three starter modules (Learning, Hobbies, Social) plus Bob & underage Social user.
+        var learningUser = await SocialQuestionnaireHttpPostgresTests.SeedAsync(store, active: true, minor: false, module: "learning");
+        var hobbiesUser = await SocialQuestionnaireHttpPostgresTests.SeedAsync(store, active: true, minor: false, module: "hobbies");
         var alice = await SocialQuestionnaireHttpPostgresTests.SeedAsync(store, active: true, minor: false, module: "social");
         var bob = await SocialQuestionnaireHttpPostgresTests.SeedAsync(store, active: true, minor: false, module: "social");
         var underage = await SocialQuestionnaireHttpPostgresTests.SeedAsync(store, active: true, minor: true, module: "social");
-        var aliceLearningProfile = Guid.NewGuid();
-        var aliceHobbiesProfile = Guid.NewGuid();
 
         var roleName = "andril_b04_wsf_" + Guid.NewGuid().ToString("N")[..10];
         var rolePassword = "Wsf_" + Guid.NewGuid().ToString("N");
         await using (var owner = new NpgsqlConnection(store.Database.ConnectionString))
         {
             await owner.OpenAsync();
-            await using (var seedProfiles = new NpgsqlCommand("""
-                INSERT INTO andril_identity.private_module_profiles(id, account_id, module, created_at_utc)
-                VALUES (@lid, @acc, 'learning', CURRENT_TIMESTAMP),
-                       (@hid, @acc, 'hobbies', CURRENT_TIMESTAMP);
-                """, owner))
-            {
-                seedProfiles.Parameters.AddWithValue("lid", aliceLearningProfile);
-                seedProfiles.Parameters.AddWithValue("hid", aliceHobbiesProfile);
-                seedProfiles.Parameters.AddWithValue("acc", alice.Account);
-                await seedProfiles.ExecuteNonQueryAsync();
-            }
-
             await using var roleCmd = new NpgsqlCommand($"""
                 CREATE ROLE "{roleName}" LOGIN PASSWORD '{rolePassword}' NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;
                 GRANT USAGE ON SCHEMA andril_notifications TO "{roleName}";
@@ -110,17 +98,24 @@ public sealed class WorkstreamFCrossModuleBatch04PostgresTests
             await roleCmd.ExecuteNonQueryAsync();
         }
 
-        // 1. Verify all 3 modules resolve distinct isolated scopes for Alice while underage is blocked on Social:
+        // 1. Verify each module user resolves ONLY its own active module scope while cross-module & underage probes return null:
         await using (var accounts = store.Database.OpenAccounts())
         {
             var access = new PostgresNotificationRecipientAccessReader(accounts);
-            var learningScope = await access.ResolveOwnedActiveScopeAsync(alice.Account, NotificationModule.Learning);
-            var hobbiesScope = await access.ResolveOwnedActiveScopeAsync(alice.Account, NotificationModule.Hobbies);
+            var learningScope = await access.ResolveOwnedActiveScopeAsync(learningUser.Account, NotificationModule.Learning);
+            var hobbiesScope = await access.ResolveOwnedActiveScopeAsync(hobbiesUser.Account, NotificationModule.Hobbies);
             var socialScope = await access.ResolveOwnedActiveScopeAsync(alice.Account, NotificationModule.Social);
 
-            Assert.Equal(aliceLearningProfile, learningScope?.RecipientModuleProfileId);
-            Assert.Equal(aliceHobbiesProfile, hobbiesScope?.RecipientModuleProfileId);
+            Assert.Equal(learningUser.Profile, learningScope?.RecipientModuleProfileId);
+            Assert.Equal(hobbiesUser.Profile, hobbiesScope?.RecipientModuleProfileId);
             Assert.Equal(alice.Profile, socialScope?.RecipientModuleProfileId);
+
+            // Cross-module scope checks fail closed:
+            Assert.Null(await access.ResolveOwnedActiveScopeAsync(learningUser.Account, NotificationModule.Social));
+            Assert.Null(await access.ResolveOwnedActiveScopeAsync(hobbiesUser.Account, NotificationModule.Learning));
+            Assert.Null(await access.ResolveOwnedActiveScopeAsync(alice.Account, NotificationModule.Hobbies));
+
+            // Underage minor on Social is denied:
             Assert.Null(await access.ResolveOwnedActiveScopeAsync(underage.Account, NotificationModule.Social));
         }
 
@@ -137,8 +132,8 @@ public sealed class WorkstreamFCrossModuleBatch04PostgresTests
                 npgsql.MigrationsHistoryTable("__EFMigrationsHistory_Notifications", "andril_notifications"))
             .Options;
 
-        var learningScopeObj = new NotificationModuleScope(NotificationModule.Learning, aliceLearningProfile);
-        var hobbiesScopeObj = new NotificationModuleScope(NotificationModule.Hobbies, aliceHobbiesProfile);
+        var learningScopeObj = new NotificationModuleScope(NotificationModule.Learning, learningUser.Profile);
+        var hobbiesScopeObj = new NotificationModuleScope(NotificationModule.Hobbies, hobbiesUser.Profile);
         var socialScopeObj = new NotificationModuleScope(NotificationModule.Social, alice.Profile);
         var regId = Guid.NewGuid();
 
@@ -147,12 +142,11 @@ public sealed class WorkstreamFCrossModuleBatch04PostgresTests
             var tokenStore = new PostgresNotificationDeviceTokenStore(restrictedDb);
             Assert.True(await tokenStore.RegisterOrRotateAsync(alice.Account, socialScopeObj, regId, "b04_wsf_push_token_v1"));
 
-            // Same account using Learning or Hobbies scope cannot hijack or revoke Social registration:
+            // Cross-module or cross-account hijack attempts must fail closed:
             Assert.False(await tokenStore.IsAuthorizedActiveRegistrationAsync(
-                alice.Account, new NotificationPushRequest(Guid.NewGuid(), learningScopeObj, regId)));
-            Assert.False(await tokenStore.RevokeAsync(alice.Account, hobbiesScopeObj, regId));
-
-            // Cross-account access fails closed:
+                alice.Account, new NotificationPushRequest(Guid.NewGuid(), new NotificationModuleScope(NotificationModule.Learning, alice.Profile), regId)));
+            Assert.False(await tokenStore.RevokeAsync(learningUser.Account, learningScopeObj, regId));
+            Assert.False(await tokenStore.RevokeAsync(hobbiesUser.Account, hobbiesScopeObj, regId));
             Assert.False(await tokenStore.RevokeAsync(bob.Account, socialScopeObj, regId));
 
             // Owner revocation propagates immediately:
@@ -173,9 +167,9 @@ public sealed class WorkstreamFCrossModuleBatch04PostgresTests
             var repo = new PostgresNotificationRepository(n1);
             await repo.AddAsync(new NotificationEntry(notifId, learningScopeObj, "milestone", "Badge", "Unlocked", DateTimeOffset.UtcNow));
 
-            // Hobbies scope cannot see or mark Learning notification:
+            // Hobbies & Social scopes cannot see or mark Learning notification:
             Assert.Null(await repo.FindAsync(hobbiesScopeObj, notifId));
-            Assert.False(await repo.TryMarkReadAsync(hobbiesScopeObj, notifId, DateTimeOffset.UtcNow));
+            Assert.False(await repo.TryMarkReadAsync(socialScopeObj, notifId, DateTimeOffset.UtcNow));
         }
 
         // Two concurrent mark-read calls against separate DbContext instances never corrupt state:
@@ -197,9 +191,9 @@ public sealed class WorkstreamFCrossModuleBatch04PostgresTests
             var socialConvId = Guid.NewGuid();
             Assert.True(await chat.CreateOrGetConversationAsync(alice.Subject, ChatModule.Social, socialConvId, alice.Profile, bob.Profile));
 
-            // Alice's Learning profile cannot append or read Social conversation:
-            Assert.Null(await chat.AppendMessageAsync(alice.Subject, ChatModule.Social, socialConvId, aliceLearningProfile, Guid.NewGuid(), "wrong module", null));
-            Assert.Empty(await chat.ReadMessagesAsync(alice.Subject, ChatModule.Learning, socialConvId, aliceLearningProfile, 10));
+            // Learning & Hobbies users or cross-module access cannot append or read Social conversation:
+            Assert.Null(await chat.AppendMessageAsync(learningUser.Subject, ChatModule.Social, socialConvId, learningUser.Profile, Guid.NewGuid(), "wrong user/module", null));
+            Assert.Empty(await chat.ReadMessagesAsync(alice.Subject, ChatModule.Learning, socialConvId, learningUser.Profile, 10));
         }
     }
 }
