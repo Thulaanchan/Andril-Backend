@@ -23,7 +23,7 @@ public static class AdminRuntimeExtensions
     public static IServiceCollection AddVerifiedAdminRuntime(
         this IServiceCollection services,
         IConfiguration configuration,
-        IWebHostEnvironment? environment = null)
+        bool isDevelopment = false)
     {
         ArgumentNullException.ThrowIfNull(services);
         ArgumentNullException.ThrowIfNull(configuration);
@@ -39,13 +39,20 @@ public static class AdminRuntimeExtensions
         if (string.IsNullOrWhiteSpace(runtimeRole))
             throw new InvalidOperationException("Admin runtime requires an explicit restricted database role in Admin:Runtime:RuntimeRole.");
 
-        services.AddSingleton(new AdminRuntimeOptions(accountsConnection!, runtimeRole.Trim(), environment?.IsDevelopment() == true));
+        services.AddSingleton(new AdminRuntimeOptions(accountsConnection!, runtimeRole.Trim(), isDevelopment));
         services.AddHostedService<AdminRuntimePrivilegeCheck>();
         services.AddHttpContextAccessor();
-        services.AddHttpClient<ISupabaseMfaFactorVerifier, HttpSupabaseMfaFactorVerifier>(client =>
+        services.AddHttpClient("AndrilAdminSupabaseMfa", client =>
         {
             client.Timeout = TimeSpan.FromSeconds(10);
         });
+        services.TryAddScoped<ISupabaseMfaFactorVerifier>(sp =>
+            new HttpSupabaseMfaFactorVerifier(
+                sp.GetRequiredService<IHttpClientFactory>().CreateClient("AndrilAdminSupabaseMfa"),
+                sp.GetRequiredService<IConfiguration>(),
+                sp.GetService<TimeProvider>() ?? TimeProvider.System,
+                sp.GetService<IWebHostEnvironment>(),
+                isDevelopment));
 
         services.TryAddScoped<IAdminProviderSessionValidator>(sp =>
             new BridgeAdminProviderSessionValidator(

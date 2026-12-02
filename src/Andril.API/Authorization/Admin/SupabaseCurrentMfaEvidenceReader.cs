@@ -74,7 +74,8 @@ internal sealed class HttpSupabaseMfaFactorVerifier(
     HttpClient http,
     IConfiguration configuration,
     TimeProvider clock,
-    IWebHostEnvironment? environment = null) : ISupabaseMfaFactorVerifier
+    IWebHostEnvironment? environment = null,
+    bool isDevelopment = false) : ISupabaseMfaFactorVerifier
 {
     public async Task<SupabaseMfaFactorVerification> VerifyVerifiedMfaFactorAsync(
         Guid subject,
@@ -87,8 +88,9 @@ internal sealed class HttpSupabaseMfaFactorVerifier(
 
         var settings = configuration.GetSection("SupabaseAuth").Get<SupabaseAuthOptions>() ?? new();
         var publicKey = configuration["SupabaseIdentity:PublishableKey"];
-        var loopbackQa = environment?.IsDevelopment() == true && settings.AllowLoopbackQaIssuer;
-        if (!settings.TryGetIssuer(out var issuer, environment?.IsDevelopment() == true) ||
+        var dev = isDevelopment || environment?.IsDevelopment() == true;
+        var loopbackQa = dev && settings.AllowLoopbackQaIssuer;
+        if (!settings.TryGetIssuer(out var issuer, dev) ||
             publicKey is null ||
             !publicKey.StartsWith("sb_publishable_", StringComparison.Ordinal) ||
             publicKey.Length <= 15 ||

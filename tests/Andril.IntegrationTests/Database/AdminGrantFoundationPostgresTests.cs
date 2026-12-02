@@ -378,12 +378,33 @@ public sealed class AdminGrantFoundationPostgresTests
             Assert.Equal(AdminGrantMutationResult.Denied, await lifecycle.ExecuteAsync(
                 new AdminGrantChangeRequest(Guid.NewGuid(), operatorSubject, "hobbies.map.moderation", "hobbies", AdminGrantChangeKind.Grant, now.AddHours(2))));
 
-            // Valid scoped grant applied, replayed, conflict-checked:
-            var grantKey = Guid.NewGuid();
-            var grantReq = new AdminGrantChangeRequest(grantKey, targetSubject, "hobbies.map.moderation", "hobbies", AdminGrantChangeKind.Grant, now.AddHours(4));
-            Assert.Equal(AdminGrantMutationResult.Applied, await lifecycle.ExecuteAsync(grantReq));
-            Assert.Equal(AdminGrantMutationResult.Replayed, await lifecycle.ExecuteAsync(grantReq));
-            Assert.Equal(AdminGrantMutationResult.Conflict, await lifecycle.ExecuteAsync(grantReq with { Permission = "moderation.case.read" }));
+            // Valid global grant (operator bootstrapped with global '' scope) applied, replayed, conflict-checked:
+            var auditGrantKey = Guid.NewGuid();
+            var globalReq = new AdminGrantChangeRequest(auditGrantKey, targetSubject, "admin.audit.read", null, AdminGrantChangeKind.Grant, now.AddHours(4));
+            Assert.Equal(AdminGrantMutationResult.Applied, await lifecycle.ExecuteAsync(globalReq));
+            Assert.Equal(AdminGrantMutationResult.Replayed, await lifecycle.ExecuteAsync(globalReq));
+            Assert.Equal(AdminGrantMutationResult.Conflict, await lifecycle.ExecuteAsync(globalReq with { Permission = "users.standing.read" }));
+
+            // Seed explicit Hobbies grant/revoke operator scope to verify exact module isolation:
+            await using (var setupModuleOp = new NpgsqlConnection(ownerConn))
+            {
+                await setupModuleOp.OpenAsync();
+                await using var modCmd = new NpgsqlCommand("""
+                    INSERT INTO andril_identity.admin_permission_grants(
+                        subject_id, permission, module_scope, active, revision, granted_at_utc, expires_at_utc, revoked_at_utc)
+                    VALUES (@opSub, 'admin.grant.issue', 'hobbies', true, 1, @now, @expiry, NULL),
+                           (@opSub, 'admin.grant.revoke', 'hobbies', true, 1, @now, @expiry, NULL)
+                    ON CONFLICT (subject_id, permission, module_scope) DO NOTHING;
+                    """, setupModuleOp);
+                modCmd.Parameters.AddWithValue("opSub", operatorSubject);
+                modCmd.Parameters.AddWithValue("now", now);
+                modCmd.Parameters.AddWithValue("expiry", now.AddHours(4));
+                await modCmd.ExecuteNonQueryAsync();
+            }
+
+            // Valid scoped grant applied and verified under exact module + MFA:
+            var hobbiesReq = new AdminGrantChangeRequest(Guid.NewGuid(), targetSubject, "hobbies.map.moderation", "hobbies", AdminGrantChangeKind.Grant, now.AddHours(4));
+            Assert.Equal(AdminGrantMutationResult.Applied, await lifecycle.ExecuteAsync(hobbiesReq));
 
             // Target PostgresAdminPermissionReader checks exact scope + MFA requirement:
             var tgtHttp = CreateConfirmedHttpAccessor(targetSubject);
@@ -395,13 +416,17 @@ public sealed class AdminGrantFoundationPostgresTests
             var readerAllowed = new PostgresAdminPermissionReader(tgtMfaAllow, tgtCurrent, tgtIdentity, tgtHttp, config);
             var readerNoMfa = new PostgresAdminPermissionReader(tgtMfaDeny, tgtCurrent, tgtIdentity, tgtHttp, config);
 
+            Assert.True(await readerAllowed.HasPermissionAsync(targetSubject.ToString("D"), "admin.audit.read", null));
             Assert.True(await readerAllowed.HasPermissionAsync(targetSubject.ToString("D"), "hobbies.map.moderation", "hobbies"));
             Assert.False(await readerAllowed.HasPermissionAsync(targetSubject.ToString("D"), "hobbies.map.moderation", "social"));
             Assert.False(await readerNoMfa.HasPermissionAsync(targetSubject.ToString("D"), "hobbies.map.moderation", "hobbies"));
 
-            // Operator lacks admin.grant.revoke until explicitly held -> revoke denied without grant, allowed with grant:
+            // Operator lacks global admin.grant.revoke (global revoke denied) while holding hobbies admin.grant.revoke (hobbies revoke applied):
             Assert.Equal(AdminGrantMutationResult.Denied, await lifecycle.ExecuteAsync(
+                new AdminGrantChangeRequest(Guid.NewGuid(), targetSubject, "admin.audit.read", null, AdminGrantChangeKind.Revoke, null)));
+            Assert.Equal(AdminGrantMutationResult.Applied, await lifecycle.ExecuteAsync(
                 new AdminGrantChangeRequest(Guid.NewGuid(), targetSubject, "hobbies.map.moderation", "hobbies", AdminGrantChangeKind.Revoke, null)));
+            Assert.False(await readerAllowed.HasPermissionAsync(targetSubject.ToString("D"), "hobbies.map.moderation", "hobbies"));
         });
     }
 

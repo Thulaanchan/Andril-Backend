@@ -50,7 +50,7 @@ builder.Services.AddSocialQuestionnaireServices();
 builder.Services.AddModerationReportAuthorization();
 builder.Services.AddDenyAllAdminAuthorization();
 builder.Services.AddAdminModuleAuthorization();
-builder.Services.AddVerifiedAdminRuntime(builder.Configuration, builder.Environment);
+builder.Services.AddVerifiedAdminRuntime(builder.Configuration, builder.Environment.IsDevelopment());
 builder.Services.AddVerifiedSocialAbuseReportingRuntime(builder.Configuration);
 builder.Services.AddVerifiedSocialContextualAiRuntime(builder.Configuration);
 builder.Services.AddVerifiedCommunicationChatRuntime(builder.Configuration);
