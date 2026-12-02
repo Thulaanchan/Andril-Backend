@@ -394,6 +394,7 @@ public static class EconomyRuntimeExtensions
                 .ExecuteUpdateAsync(u => u
                     .SetProperty(e => e.IsActive, false)
                     .SetProperty(e => e.Tier, SubscriptionTier.Free)
+                    .SetProperty(e => e.ExpiresAtUtc, (DateTimeOffset?)null)
                     .SetProperty(e => e.UpdatedAtUtc, now), cancellationToken);
             return expiredRows;
         }

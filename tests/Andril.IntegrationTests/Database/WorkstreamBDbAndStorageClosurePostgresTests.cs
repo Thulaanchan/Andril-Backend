@@ -105,6 +105,7 @@ public sealed class WorkstreamBDbAndStorageClosurePostgresTests
                 .ExecuteUpdateAsync(u => u
                     .SetProperty(e => e.IsActive, false)
                     .SetProperty(e => e.Tier, SubscriptionTier.Free)
+                    .SetProperty(e => e.ExpiresAtUtc, (DateTimeOffset?)null)
                     .SetProperty(e => e.UpdatedAtUtc, now));
             Assert.Equal(1, expired);
         }
