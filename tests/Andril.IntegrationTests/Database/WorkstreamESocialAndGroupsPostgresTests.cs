@@ -479,6 +479,7 @@ public sealed class WorkstreamESocialAndGroupsPostgresTests
         using var cmd = new NpgsqlCommandBuilder();
         var role = cmd.QuoteIdentifier(store.Role);
         await db.Database.ExecuteSqlRawAsync($"""
+            GRANT USAGE ON SCHEMA andril_social_ai TO {role};
             GRANT EXECUTE ON FUNCTION
                 andril_social_ai.read_social_contextual_actor_state(uuid),
                 andril_social_ai.is_current_module_epoch(uuid, uuid, uuid) TO {role};
