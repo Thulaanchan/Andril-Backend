@@ -80,7 +80,8 @@ public static class DeploymentReadinessExtensions
                 : Results.Json(payload, statusCode: StatusCodes.Status503ServiceUnavailable);
         })
             .WithName("ReadinessCheck")
-            .AllowAnonymous();
+            .AllowAnonymous()
+            .ExcludeFromDescription();
 
         return app;
     }
