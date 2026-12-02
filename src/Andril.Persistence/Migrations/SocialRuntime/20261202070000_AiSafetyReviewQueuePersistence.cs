@@ -168,6 +168,37 @@ public partial class AiSafetyReviewQueuePersistence : Migration
             $$;
             REVOKE ALL ON FUNCTION andril_moderation.route_ai_safety_flag(uuid,uuid,uuid,uuid,uuid,uuid,text,timestamptz) FROM PUBLIC;
 
+            CREATE FUNCTION andril_moderation.validate_ai_safety_flag(
+                in_flag_id uuid,
+                in_actor_account_id uuid,
+                in_conversation_id uuid,
+                in_message_id uuid,
+                in_module text)
+                RETURNS TABLE(
+                    flag_id uuid,
+                    evidence_revision uuid,
+                    validated boolean,
+                    serious_routing_policy_verified boolean,
+                    purpose_approved boolean,
+                    evidence_handling_permission_verified boolean,
+                    lifecycle_permits boolean)
+                LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog AS $$
+                SELECT f.flag_id,
+                       f.evidence_revision,
+                       f.validated,
+                       f.serious_routing_policy_verified,
+                       f.purpose_approved,
+                       f.evidence_handling_permission_verified,
+                       f.lifecycle_permits
+                  FROM andril_moderation.ai_safety_flags f
+                 WHERE f.flag_id = in_flag_id
+                   AND f.actor_account_id = in_actor_account_id
+                   AND f.conversation_id = in_conversation_id
+                   AND f.message_id = in_message_id
+                   AND f.module = in_module
+            $$;
+            REVOKE ALL ON FUNCTION andril_moderation.validate_ai_safety_flag(uuid,uuid,uuid,uuid,text) FROM PUBLIC;
+
             CREATE FUNCTION andril_moderation.decide_ai_safety_flag(
                 in_flag_id uuid,
                 in_reviewer_account_id uuid,
@@ -222,6 +253,7 @@ public partial class AiSafetyReviewQueuePersistence : Migration
     {
         migrationBuilder.Sql("""
             DROP FUNCTION IF EXISTS andril_moderation.decide_ai_safety_flag(uuid,uuid,text,uuid,text,timestamptz);
+            DROP FUNCTION IF EXISTS andril_moderation.validate_ai_safety_flag(uuid,uuid,uuid,uuid,text);
             DROP FUNCTION IF EXISTS andril_moderation.route_ai_safety_flag(uuid,uuid,uuid,uuid,uuid,uuid,text,timestamptz);
             DROP FUNCTION IF EXISTS andril_moderation.submit_ai_user_report(uuid,uuid,uuid,uuid,uuid,text,timestamptz);
             DROP TABLE IF EXISTS andril_moderation.ai_safety_review_receipts;

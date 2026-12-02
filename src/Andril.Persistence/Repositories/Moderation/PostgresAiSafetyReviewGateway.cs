@@ -85,12 +85,12 @@ public sealed class PostgresAiSafetyReviewGateway(
                    purpose_approved AS "PurposeApproved",
                    evidence_handling_permission_verified AS "EvidenceHandlingPermissionVerified",
                    lifecycle_permits AS "LifecyclePermits"
-              FROM andril_moderation.ai_safety_flags
-             WHERE flag_id = {flagId}
-               AND actor_account_id = {subject.Attempt.Operation.Actor.UserId}
-               AND conversation_id = {subject.Attempt.Operation.ConversationId}
-               AND message_id = {subject.MessageId}
-               AND module = {moduleKey}
+              FROM andril_moderation.validate_ai_safety_flag(
+                {flagId},
+                {subject.Attempt.Operation.Actor.UserId},
+                {subject.Attempt.Operation.ConversationId},
+                {subject.MessageId},
+                {moduleKey})
             """).SingleOrDefaultAsync(cancellationToken);
 
         return row is null
