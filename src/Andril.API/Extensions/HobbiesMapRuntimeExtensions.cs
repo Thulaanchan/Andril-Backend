@@ -1,8 +1,11 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Andril.API.Authentication;
+using Andril.API.Authorization.Admin;
 using Andril.API.Authorization.Hobbies;
 using Andril.API.Integrations.Hobbies;
 using Andril.API.Integrations.Storage;
+using Andril.Common.Accounts.Onboarding;
 using Andril.Hobbies.Interfaces;
 using Andril.Hobbies.Map.Contributions;
 using Andril.Hobbies.Map.LocationValidation;
@@ -11,6 +14,7 @@ using Andril.Persistence.Configurations;
 using Andril.Persistence.DbContexts;
 using Andril.Persistence.Repositories.Hobbies;
 using Andril.Shared.Authentication;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 
@@ -18,13 +22,19 @@ namespace Andril.API.Extensions;
 
 public static class HobbiesMapRuntimeExtensions
 {
-    private sealed record MapRuntimeOptions(string RuntimeRole);
+    private sealed record MapRuntimeOptions(string RuntimeRole, bool EnableModeration, string ModerationPermission);
 
     [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
     private sealed record StartCaptureSessionPayload(Guid AttractionId);
 
     [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
     private sealed record CompleteCaptureSessionPayload(Guid AttractionId);
+
+    [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+    private sealed record DecideMapModerationPayload(Guid DecisionId, MapContributionReviewAction Action, long ExpectedRevision);
+
+    [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+    private sealed record ChangeAttractionLifecyclePayload(Guid RequestId, bool IsActive, long ExpectedVersion);
 
     [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
     private sealed record SubmitContributionPayload(
@@ -54,8 +64,16 @@ public static class HobbiesMapRuntimeExtensions
         var connectionString = HobbiesRuntimeSqlSessionHelper.ResolveConnectionString(
             configuration, "Hobbies:Map", "HobbiesMap");
 
+        var moderationEnabled = configuration.GetValue<bool>("Hobbies:Map:Moderation:Enabled");
+        var moderationPermission = (configuration["Hobbies:Map:Moderation:RequiredPermission"] ?? "hobbies.map.moderation").Trim();
+        if (moderationEnabled && string.IsNullOrWhiteSpace(moderationPermission))
+        {
+            throw new InvalidOperationException("Hobbies Map Moderation requires a non-empty RequiredPermission.");
+        }
+
         services.AddHttpContextAccessor();
-        services.AddSingleton(new MapRuntimeOptions(role));
+        services.TryAddSingleton(TimeProvider.System);
+        services.AddSingleton(new MapRuntimeOptions(role, moderationEnabled, moderationPermission));
         services.AddSingleton(sp =>
             new HobbiesRlsTransactionInterceptor<HobbiesMapDbContext>(sp.GetRequiredService<IHttpContextAccessor>(), role));
 
@@ -133,7 +151,59 @@ public static class HobbiesMapRuntimeExtensions
             services.TryAddScoped<IMapContributionPhotoEvidenceReader, DenyAllMapContributionPhotoEvidenceReader>();
         }
 
+        if (configuration.GetValue<bool>("Hobbies:Map:EnableDiscoveryVisibility"))
+        {
+            services.AddScoped<IMapAttractionDiscoveryVisibilityReader>(sp =>
+                new PostgresMapAttractionDiscoveryVisibilityReader(
+                    sp.GetRequiredService<IDbContextFactory<HobbiesMapDbContext>>()));
+        }
+
         services.TryAddScoped<IMapAttractionDiscoveryVisibilityReader, DenyAllMapAttractionDiscoveryVisibilityReader>();
+
+        if (moderationEnabled)
+        {
+            services.AddAdminModuleAuthorization();
+            services.AddScoped(sp =>
+                new AdminPermissionBackedMapModerationAuthorization(
+                    sp.GetRequiredService<ICurrentUser>(),
+                    sp.GetRequiredService<IOnboardingIdentity>(),
+                    sp.GetRequiredService<IAdminPermissionReader>(),
+                    moderationPermission));
+            services.AddScoped<IMapModerationAuthorization>(sp =>
+                sp.GetRequiredService<AdminPermissionBackedMapModerationAuthorization>());
+            services.AddScoped<IMapModerationTransactionAuthorization>(sp =>
+                sp.GetRequiredService<AdminPermissionBackedMapModerationAuthorization>());
+            services.AddScoped<IMapAttractionManagementAuthorization>(sp =>
+                sp.GetRequiredService<AdminPermissionBackedMapModerationAuthorization>());
+            services.TryAddScoped<IMapModerationEvidenceReader>(sp =>
+            {
+                var storage = sp.GetService<IMapPrivateMediaStorage>();
+                return storage is null
+                    ? new DenyAllMapModerationEvidenceReader()
+                    : new MapModerationEvidenceReader(
+                        sp.GetRequiredService<IDbContextFactory<HobbiesMapDbContext>>(),
+                        storage);
+            });
+            services.AddScoped<IMapModerationRepository>(sp =>
+                new MapModerationRepository(
+                    sp.GetRequiredService<IDbContextFactory<HobbiesMapDbContext>>(),
+                    sp.GetRequiredService<ICurrentUser>(),
+                    sp.GetRequiredService<TimeProvider>(),
+                    sp.GetRequiredService<IMapModerationTransactionAuthorization>()));
+            services.AddScoped<MapContributionModerationService>(sp =>
+                new MapContributionModerationService(
+                    sp.GetRequiredService<ICurrentUser>(),
+                    sp.GetRequiredService<IMapModerationAuthorization>(),
+                    sp.GetRequiredService<IMapModerationRepository>(),
+                    sp.GetRequiredService<IMapModerationEvidenceReader>()));
+            services.AddScoped<IMapAttractionLifecycleWriter>(sp =>
+                new MapAttractionLifecycleWriter(
+                    sp.GetRequiredService<IDbContextFactory<HobbiesMapDbContext>>(),
+                    sp.GetRequiredService<IMapAttractionManagementAuthorization>(),
+                    sp.GetRequiredService<ICurrentUser>()));
+            services.AddScoped<MapAttractionLifecycleService>(sp =>
+                new MapAttractionLifecycleService(sp.GetRequiredService<IMapAttractionLifecycleWriter>()));
+        }
 
         services.AddScoped<MapContributionCaptureSessionService>(sp =>
             new MapContributionCaptureSessionService(
@@ -512,6 +582,133 @@ public static class HobbiesMapRuntimeExtensions
             .ProducesProblem(403)
             .ProducesProblem(503);
 
+        var options = app.Services.GetRequiredService<MapRuntimeOptions>();
+        if (options.EnableModeration)
+        {
+            var moderationPolicy = new AuthorizationPolicyBuilder()
+                .RequireAuthenticatedUser()
+                .AddRequirements(new AdminModulePermissionRequirement(options.ModerationPermission, AdminModuleScope.Hobbies))
+                .Build();
+            var moderation = app.MapGroup("/api/v1/hobbies/map/moderation")
+                .RequireAuthorization(moderationPolicy)
+                .WithMetadata(new ConfirmedIdentityRequired())
+                .WithTags("Hobbies Map Moderation");
+
+            moderation.MapGet("/attractions/{attractionId:guid}/contributions/{contributionId:guid}/pending", async (
+                Guid attractionId,
+                Guid contributionId,
+                HttpContext context,
+                MapContributionModerationService service) =>
+            {
+                context.Response.Headers.CacheControl = "no-store";
+                if (attractionId == Guid.Empty || contributionId == Guid.Empty)
+                    return Results.BadRequest();
+
+                var item = await service.FindPendingAsync(new(attractionId, contributionId), context.RequestAborted);
+                return item is null ? Results.NotFound() : Results.Ok(item);
+            })
+                .WithName("HobbiesMapFindPendingContributionV1")
+                .Produces(200)
+                .ProducesProblem(400)
+                .ProducesProblem(401)
+                .ProducesProblem(403)
+                .ProducesProblem(404);
+
+            moderation.MapPost("/attractions/{attractionId:guid}/contributions/{contributionId:guid}/decide", async (
+                Guid attractionId,
+                Guid contributionId,
+                HttpContext context,
+                MapContributionModerationService service) =>
+            {
+                context.Response.Headers.CacheControl = "no-store";
+                DecideMapModerationPayload? body;
+                try
+                {
+                    body = await context.Request.ReadFromJsonAsync<DecideMapModerationPayload>(context.RequestAborted);
+                }
+                catch (JsonException)
+                {
+                    return Results.BadRequest();
+                }
+
+                if (attractionId == Guid.Empty || contributionId == Guid.Empty
+                    || body is null || body.DecisionId == Guid.Empty || body.ExpectedRevision < 0
+                    || !Enum.IsDefined(body.Action))
+                {
+                    return Results.BadRequest();
+                }
+
+                var outcome = await service.DecideAsync(
+                    new(attractionId, contributionId), body.DecisionId, body.Action, body.ExpectedRevision,
+                    context.RequestAborted);
+                return outcome switch
+                {
+                    MapModerationOutcome.Applied or MapModerationOutcome.Replay =>
+                        Results.Ok(new { outcome = outcome.ToString() }),
+                    MapModerationOutcome.Denied => Results.Forbid(),
+                    MapModerationOutcome.Conflict => Results.Conflict(),
+                    MapModerationOutcome.Ineligible => Results.UnprocessableEntity(),
+                    _ => Results.Problem(statusCode: StatusCodes.Status503ServiceUnavailable)
+                };
+            })
+                .WithName("HobbiesMapDecideContributionV1")
+                .Produces(200)
+                .ProducesProblem(400)
+                .ProducesProblem(401)
+                .ProducesProblem(403)
+                .ProducesProblem(409)
+                .ProducesProblem(422)
+                .ProducesProblem(503);
+
+            moderation.MapPost("/attractions/{attractionId:guid}/lifecycle", async (
+                Guid attractionId,
+                HttpContext context,
+                MapAttractionLifecycleService service) =>
+            {
+                context.Response.Headers.CacheControl = "no-store";
+                ChangeAttractionLifecyclePayload? body;
+                try
+                {
+                    body = await context.Request.ReadFromJsonAsync<ChangeAttractionLifecyclePayload>(context.RequestAborted);
+                }
+                catch (JsonException)
+                {
+                    return Results.BadRequest();
+                }
+
+                if (attractionId == Guid.Empty || body is null || body.RequestId == Guid.Empty || body.ExpectedVersion < 0)
+                {
+                    return Results.BadRequest();
+                }
+
+                var result = await service.ChangeAsync(
+                    new(body.RequestId, attractionId, body.IsActive, body.ExpectedVersion), context.RequestAborted);
+                return result.Outcome switch
+                {
+                    MapAttractionLifecycleOutcome.Changed
+                        or MapAttractionLifecycleOutcome.Unchanged
+                        or MapAttractionLifecycleOutcome.ExistingAuthorized =>
+                        Results.Ok(new
+                        {
+                            outcome = result.Outcome.ToString(),
+                            attractionId = result.AttractionId,
+                            isActive = result.IsActive,
+                            version = result.Version
+                        }),
+                    MapAttractionLifecycleOutcome.Denied => Results.Forbid(),
+                    MapAttractionLifecycleOutcome.Conflict => Results.Conflict(),
+                    _ => Results.Problem(statusCode: StatusCodes.Status503ServiceUnavailable)
+                };
+            })
+                .WithName("HobbiesMapChangeAttractionLifecycleV1")
+                .Produces(200)
+                .ProducesProblem(400)
+                .ProducesProblem(401)
+                .ProducesProblem(403)
+                .ProducesProblem(409)
+                .ProducesProblem(503);
+        }
+
         return app;
     }
 
@@ -520,5 +717,11 @@ public static class HobbiesMapRuntimeExtensions
         public Task<DateTimeOffset?> VerifyCaptureAsync(
             MapMediaReservation reservation, VerifiedMapMedia media, CancellationToken cancellationToken) =>
             Task.FromResult<DateTimeOffset?>(null);
+    }
+
+    private sealed class DenyAllMapModerationEvidenceReader : IMapModerationEvidenceReader
+    {
+        public Task<VerifiedMapMedia?> InspectAsync(MapModerationItem item, CancellationToken cancellationToken) =>
+            Task.FromResult<VerifiedMapMedia?>(null);
     }
 }

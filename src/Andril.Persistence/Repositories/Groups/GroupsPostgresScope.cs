@@ -8,7 +8,8 @@ using Npgsql;
 namespace Andril.Persistence.Repositories.Groups;
 
 public sealed class GroupsPostgresScope(AccountsDbContext accounts, DbContextOptions<GroupsDbContext> options,
-    IPrivateProfileService profiles, ICurrentUser user, string runtimeRole, IReadOnlySet<string>? enabledModules = null)
+    IPrivateProfileService profiles, ICurrentUser user, string runtimeRole, IReadOnlySet<string>? enabledModules = null,
+    bool enforceHobbiesC04Completion = false)
 {
     public Task<T> ExecuteAsync<T>(string module, Func<GroupsDbContext, Guid, CancellationToken, Task<T>> action, CancellationToken token) =>
         enabledModules?.Contains(module) == false ? throw new ProfileAccessDeniedException() :
@@ -32,6 +33,9 @@ public sealed class GroupsPostgresScope(AccountsDbContext accounts, DbContextOpt
         Func<GroupsDbContext, Guid, CancellationToken, Task<T>> action, CancellationToken token)
     {
         if (profile.Module != module || profile.ProfileId == Guid.Empty || !user.IsAuthenticated || user.UserId is not Guid subject || subject == Guid.Empty)
+            throw new ProfileAccessDeniedException();
+        if (enforceHobbiesC04Completion && string.Equals(module, "hobbies", StringComparison.Ordinal)
+            && !PrivateProfileCompletionReader.EvaluateHobbiesProfile(profile).IsComplete)
             throw new ProfileAccessDeniedException();
         if (string.IsNullOrWhiteSpace(runtimeRole) || accounts.Database.CurrentTransaction is not { SupportsSavepoints: true } transaction)
             throw new InvalidOperationException("Group operations require a current Accounts transaction and restricted database role.");
