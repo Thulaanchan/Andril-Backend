@@ -142,6 +142,7 @@ app.MapVerifiedEconomyRuntime();
 app.MapVerifiedSocialAbuseReportingRuntime();
 app.MapVerifiedSocialContextualAiRuntime();
 app.MapVerifiedCommunicationChatRuntime();
+app.MapVerifiedNotificationsRuntime();
 app.MapVerifiedModerationCaseRuntime();
 app.MapVerifiedAdminRuntime();
 app.MapVerifiedAdminAiSafetyRuntime();

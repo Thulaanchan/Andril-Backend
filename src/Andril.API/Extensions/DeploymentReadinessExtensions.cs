@@ -1,5 +1,7 @@
 using Andril.API.Authentication;
+using Andril.API.Integrations.AI;
 using Andril.API.Integrations.Payments;
+using Andril.API.Integrations.RTC;
 using Andril.API.Integrations.Storage;
 using Andril.Hobbies.Map.Contributions;
 using Npgsql;
@@ -78,6 +80,30 @@ public static class DeploymentReadinessExtensions
                 status = storageReport.AllEnabledReady ? "ready_or_fail_closed" : "attention_required",
                 mapCaptureAttestation = mapVerifierPresent ? "configured" : "fail_closed_unconfigured",
                 buckets = storageReport.Buckets.Select(b => new { b.BucketName, b.Enabled, b.ReadinessState, b.BlockingReason })
+            };
+
+            var callingReport = LiveKitReadinessInspector.Inspect(configuration);
+            checks["communication"] = new
+            {
+                liveKitCalling = new
+                {
+                    callingReport.Enabled,
+                    callingReport.Configured,
+                    callingReport.ReadinessState,
+                    callingReport.BlockingReason
+                }
+            };
+
+            var aiReport = AiProviderReadinessInspector.Inspect(configuration);
+            checks["ai"] = new
+            {
+                provider = aiReport.Provider,
+                aiReport.Enabled,
+                aiReport.Configured,
+                aiReport.LearningRuntimeEnabled,
+                aiReport.SocialContextualRuntimeEnabled,
+                aiReport.ReadinessState,
+                aiReport.BlockingReason
             };
 
             var payload = new
