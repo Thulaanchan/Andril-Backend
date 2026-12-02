@@ -115,10 +115,22 @@ public sealed class HobbiesPreferencesAndConnections : Migration
                 LIMIT bounded;
             END $$;
             REVOKE ALL ON FUNCTION andril_hobbies.discover_hobby_people(uuid, text, integer) FROM PUBLIC;
+
+            CREATE FUNCTION andril_hobbies.hobby_pair_blocked(actor uuid, peer uuid)
+            RETURNS boolean
+            LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog AS $$
+                SELECT CASE
+                    WHEN nullif(current_setting('andril.hobbies_profile', true), '')::uuid IS DISTINCT FROM actor THEN false
+                    WHEN to_regprocedure('andril_groups.pair_is_blocked(uuid,uuid,text)') IS NULL THEN false
+                    ELSE andril_groups.pair_is_blocked(actor, peer, 'hobbies')
+                END;
+            $$;
+            REVOKE ALL ON FUNCTION andril_hobbies.hobby_pair_blocked(uuid, uuid) FROM PUBLIC;
             """);
     }
 
     protected override void Down(MigrationBuilder migrationBuilder) => migrationBuilder.Sql("""
+        DROP FUNCTION andril_hobbies.hobby_pair_blocked(uuid, uuid);
         DROP FUNCTION andril_hobbies.discover_hobby_people(uuid, text, integer);
         DROP TABLE andril_hobbies.hobby_connections;
         DROP TABLE andril_hobbies.hobby_preferences;

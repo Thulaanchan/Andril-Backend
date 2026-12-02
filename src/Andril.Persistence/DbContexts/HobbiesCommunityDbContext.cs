@@ -83,7 +83,8 @@ public static class HobbiesCommunityRuntimePermissions
             GRANT USAGE ON SCHEMA andril_hobbies TO {name};
             GRANT SELECT, INSERT, UPDATE ON andril_hobbies.hobby_preferences TO {name};
             GRANT SELECT, INSERT, UPDATE ON andril_hobbies.hobby_connections TO {name};
-            GRANT EXECUTE ON FUNCTION andril_hobbies.discover_hobby_people(uuid, text, integer) TO {name};
+            GRANT EXECUTE ON FUNCTION andril_hobbies.discover_hobby_people(uuid, text, integer),
+                andril_hobbies.hobby_pair_blocked(uuid, uuid) TO {name};
             """;
     }
 }

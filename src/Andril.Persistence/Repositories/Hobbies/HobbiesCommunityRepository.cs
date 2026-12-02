@@ -170,8 +170,7 @@ public sealed class HobbiesCommunityRepository(
 
             var peerProfileId = row.RequesterProfileId == actorProfileId ? row.RecipientProfileId : row.RequesterProfileId;
             var peerBlocked = await db.Database.SqlQuery<bool>($"""
-                SELECT to_regprocedure('andril_groups.pair_is_blocked(uuid,uuid,text)') IS NOT NULL
-                    AND andril_groups.pair_is_blocked({actorProfileId}, {peerProfileId}, 'hobbies') AS "Value"
+                SELECT andril_hobbies.hobby_pair_blocked({actorProfileId}, {peerProfileId}) AS "Value"
                 """).SingleAsync(ct);
             if (peerBlocked)
                 return new HobbiesConnectionResult(HobbiesCommunityOutcome.Denied);

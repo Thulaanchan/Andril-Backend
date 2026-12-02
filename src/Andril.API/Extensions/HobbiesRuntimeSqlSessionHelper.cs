@@ -28,11 +28,11 @@ internal sealed class HobbiesRlsTransactionInterceptor<TDbContext>(
         DbTransaction result,
         CancellationToken cancellationToken = default)
     {
-        var profileId = TryGetBoundProfileId();
+        var (profileId, subjectId) = TryGetBoundScope();
         if (profileId.HasValue)
         {
             await HobbiesRuntimeSqlSessionHelper.ApplyRoleAndProfileAsync(
-                connection, result, runtimeRole, profileId.Value, cancellationToken);
+                connection, result, runtimeRole, profileId.Value, subjectId, cancellationToken);
         }
 
         return await base.TransactionStartedAsync(connection, eventData, result, cancellationToken);
@@ -43,33 +43,37 @@ internal sealed class HobbiesRlsTransactionInterceptor<TDbContext>(
         TransactionEndEventData eventData,
         DbTransaction result)
     {
-        var profileId = TryGetBoundProfileId();
+        var (profileId, subjectId) = TryGetBoundScope();
         if (profileId.HasValue)
         {
             HobbiesRuntimeSqlSessionHelper.ApplyRoleAndProfileAsync(
-                connection, result, runtimeRole, profileId.Value, CancellationToken.None)
+                connection, result, runtimeRole, profileId.Value, subjectId, CancellationToken.None)
                 .GetAwaiter().GetResult();
         }
 
         return base.TransactionStarted(connection, eventData, result);
     }
 
-    private Guid? TryGetBoundProfileId()
+    private (Guid? ProfileId, Guid? SubjectId) TryGetBoundScope()
     {
         var items = httpContextAccessor.HttpContext?.Items;
         if (items is not null && items.TryGetValue(HobbiesRuntimeSqlSessionHelper.BoundProfileItemKey, out var value)
             && value is Guid profileId && profileId != Guid.Empty)
         {
-            return profileId;
+            var subject = items.TryGetValue(HobbiesRuntimeSqlSessionHelper.BoundSubjectItemKey, out var sVal)
+                && sVal is Guid sid && sid != Guid.Empty
+                ? sid : (Guid?)null;
+            return (profileId, subject);
         }
 
-        return null;
+        return (null, null);
     }
 }
 
 internal static partial class HobbiesRuntimeSqlSessionHelper
 {
     internal static readonly object BoundProfileItemKey = new();
+    internal static readonly object BoundSubjectItemKey = new();
     [GeneratedRegex("^[A-Za-z_][A-Za-z0-9_]{0,62}$", RegexOptions.CultureInvariant)]
     private static partial Regex SafeIdentifierPattern();
 
@@ -141,10 +145,20 @@ internal static partial class HobbiesRuntimeSqlSessionHelper
         if (actor is { IsActive: true, Module: "Hobbies" } && actor.ModuleProfileId != Guid.Empty)
         {
             context.Items[BoundProfileItemKey] = actor.ModuleProfileId;
+            var currentUser = context.RequestServices.GetService<ICurrentUser>();
+            if (currentUser is { IsAuthenticated: true, UserId: Guid subjectId } && subjectId != Guid.Empty)
+            {
+                context.Items[BoundSubjectItemKey] = subjectId;
+            }
+            else
+            {
+                context.Items.Remove(BoundSubjectItemKey);
+            }
         }
         else
         {
             context.Items.Remove(BoundProfileItemKey);
+            context.Items.Remove(BoundSubjectItemKey);
         }
 
         return actor;
@@ -155,6 +169,7 @@ internal static partial class HobbiesRuntimeSqlSessionHelper
         DbTransaction transaction,
         string runtimeRole,
         Guid profileId,
+        Guid? subjectId,
         CancellationToken ct)
     {
         if (!SafeIdentifierPattern().IsMatch(runtimeRole))
@@ -187,10 +202,23 @@ internal static partial class HobbiesRuntimeSqlSessionHelper
 
         await using var gucCmd = connection.CreateCommand();
         gucCmd.Transaction = transaction;
-        gucCmd.CommandText = "SELECT set_config('andril.hobbies_profile', $1, true)";
-        var gucParam = gucCmd.CreateParameter();
-        gucParam.Value = profileId.ToString();
-        gucCmd.Parameters.Add(gucParam);
+        if (subjectId is Guid subject && subject != Guid.Empty)
+        {
+            gucCmd.CommandText = "SELECT set_config('andril.hobbies_profile', $1, true), set_config('andril.subject', $2, true)";
+            var gucParam = gucCmd.CreateParameter();
+            gucParam.Value = profileId.ToString();
+            gucCmd.Parameters.Add(gucParam);
+            var subjParam = gucCmd.CreateParameter();
+            subjParam.Value = subject.ToString();
+            gucCmd.Parameters.Add(subjParam);
+        }
+        else
+        {
+            gucCmd.CommandText = "SELECT set_config('andril.hobbies_profile', $1, true)";
+            var gucParam = gucCmd.CreateParameter();
+            gucParam.Value = profileId.ToString();
+            gucCmd.Parameters.Add(gucParam);
+        }
         await gucCmd.ExecuteNonQueryAsync(ct);
     }
 
