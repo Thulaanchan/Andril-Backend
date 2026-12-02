@@ -131,6 +131,7 @@ public sealed class WorkstreamCLearningCirclesPostgresTests
         var hobbiesHost = await f.Groups.SeedAsync("hobbies");
 
         var learningScope = new GroupModuleScope("learning", GroupKind.Classroom);
+        await f.Groups.GrantEducatorAsync(host);
         var group = await f.RunGroupAsync(host, (m, _) =>
             m.CreateAsync(learningScope, new("Backend Study Circle", "Shared goals", true, "public"), default));
 
