@@ -16,8 +16,42 @@ using Npgsql;
 
 namespace Andril.API.Extensions;
 
+internal sealed record HobbiesClubC04Options(bool EnforceC04Completion);
+
 public static class SharedGroupsRuntimeExtensions
 {
+    public static IServiceCollection AddVerifiedHobbiesClubs(this IServiceCollection services, IConfiguration configuration)
+    {
+        ArgumentNullException.ThrowIfNull(services);
+        ArgumentNullException.ThrowIfNull(configuration);
+
+        if (!configuration.GetValue<bool>("Hobbies:Clubs:Enabled"))
+        {
+            return services;
+        }
+
+        // Reject any Events configuration under Hobbies Clubs because Hobbies explicitly excludes Events.
+        if (configuration.GetValue<bool>("Hobbies:Clubs:EnableEvents")
+            || configuration.GetValue<bool>("Hobbies:Events:Enabled"))
+        {
+            throw new InvalidOperationException("Hobbies Clubs excludes Event capabilities.");
+        }
+
+        var clubsRole = configuration["Hobbies:Clubs:RuntimeRole"] ?? configuration["SharedGroups:RuntimeRole"];
+        var configured = new ConfigurationBuilder()
+            .AddConfiguration(configuration)
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["SharedGroups:EnablePersistence"] = "true",
+                ["SharedGroups:EnableHobbies"] = "true",
+                ["SharedGroups:EnforceHobbiesC04Completion"] = "true",
+                ["SharedGroups:RuntimeRole"] = clubsRole
+            })
+            .Build();
+
+        return services.AddVerifiedSharedGroupsPersistence(configured);
+    }
+
     public static IServiceCollection AddVerifiedSharedGroupsPersistence(this IServiceCollection services, IConfiguration configuration)
     {
         if (!configuration.GetValue<bool>("SharedGroups:EnablePersistence")) return services;
@@ -38,13 +72,16 @@ public static class SharedGroupsRuntimeExtensions
         if (configuration.GetValue<bool>("SharedGroups:EnableSocial")) modules.Add("social");
         if (modules.Count == 0) throw new InvalidOperationException("Enable at least one explicit Shared Groups module.");
 
+        var enforceHobbiesC04 = configuration.GetValue<bool>("SharedGroups:EnforceHobbiesC04Completion")
+            || configuration.GetValue<bool>("Hobbies:Clubs:Enabled");
         services.AddSingleton(new GroupsRuntime(role, modules));
+        services.TryAddSingleton(new HobbiesClubC04Options(enforceHobbiesC04));
         services.AddDbContext<GroupsDbContext>(options => options.UseNpgsql(settings.ConnectionString, provider =>
             provider.MigrationsHistoryTable(GroupsDbContextFactory.MigrationsHistoryTableName, GroupsDbContext.Schema)));
         services.TryAddSingleton(TimeProvider.System);
         services.TryAddScoped(provider => new GroupsPostgresScope(provider.GetRequiredService<AccountsDbContext>(),
             provider.GetRequiredService<DbContextOptions<GroupsDbContext>>(), provider.GetRequiredService<IPrivateProfileService>(),
-            provider.GetRequiredService<ICurrentUser>(), role, modules));
+            provider.GetRequiredService<ICurrentUser>(), role, modules, enforceHobbiesC04));
         services.TryAddScoped(provider => new PostgresGroupAuthorityWriter(provider.GetRequiredService<DbContextOptions<GroupsDbContext>>(),
             provider.GetRequiredService<ICurrentUser>(), provider.GetRequiredService<IOnboardingIdentity>(), role, modules));
         services.TryAddScoped<PostgresGroupEntryRepository>();

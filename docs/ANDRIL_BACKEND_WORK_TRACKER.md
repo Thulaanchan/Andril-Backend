@@ -96,16 +96,16 @@ Repository: `Thulaanchan/Andril-Backend` | Working branch: `Member-5` | Target: 
 | `B03-T08` | B | Additional profile photos (slots 1..3) least-privilege runtime wiring | Yes | Yes | Yes | Merged PR `#839` (`1bdf6eb`) |
 | `B03-T09` | B | Hobbies Gallery private media signed delivery, upload & orphan cleanup | Yes | Yes | Yes | Merged PR `#839` (`1bdf6eb`) |
 | `B03-T10` | B | Map contribution private media upload, capture provenance & orphan cleanup | Yes | Yes | Yes | Merged PR `#839` (`1bdf6eb`) |
-| `B03-T11` | C | Learning catalogue & setup runtime completeness | Yes | In Progress | Pending CI | Catalogue, setup, home & curated publication endpoints verified |
-| `B03-T12` | C | Learning classrooms & people/offer discovery runtime completeness | Yes | In Progress | Pending CI | `Classroom` discovery & publication parity verified |
-| `B03-T13` | C | Mentorship, Circles & Pacts via Shared Groups integration (`GroupKind.Circle` / bindings) | Yes | In Progress | Pending CI | `LearningCircleActivityPersistence` + RLS Shared Group bridge |
-| `B03-T14` | C | Learning development tools (CV, Portfolio, Diary, Imports) parity | Yes | In Progress | Pending CI | CV, structured sections, PDF, Portfolio, Diary & Imports verified |
-| `B03-T15` | C | Learning AI (500-char limit for Free & Premium) & XP read/award boundary | Yes | In Progress | Pending CI | `LearningAiRuntimeExtensions` + 500-char cap + fail-closed LLM |
-| `B03-T16` | D | Hobbies preferences domain, persistence, RLS & API | Pending | No | No | Opt-in runtime & migration |
-| `B03-T17` | D | Hobbies people discovery & connections (excluding Events) | Pending | No | No | Strict C04 & privacy isolation |
-| `B03-T18` | D | Hobbies Clubs runtime enforcing C04 completion & zero Event features | Pending | No | No | Fixes `GroupActorContext` / `GroupsPostgresScope` C04 gap |
-| `B03-T19` | D | Map discovery visibility & contribution moderation lifecycle wiring | Pending | No | No | Closes opt-in `DenyAll` / internal moderation gap |
-| `B03-T20` | D | Flight Points producer & ledger endpoints strictly separate from XP & Coins | Pending | No | No | No coin/XP cross-conversion |
+| `B03-T11` | C | Learning catalogue & setup runtime completeness | Yes | Yes | Yes | Merged PR `#840` (`697cf27`); catalogue, setup, home & curated publication verified |
+| `B03-T12` | C | Learning classrooms & people/offer discovery runtime completeness | Yes | Yes | Yes | Merged PR `#840` (`697cf27`); `Classroom` discovery & publication parity verified |
+| `B03-T13` | C | Mentorship, Circles & Pacts via Shared Groups integration (`GroupKind.Circle` / bindings) | Yes | Yes | Yes | Merged PR `#840` (`697cf27`); `LearningCircleActivityPersistence` + RLS Shared Group bridge |
+| `B03-T14` | C | Learning development tools (CV, Portfolio, Diary, Imports) parity | Yes | Yes | Yes | Merged PR `#840` (`697cf27`); CV, structured sections, PDF, Portfolio, Diary & Imports verified |
+| `B03-T15` | C | Learning AI (500-char limit for Free & Premium) & XP read/award boundary | Yes | Yes | Yes | Merged PR `#840` (`697cf27`); `LearningAiRuntimeExtensions` + 500-char cap + fail-closed LLM |
+| `B03-T16` | D | Hobbies preferences domain, persistence, RLS & API | Yes | In Progress | Pending CI | `HobbiesPreferences`, `HobbiesCommunityDbContext`, FORCE RLS & `/api/v1/hobbies/preferences` |
+| `B03-T17` | D | Hobbies people discovery & connections (excluding Events) | Yes | In Progress | Pending CI | `discover_hobby_people`, `hobby_connections` & `/api/v1/hobbies/people` + `/connections` |
+| `B03-T18` | D | Hobbies Clubs runtime enforcing C04 completion & zero Event features | Yes | In Progress | Pending CI | `AddVerifiedHobbiesClubs`, `HobbiesClubC04Options` in `GroupActorContext`/`GroupsPostgresScope` |
+| `B03-T19` | D | Map discovery visibility & contribution moderation lifecycle wiring | Yes | In Progress | Pending CI | `PostgresMapAttractionDiscoveryVisibilityReader` & M6-backed Map moderation/lifecycle runtime |
+| `B03-T20` | D | Flight Points producer & ledger endpoints strictly separate from XP & Coins | Yes | In Progress | Pending CI | `FlightPointsRewardProducerService` (+5/+10) & `/api/v1/hobbies/flight-points/*` |
 | `B03-T21` | E | Dating eligibility/discovery (`social`, 18+, explicit opt-in) runtime verification | Pending | No | No | Explicit SQL eligibility projection |
 | `B03-T22` | E | Personality Smart Matching optionality & config/runtime parity | Pending | No | No | Home stays independent of questionnaire |
 | `B03-T23` | E | Likes, matches, unmatch, block & Social abuse reporting runtime | Pending | No | No | Connects `ModerationReportSubmissionService` cleanly |

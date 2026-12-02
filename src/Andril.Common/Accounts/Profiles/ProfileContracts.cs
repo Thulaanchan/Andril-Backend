@@ -126,7 +126,7 @@ public sealed class PrivateProfileCompletionReader(
         return new(null, true);
     }
 
-    internal static ProfileCompletionStatus EvaluateHobbiesProfile(PrivateProfileDto profile)
+    public static ProfileCompletionStatus EvaluateHobbiesProfile(PrivateProfileDto profile)
     {
         if (!string.Equals(profile.Visibility, "private", StringComparison.Ordinal))
             return new("hobbies_profile_visibility");
