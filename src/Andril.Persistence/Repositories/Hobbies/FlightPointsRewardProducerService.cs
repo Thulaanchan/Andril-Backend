@@ -1,7 +1,9 @@
+using System.Data;
 using Andril.Economy.FlightPoints;
 using Andril.Hobbies.Interfaces;
 using Andril.Hobbies.Map.Contributions;
 using Andril.Persistence.DbContexts;
+using Andril.Persistence.Repositories.Economy;
 using Microsoft.EntityFrameworkCore;
 
 namespace Andril.Persistence.Repositories.Hobbies;
@@ -57,22 +59,29 @@ internal sealed class FlightPointsRewardProducerService(
         if (actors.Current is not { IsActive: true, Module: "Hobbies" } refreshed || refreshed.ModuleProfileId != actor.ModuleProfileId)
             return new(FlightPointsGrantOutcome.Denied);
 
-        await using var readDb = await contexts.CreateDbContextAsync(cancellationToken);
-        var priorContributionGrant = await readDb.FlightPointsLedgerEntries.AsNoTracking()
-            .AnyAsync(x => x.OwnerHobbiesModuleProfileId == verified.HobbiesProfileId
-                && x.ContributionId == verified.ContributionId
-                && x.EntryType == FlightPointsLedgerEntryType.Grant, cancellationToken);
-        if (priorContributionGrant)
+        var grantCheck = await ExecuteScopedReadAsync(async (readDb, readLedger, ct) =>
         {
-            var currentBalance = await ledger.GetNetPointsAsync(verified.HobbiesProfileId, cancellationToken);
-            return new(FlightPointsGrantOutcome.AlreadyGranted, NetBalance: currentBalance);
-        }
+            var priorContributionGrant = await readDb.FlightPointsLedgerEntries.AsNoTracking()
+                .AnyAsync(x => x.OwnerHobbiesModuleProfileId == verified.HobbiesProfileId
+                    && x.ContributionId == verified.ContributionId
+                    && x.EntryType == FlightPointsLedgerEntryType.Grant, ct);
+            if (priorContributionGrant)
+            {
+                var currentBalance = await readLedger.GetNetPointsAsync(verified.HobbiesProfileId, ct);
+                return (PriorGrant: true, ExplorerExists: true, CurrentBalance: currentBalance);
+            }
 
-        // First Explorer bonus (+10) applies only if no prior Grant exists on this attraction.
-        var attractionHasPriorExplorer = await readDb.FlightPointsLedgerEntries.AsNoTracking()
-            .AnyAsync(x => x.AttractionId == verified.AttractionId
-                && x.RewardType == FlightPointsRewardType.FirstExplorer
-                && x.EntryType == FlightPointsLedgerEntryType.Grant, cancellationToken);
+            // First Explorer bonus (+10) applies only if no prior Grant exists on this attraction.
+            var attractionHasPriorExplorer = await readDb.FlightPointsLedgerEntries.AsNoTracking()
+                .AnyAsync(x => x.AttractionId == verified.AttractionId
+                    && x.RewardType == FlightPointsRewardType.FirstExplorer
+                    && x.EntryType == FlightPointsLedgerEntryType.Grant, ct);
+            return (PriorGrant: false, ExplorerExists: attractionHasPriorExplorer, CurrentBalance: 0L);
+        }, cancellationToken);
+        if (grantCheck.PriorGrant)
+            return new(FlightPointsGrantOutcome.AlreadyGranted, NetBalance: grantCheck.CurrentBalance);
+
+        var attractionHasPriorExplorer = grantCheck.ExplorerExists;
 
         var now = _clock.GetUtcNow();
         var batch = new List<FlightPointsLedgerEntry>(2)
@@ -101,7 +110,9 @@ internal sealed class FlightPointsRewardProducerService(
         }
 
         await ledger.AppendAsync(batch, cancellationToken);
-        var updatedBalance = await ledger.GetNetPointsAsync(verified.HobbiesProfileId, cancellationToken);
+        var updatedBalance = await ExecuteScopedReadAsync(
+            (_, readLedger, ct) => readLedger.GetNetPointsAsync(verified.HobbiesProfileId, ct),
+            cancellationToken);
         return new(
             FlightPointsGrantOutcome.Granted,
             PointsAwarded: awarded,
@@ -115,7 +126,9 @@ internal sealed class FlightPointsRewardProducerService(
         var actor = actors.Current;
         if (actor is not { IsActive: true, Module: "Hobbies" } || actor.ModuleProfileId == Guid.Empty)
             return null;
-        return await ledger.GetNetPointsAsync(actor.ModuleProfileId, cancellationToken);
+        return await ExecuteScopedReadAsync(
+            (_, readLedger, ct) => readLedger.GetNetPointsAsync(actor.ModuleProfileId, ct),
+            cancellationToken);
     }
 
     public async Task<IReadOnlyList<FlightPointsHistoryItem>?> ReadHistoryAsync(
@@ -127,6 +140,20 @@ internal sealed class FlightPointsRewardProducerService(
         var actor = actors.Current;
         if (actor is not { IsActive: true, Module: "Hobbies" } || actor.ModuleProfileId == Guid.Empty)
             return null;
-        return await ledger.GetHistoryAsync(actor.ModuleProfileId, new(offset, limit), cancellationToken);
+        return await ExecuteScopedReadAsync(
+            (_, readLedger, ct) => readLedger.GetHistoryAsync(actor.ModuleProfileId, new(offset, limit), ct),
+            cancellationToken);
+    }
+
+    private async Task<T> ExecuteScopedReadAsync<T>(
+        Func<HobbiesMapDbContext, FlightPointsLedgerRepository<HobbiesMapDbContext>, CancellationToken, Task<T>> operation,
+        CancellationToken cancellationToken)
+    {
+        await using var db = await contexts.CreateDbContextAsync(cancellationToken);
+        await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
+        var scopedLedger = new FlightPointsLedgerRepository<HobbiesMapDbContext>(db);
+        var result = await operation(db, scopedLedger, cancellationToken);
+        await tx.RollbackAsync(cancellationToken);
+        return result;
     }
 }
