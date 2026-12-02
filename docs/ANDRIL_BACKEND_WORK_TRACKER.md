@@ -123,16 +123,16 @@ Repository: `Thulaanchan/Andril-Backend` | Working branch: `Member-5` | Target: 
 
 | Batch 04 ID | WS | Scope | Impl | Merged | Verified | Config Ready | Prod Operational | External Dependencies / Evidence |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `B04-T01` | A | Admin foundation reconciliation (`PR #827` tests + `AdminGrantRuntimeAndBootstrap` SQL functions) | Yes | Pending PR | Pending CI | Yes | Yes (under config) | Reconciled commit `94e67c1` into `AdminGrantFoundationPostgresTests` without reopening PR `#827` |
-| `B04-T02` | A | Canonical current-session MFA (`SupabaseCurrentMfaEvidenceReader`, `/auth/v1/user` factors, `aal2` + fresh `amr`) | Yes | Pending PR | Pending CI | Yes | Yes (requires Supabase MFA config) | Bound to `session_id`, `exp`, verified factor match & optional session revocation reader |
-| `B04-T03` | A | Admin grant mutation authority (`PostgresAdminGrantMutationAuthority`, `ApprovedAdminPermissions`, atomic `AdminGrantLifecycle`) | Yes | Pending PR | Pending CI | Yes | Yes (under config) | Uses `SECURITY DEFINER` `admin_apply_grant_change`, rejects unapproved keys & self-grants |
-| `B04-T04` | A | Admin permission runtime (`AdminRuntimeExtensions`: `AddVerifiedAdminRuntime` / `MapVerifiedAdminRuntime`) | Yes | Pending PR | Pending CI | Yes | Yes (under `Admin:Runtime:Enabled`) | Preserves `DenyAll` default; restricted role verified via `AdminRuntimePrivilegeCheck` |
-| `B04-T05` | A | Admin bootstrap & lifecycle (`AdminBootstrapService`, `SuperadminBootstrapTool --apply`, owner suspension) | Yes | Pending PR | Pending CI | Yes | Yes (under master secret) | One-time bootstrap fails Conflict if active `admin.grant.issue` exists; zero hardcoded credentials |
-| `B04-T06` | B | Admin API inventory vs `Thulaanchan/Andril-Admin` V4 scaffold | Pending | No | No | - | No | Angular Admin scaffold inspected read-only |
-| `B04-T07` | B | Moderation reviewer security (MFA + reviewer authority separation) | Pending | No | No | - | No | Reconcile `ModerationCase` endpoints & `ConfirmedIdentityRequired` |
-| `B04-T08` | B | Moderation case lifecycle (report->case assignment, evidence, decisions, dispositions) | Pending | No | No | - | No | Pending enforcement policies fail closed |
-| `B04-T09` | B | Learning & Hobbies administration (catalogue curation, Map approval->reward) | Pending | No | No | - | No | Exact module permissions enforced |
-| `B04-T10` | B | AI safety administration (scam/harassment flags & human review) | Pending | No | No | - | No | Major sanctions require human review |
+| `B04-T01` | A | Admin foundation reconciliation (`PR #827` tests + `AdminGrantRuntimeAndBootstrap` SQL functions) | Yes | Yes | Yes | Yes | Yes (under config) | Merged PR `#844` (`6e1f940ac`); `8/8` + `5/5` CI (`M5 274/274`, `Security 2095`, `Unit 7582`, `Arch 43`) |
+| `B04-T02` | A | Canonical current-session MFA (`SupabaseCurrentMfaEvidenceReader`, `/auth/v1/user` factors, `aal2` + fresh `amr`) | Yes | Yes | Yes | Yes | Yes (requires Supabase MFA config) | Merged PR `#844` (`6e1f940ac`); bound to `session_id`, `exp`, verified factor & session check |
+| `B04-T03` | A | Admin grant mutation authority (`PostgresAdminGrantMutationAuthority`, `ApprovedAdminPermissions`, atomic `AdminGrantLifecycle`) | Yes | Yes | Yes | Yes | Yes (under config) | Merged PR `#844` (`6e1f940ac`); restricted-role `SECURITY DEFINER` grant/revoke + self-grant denial |
+| `B04-T04` | A | Admin permission runtime (`AdminRuntimeExtensions`: `AddVerifiedAdminRuntime` / `MapVerifiedAdminRuntime`) | Yes | Yes | Yes | Yes | Yes (under `Admin:Runtime:Enabled`) | Merged PR `#844` (`6e1f940ac`); preserves `DenyAll` default |
+| `B04-T05` | A | Admin bootstrap & lifecycle (`AdminBootstrapService`, `SuperadminBootstrapTool --apply`, owner suspension) | Yes | Yes | Yes | Yes | Yes (under master secret) | Merged PR `#844` (`6e1f940ac`); idempotent first-operator bootstrap verified on restricted role |
+| `B04-T06` | B | Admin API inventory vs `Thulaanchan/Andril-Admin` V4 scaffold + `users/standing` & `system/health` routes | Yes | Pending PR | Pending CI | Yes | Yes (under `Admin:Runtime:Enabled`) | `Andril-Admin` 13 scaffold areas reconciled; `admin_read_user_standing` + `/api/v1/admin/system/health` added |
+| `B04-T07` | B | Moderation reviewer security (`ConfirmedIdentityRequired`, optional MFA gate, M2 reviewer grant separation) | Yes | Pending PR | Pending CI | Yes | Yes (under `Moderation:Cases:Enabled`) | Closes missing `ConfirmedIdentityRequired` on `/api/v1/moderation/cases`; keeps admin & reviewer separate |
+| `B04-T08` | B | Moderation case lifecycle (report->case open, metadata, reviewer assign, evidence inspect, decisions, audit) | Yes | Pending PR | Pending CI | Yes | Yes (under `Moderation:Cases:Enabled`) | Pending enforcement policies stay fail closed (`ContentRemoved`/`AccountRestricted`/`Escalated`) |
+| `B04-T09` | B | Learning & Hobbies administration (`AdminPermissionBackedLearningCatalogueCurationAuthority`, Map approval->reward) | Yes | Pending PR | Pending CI | Yes | Yes (under curation/moderation config) | Post-await revalidation on Learning catalogue publication + Map moderation approval verified |
+| `B04-T10` | B | AI safety administration (`PostgresAiSafetyReviewGateway`, `AdminAiSafetyRuntimeExtensions`, M2 human-review gate) | Yes | Pending PR | Pending CI | Yes (queue/decisions) | No (classifier unconfigured) | Major sanctions require M2 human review; heuristic `AssessAsync` stays `PolicyUnavailable` |
 | `B04-T11` | C | Storage transport verification (`SupabasePrivateStorageClient` unification) | Pending | No | No | - | No | Requires external Supabase bucket URL & `sb_secret_*` |
 | `B04-T12` | C | Profile photo & additional photos operational readiness & cleanup | Pending | No | No | - | No | Requires SixLabors license & bucket creds |
 | `B04-T13` | C | Gallery media lifecycle, versioning & orphan cleanup readiness | Pending | No | No | - | No | Requires `hobbies-gallery-private` bucket creds |
@@ -153,6 +153,24 @@ Repository: `Thulaanchan/Andril-Backend` | Working branch: `Member-5` | Target: 
 | `B04-T28` | F | Integrated cross-module security, isolation, revocation & concurrency suite | Pending | No | No | - | No | All 3 modules verified isolated |
 | `B04-T29` | F | Deployment, migration & `B02-T02` repository governance readiness | Pending | No | No | - | No | `B02-T02` external repo admin retained |
 | `B04-T30` | F | Comprehensive Batch 04 acceptance, CI parity & completion scoring | Pending | No | No | - | No | Final Batch 04 report (stop before Batch 05) |
+
+---
+
+## Angular Admin (`Thulaanchan/Andril-Admin`) API Inventory Reconciliation (`B04-T06`)
+
+> Inspected read-only from `Thulaanchan/Andril-Admin` (`V4 folder-only scaffold`; no TypeScript HTTP DTOs/services generated yet in frontend repo). Maps all 13 Admin scaffold areas to verified backend contracts and routes:
+
+| `Andril-Admin` Area | Mapped Backend Routes & Contracts | Permission / Authority | Operational Status |
+| --- | --- | --- | --- |
+| `access-control` & `audit-logs` | `/api/v1/admin/access-control/{grants,revocations,me/permissions,audit}` (`AdminRuntimeExtensions`) | `admin.grant.issue`/`revoke`, `admin.audit.read` + current MFA | Config-gated (`Admin:Runtime:Enabled`), `DenyAll` default |
+| `users` | `/api/v1/admin/users/{accountId}/standing` (`admin_read_user_standing`) | `users.standing.read` + MFA (no private diary/profile leaks) | Config-gated (`Admin:Runtime:Enabled`) |
+| `monitoring` & `dashboard` | `GET /health/ready` + `/api/v1/admin/system/health` | `AllowAnonymous` readiness / `system.health.read` + MFA | Default (`/health/ready`) + Config-gated (`/api/v1/admin/system/health`) |
+| `safety` (`reports`, `cases`) | `/api/v1/moderation/cases` (`POST`, `GET /{id}`, `/{id}/assign`, `/{id}/evidence`, `/{id}/decisions`) | M2 human reviewer grant (`andril_moderation.authorize_reviewer`) + `ConfirmedIdentityRequired` + MFA | Config-gated (`Moderation:Cases:Enabled`), separated from admin grants |
+| `ai-safety` | `/api/v1/admin/ai-safety/flags/{flagId}/decisions` (`AdminAiSafetyRuntimeExtensions`) | `safety.ai.review` + M2 human reviewer decision gate + MFA | Config-gated (`AiSafety:AdminReview:Enabled`), classifier fail closed |
+| `map-contributions` | `/api/v1/hobbies/map/moderation/attractions/{attractionId}/contributions/{contributionId}/{pending,decide}` & `/lifecycle` | `hobbies.map.moderation` (`AdminModuleScope.Hobbies`) | Config-gated (`Hobbies:Map:Moderation:Enabled`) |
+| `learning` curation (extension) | `/api/v1/admin/learning/catalogue/publications` + `AdminPermissionBackedLearningCatalogueCurationAuthority` | `learning.catalogue.publish` (`AdminModuleScope.Learning`) + Product ApprovalRef | Config-gated (`Learning:CatalogueAdministration:*`) |
+| `finance` & `flight-points` | `/api/v1/economy/*`, `/api/v1/hobbies/flight-points/*` (ledger audit/reconciliation) | `Phase04FinancialApi` / `finance.reconciliation.*` | Config-gated; external PSP secrets & coin-clawback policy pending |
+| `groups`, `live-streams`, `qa`, `security` | `GroupManagementController` (`/api/v1/groups/*`), `LiveKit` calling (fail-closed) | M5 group host/moderation + M2 reviewer | `LiveKit`/production calling & live streams unapproved / fail closed |
 
 ---
 

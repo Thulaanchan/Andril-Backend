@@ -19,6 +19,8 @@ namespace Andril.API.Extensions;
 public static class AdminRuntimeExtensions
 {
     public const string GrantAuditPolicy = "AdminGrantAuditRead";
+    public const string UsersStandingPolicy = "AdminUsersStandingRead";
+    public const string SystemHealthPolicy = "AdminSystemHealthRead";
 
     public static IServiceCollection AddVerifiedAdminRuntime(
         this IServiceCollection services,
@@ -64,7 +66,11 @@ public static class AdminRuntimeExtensions
         services.TryAddScoped<AdminGrantLifecycle>();
 
         services.AddAuthorization(options =>
-            AdminPermissionPolicyRegistration.AddAccountWidePolicy(options, GrantAuditPolicy, "admin.audit.read"));
+        {
+            AdminPermissionPolicyRegistration.AddAccountWidePolicy(options, GrantAuditPolicy, "admin.audit.read");
+            AdminPermissionPolicyRegistration.AddAccountWidePolicy(options, UsersStandingPolicy, "users.standing.read");
+            AdminPermissionPolicyRegistration.AddAccountWidePolicy(options, SystemHealthPolicy, "system.health.read");
+        });
 
         return services;
     }
@@ -247,6 +253,124 @@ public static class AdminRuntimeExtensions
             return Results.Ok(new { entries });
         }).RequireAuthorization(GrantAuditPolicy);
 
+        var usersGroup = app.MapGroup("/api/v1/admin/users")
+            .RequireAuthorization(UsersStandingPolicy)
+            .WithMetadata(new ConfirmedIdentityRequired());
+
+        usersGroup.MapGet("/{accountId:guid}/standing", async (
+            Guid accountId,
+            HttpContext httpContext,
+            ICurrentUser currentUser,
+            IOnboardingIdentity onboardingIdentity,
+            IAuthorizationService authorization,
+            IConfiguration configuration,
+            CancellationToken cancellationToken) =>
+        {
+            if (VerifiedUserSubject.GetId(httpContext.User) is not { } actor ||
+                !currentUser.IsAuthenticated ||
+                currentUser.UserId != actor ||
+                !onboardingIdentity.IsConfirmedFor(actor))
+            {
+                return Results.Unauthorized();
+            }
+
+            if (accountId == Guid.Empty)
+                return Results.BadRequest(new { error = "invalid_account_id" });
+
+            var auth = await authorization.AuthorizeAsync(httpContext.User, null, UsersStandingPolicy);
+            if (!auth.Succeeded)
+                return Results.Forbid();
+
+            var connStr = configuration.GetConnectionString("AndrilAccounts");
+            if (!IsSafeConnectionString(connStr))
+                return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
+
+            await using var conn = new NpgsqlConnection(new NpgsqlConnectionStringBuilder(connStr!)
+            {
+                IncludeErrorDetail = false,
+                PersistSecurityInfo = false
+            }.ConnectionString);
+            await conn.OpenAsync(cancellationToken);
+
+            await using var cmd = new NpgsqlCommand("""
+                SELECT account_id, owner_state, owner_revision, owner_changed_at_utc,
+                       module, module_state, module_revision
+                  FROM andril_identity.admin_read_user_standing(@operator, @account)
+                """, conn);
+            cmd.Parameters.AddWithValue("operator", actor);
+            cmd.Parameters.AddWithValue("account", accountId);
+
+            Guid? resolvedId = null;
+            string? ownerState = null;
+            long ownerRevision = 0;
+            DateTimeOffset? changedAt = null;
+            var modules = new List<AdminModuleStandingDto>();
+
+            await using (var reader = await cmd.ExecuteReaderAsync(cancellationToken))
+            {
+                while (await reader.ReadAsync(cancellationToken))
+                {
+                    resolvedId ??= reader.GetGuid(0);
+                    ownerState ??= reader.GetString(1);
+                    ownerRevision = reader.GetInt64(2);
+                    if (!reader.IsDBNull(3))
+                        changedAt ??= reader.GetFieldValue<DateTimeOffset>(3);
+                    if (!reader.IsDBNull(4) && !reader.IsDBNull(5))
+                        modules.Add(new AdminModuleStandingDto(reader.GetString(4), reader.GetString(5), reader.GetInt64(6)));
+                }
+            }
+
+            var postAuth = await authorization.AuthorizeAsync(httpContext.User, null, UsersStandingPolicy);
+            if (!postAuth.Succeeded ||
+                VerifiedUserSubject.GetId(httpContext.User) != actor ||
+                currentUser.UserId != actor ||
+                !onboardingIdentity.IsConfirmedFor(actor))
+            {
+                return Results.Forbid();
+            }
+
+            return resolvedId is null
+                ? Results.NotFound(new { error = "account_not_found" })
+                : Results.Ok(new AdminUserStandingDto(resolvedId.Value, ownerState!, ownerRevision, changedAt, modules));
+        });
+
+        app.MapGet("/api/v1/admin/system/health", async (
+            HttpContext httpContext,
+            ICurrentUser currentUser,
+            IOnboardingIdentity onboardingIdentity,
+            IAuthorizationService authorization,
+            TimeProvider clock,
+            CancellationToken cancellationToken) =>
+        {
+            if (VerifiedUserSubject.GetId(httpContext.User) is not { } actor ||
+                !currentUser.IsAuthenticated ||
+                currentUser.UserId != actor ||
+                !onboardingIdentity.IsConfirmedFor(actor))
+            {
+                return Results.Unauthorized();
+            }
+
+            var auth = await authorization.AuthorizeAsync(httpContext.User, null, SystemHealthPolicy);
+            if (!auth.Succeeded)
+                return Results.Forbid();
+
+            var postAuth = await authorization.AuthorizeAsync(httpContext.User, null, SystemHealthPolicy);
+            if (!postAuth.Succeeded ||
+                VerifiedUserSubject.GetId(httpContext.User) != actor ||
+                currentUser.UserId != actor ||
+                !onboardingIdentity.IsConfirmedFor(actor))
+            {
+                return Results.Forbid();
+            }
+
+            return Results.Ok(new
+            {
+                status = "ready",
+                checkedAtUtc = clock.GetUtcNow(),
+                modules = new[] { AdminModuleScope.Learning, AdminModuleScope.Hobbies, AdminModuleScope.Social }
+            });
+        }).RequireAuthorization(SystemHealthPolicy).WithMetadata(new ConfirmedIdentityRequired());
+
         return app;
     }
 
@@ -304,6 +428,15 @@ public static class AdminRuntimeExtensions
         long ResultingRevision,
         DateTimeOffset RecordedAtUtc);
 
+    public sealed record AdminModuleStandingDto(string Module, string State, long Revision);
+
+    public sealed record AdminUserStandingDto(
+        Guid AccountId,
+        string OwnerState,
+        long OwnerRevision,
+        DateTimeOffset? ChangedAtUtc,
+        IReadOnlyList<AdminModuleStandingDto> Modules);
+
     private sealed record AdminRuntimeOptions(string ConnectionString, string Role, bool IsDevelopment);
 
     private sealed class AdminRuntimePrivilegeCheck(AdminRuntimeOptions options) : IHostedService
@@ -336,7 +469,8 @@ public static class AdminRuntimeExtensions
                     SELECT 1 FROM unnest(ARRAY[
                         'andril_identity.admin_permission_current(uuid,text,text)',
                         'andril_identity.admin_apply_grant_change(uuid,uuid,uuid,text,text,text,text,timestamp with time zone,timestamp with time zone)',
-                        'andril_identity.admin_list_grant_audit(uuid,integer)'
+                        'andril_identity.admin_list_grant_audit(uuid,integer)',
+                        'andril_identity.admin_read_user_standing(uuid,uuid)'
                     ]) AS req(signature)
                     WHERE NOT coalesce(has_function_privilege(to_regprocedure(req.signature), 'EXECUTE'), false))
                 AND NOT EXISTS (
