@@ -1179,6 +1179,79 @@ paths:
                 $ref: '#/components/schemas/AccountProblem'
         '503':
           $ref: '#/components/responses/AccountUnavailable'
+  /api/v1/notifications/{module}/preferences:
+    parameters:
+      - name: module
+        in: path
+        required: true
+        schema:
+          type: string
+          enum: [learning, hobbies, social]
+    get:
+      operationId: NotificationsGetChannelPreferencesV1
+      summary: Read explicit notification channel choices for the owned active module
+      description: >-
+        Requires Notifications:EnablePersistence, bearer and confirmed identity.
+        Server resolves the owned profile; no account or profile identifier is accepted.
+        No stored choice returns 404 and never opts the caller into delivery.
+        Responses are Cache-Control no-store. Provider delivery has separate readiness gates.
+      responses:
+        '200':
+          description: Explicit persisted channel choices
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [inAppEnabled, pushEnabled, emailEnabled]
+                properties:
+                  inAppEnabled:
+                    type: boolean
+                  pushEnabled:
+                    type: boolean
+                  emailEnabled:
+                    type: boolean
+        '400':
+          description: Unsupported module
+        '401':
+          description: Authentication or confirmed identity absent
+        '403':
+          description: Owned active eligible scope unavailable
+        '404':
+          description: No explicit preferences stored
+    put:
+      operationId: NotificationsSetChannelPreferencesV1
+      summary: Persist explicit channel choices for the owned active module
+      description: >-
+        Requires Notifications:EnablePersistence, bearer and confirmed identity.
+        All three booleans are required; no defaults are inferred. Unknown fields
+        are rejected. The database verifies account/profile/module ownership and
+        active standing, with adult eligibility and explicit opt-in for Social.
+        A saved preference does not activate any external transport.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [inAppEnabled, pushEnabled, emailEnabled]
+              properties:
+                inAppEnabled:
+                  type: boolean
+                pushEnabled:
+                  type: boolean
+                emailEnabled:
+                  type: boolean
+      responses:
+        '204':
+          description: Explicit preferences persisted; no-store
+        '400':
+          description: Invalid module or missing/invalid channel choices
+        '401':
+          description: Authentication or confirmed identity absent
+        '403':
+          description: Owned active eligible scope unavailable
   /api/v1/notifications/{module}:
     parameters:
       - name: module

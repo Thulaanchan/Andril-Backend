@@ -104,6 +104,16 @@ public sealed class WorkstreamECommsPushAiSecurityTests
             new StringContent("{}", System.Text.Encoding.UTF8, "application/json"));
         Assert.True(unauthDeviceResponse.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden);
 
+        var unauthPreferences = await client.GetAsync("/api/v1/notifications/social/preferences");
+        Assert.True(unauthPreferences.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden);
+        using (var scope = app.Services.CreateScope())
+        {
+            Assert.IsType<Andril.Persistence.Repositories.Communication.PostgresNotificationChannelPreferenceStore>(
+                scope.ServiceProvider.GetRequiredService<INotificationChannelPreferenceReader>());
+            Assert.IsType<Andril.Persistence.Repositories.Communication.PostgresNotificationChannelPreferenceStore>(
+                scope.ServiceProvider.GetRequiredService<INotificationChannelPreferenceWriter>());
+        }
+
         // B04-T22: MoodTone continues failing closed across all modules without approved Social vocabulary.
         var conversationId = Guid.NewGuid();
         Assert.Throws<ArgumentException>(() => ChatTextMessageDraft.Create(ChatModule.Learning, conversationId, "hi", "calm"));

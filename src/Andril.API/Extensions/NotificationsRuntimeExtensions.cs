@@ -53,7 +53,11 @@ public static class NotificationsRuntimeExtensions
             new PostgresNotificationRepository(sp.GetRequiredService<NotificationsDbContext>())));
         services.Replace(ServiceDescriptor.Scoped<INotificationRecipientAccessReader, PostgresNotificationRecipientAccessReader>());
 
-        services.TryAddScoped<INotificationChannelPreferenceReader, DenyAllNotificationChannelPreferenceReader>();
+        services.AddScoped<PostgresNotificationChannelPreferenceStore>();
+        services.Replace(ServiceDescriptor.Scoped<INotificationChannelPreferenceReader>(sp =>
+            sp.GetRequiredService<PostgresNotificationChannelPreferenceStore>()));
+        services.Replace(ServiceDescriptor.Scoped<INotificationChannelPreferenceWriter>(sp =>
+            sp.GetRequiredService<PostgresNotificationChannelPreferenceStore>()));
         services.TryAddScoped<INotificationPushSender, DenyAllNotificationPushSender>();
 
         if (deviceTokensEnabled)
@@ -80,7 +84,11 @@ public static class NotificationsRuntimeExtensions
     {
         ArgumentNullException.ThrowIfNull(app);
         var options = app.Services.GetService<NotificationsPushRuntimeOptions>();
-        if (options is null || !options.PushDeviceTokensEnabled)
+        if (options is null)
+            return app;
+
+        MapChannelPreferences(app);
+        if (!options.PushDeviceTokensEnabled)
             return app;
 
         var group = app.MapGroup("/api/v1/notifications/{module}/devices")
@@ -211,11 +219,67 @@ public static class NotificationsRuntimeExtensions
         Guid DeviceRegistrationId,
         string ProviderToken);
 
-    private sealed class DenyAllNotificationChannelPreferenceReader : INotificationChannelPreferenceReader
+    private static void MapChannelPreferences(WebApplication app)
     {
-        public Task<NotificationChannelPreferences?> GetForScopeAsync(
-            NotificationModuleScope authorizedScope,
-            CancellationToken cancellationToken = default) =>
-            Task.FromResult<NotificationChannelPreferences?>(null);
+        var preferences = app.MapGroup("/api/v1/notifications/{module}/preferences")
+            .RequireAuthorization()
+            .WithMetadata(new ConfirmedIdentityRequired())
+            .WithTags("Notification Preferences");
+
+        preferences.MapGet("/", async (
+            string module, HttpContext context, ICurrentUser currentUser, IOnboardingIdentity identity,
+            IAccountService accounts, INotificationRecipientAccessReader access,
+            INotificationChannelPreferenceReader reader, CancellationToken ct) =>
+        {
+            context.Response.Headers.CacheControl = "no-store";
+            if (VerifiedUserSubject.GetId(context.User) is not { } subject
+                || !currentUser.IsAuthenticated || currentUser.UserId != subject
+                || !identity.IsConfirmedFor(subject))
+                return Results.Unauthorized();
+            if (!TryParseModule(module, out var parsed))
+                return Results.BadRequest(new { error = "invalid_notification_module" });
+            var account = await accounts.GetMeAsync(ct);
+            if (account is null) return Results.Forbid();
+            var scope = await access.ResolveOwnedActiveScopeAsync(account.AccountId, parsed, ct);
+            if (scope is null || scope.Module != parsed) return Results.Forbid();
+            var state = await reader.GetForScopeAsync(scope, ct);
+            if (state is null) return Results.NotFound();
+            if (state.RecipientScope != scope) return Results.Forbid();
+            return Results.Ok(new ChannelPreferencesResponse(
+                state.InAppEnabled, state.PushEnabled, state.EmailEnabled));
+        })
+            .WithName("NotificationsGetChannelPreferencesV1")
+            .Produces<ChannelPreferencesResponse>(200)
+            .Produces(400).Produces(401).Produces(403).Produces(404);
+
+        preferences.MapPut("/", async (
+            string module, SetChannelPreferencesRequest request,
+            HttpContext context, ICurrentUser currentUser, IOnboardingIdentity identity,
+            IAccountService accounts, INotificationRecipientAccessReader access,
+            INotificationChannelPreferenceWriter writer, CancellationToken ct) =>
+        {
+            context.Response.Headers.CacheControl = "no-store";
+            if (VerifiedUserSubject.GetId(context.User) is not { } subject
+                || !currentUser.IsAuthenticated || currentUser.UserId != subject
+                || !identity.IsConfirmedFor(subject))
+                return Results.Unauthorized();
+            if (!TryParseModule(module, out var parsed) || request is null
+                || request.InAppEnabled is not { } inApp || request.PushEnabled is not { } push
+                || request.EmailEnabled is not { } email)
+                return Results.BadRequest(new { error = "invalid_notification_preferences" });
+            var account = await accounts.GetMeAsync(ct);
+            if (account is null) return Results.Forbid();
+            var scope = await access.ResolveOwnedActiveScopeAsync(account.AccountId, parsed, ct);
+            if (scope is null || scope.Module != parsed) return Results.Forbid();
+            return await writer.SetAsync(account.AccountId, scope, inApp, push, email, ct)
+                ? Results.NoContent() : Results.Forbid();
+        })
+            .WithName("NotificationsSetChannelPreferencesV1")
+            .Produces(204).Produces(400).Produces(401).Produces(403);
     }
+
+    public sealed record ChannelPreferencesResponse(bool InAppEnabled, bool PushEnabled, bool EmailEnabled);
+
+    [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+    public sealed record SetChannelPreferencesRequest(bool? InAppEnabled, bool? PushEnabled, bool? EmailEnabled);
 }
