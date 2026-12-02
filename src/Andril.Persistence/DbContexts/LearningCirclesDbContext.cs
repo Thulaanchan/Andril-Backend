@@ -39,6 +39,8 @@ internal static class LearningCirclesModelV1
         row.Property(x => x.Module).HasMaxLength(16).IsRequired();
         row.Property(x => x.Kind).HasConversion<int>();
         row.Property(x => x.Status).HasMaxLength(32).IsRequired(false);
+        row.Property(x => x.PairLow);
+        row.Property(x => x.PairHigh);
         row.Property(x => x.Members).HasColumnType("jsonb").IsRequired();
         row.Property(x => x.Content).HasColumnType("jsonb").IsRequired();
         row.Property(x => x.Version).IsConcurrencyToken();

@@ -111,6 +111,16 @@ public sealed class WorkstreamCLearningCirclesPostgresTests
         }
     }
 
+    [Fact]
+    public void LearningCirclesDbContext_HasNoPendingModelChanges()
+    {
+        var options = new DbContextOptionsBuilder<LearningCirclesDbContext>()
+            .UseNpgsql("Host=localhost;Database=andril_test;Username=postgres;Password=postgres")
+            .Options;
+        using var db = new LearningCirclesDbContext(options);
+        Assert.False(db.Database.HasPendingModelChanges());
+    }
+
     [LocalPostgresFact]
     public async Task LearningCircles_BindToActiveLearningSharedGroups_SupportGoalsAndEnforceMembershipAndBlocking()
     {
