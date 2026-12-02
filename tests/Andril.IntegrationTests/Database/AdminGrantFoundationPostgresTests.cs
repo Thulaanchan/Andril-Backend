@@ -425,43 +425,8 @@ public sealed class AdminGrantFoundationPostgresTests
             // Operator lacks global admin.grant.revoke (global revoke denied) while holding hobbies admin.grant.revoke (hobbies revoke applied):
             Assert.Equal(AdminGrantMutationResult.Denied, await lifecycle.ExecuteAsync(
                 new AdminGrantChangeRequest(Guid.NewGuid(), targetSubject, "admin.audit.read", null, AdminGrantChangeKind.Revoke, null)));
-            await using (var chk = new NpgsqlConnection(restrictedBuilder.ConnectionString))
-            {
-                await chk.OpenAsync();
-                await using var chkCmd = new NpgsqlCommand(
-                    "SELECT andril_identity.admin_permission_current(@s, 'admin.grant.revoke', 'hobbies')", chk);
-                chkCmd.Parameters.AddWithValue("s", operatorSubject);
-                var fnAllowed = await chkCmd.ExecuteScalarAsync() is true;
-                if (!fnAllowed)
-                {
-                    await using var owner = new NpgsqlConnection(ownerConn);
-                    await owner.OpenAsync();
-                    await using var rowCmd = new NpgsqlCommand(
-                        "SELECT string_agg(permission || ':' || module_scope || ':' || active::text, ',') FROM andril_identity.admin_permission_grants WHERE subject_id=@s", owner);
-                    rowCmd.Parameters.AddWithValue("s", operatorSubject);
-                    var rows = (await rowCmd.ExecuteScalarAsync())?.ToString();
-                    Assert.Fail($"admin_permission_current(revoke, hobbies)=false; op rows=[{rows}]");
-                }
-            }
-            var canRevoke = await mutationAuthority.CanMutateAsync(operatorSubject, "admin.grant.revoke", "hobbies");
-            Assert.True(canRevoke, $"CanMutateAsync returned false despite admin_permission_current=true; approved={ApprovedAdminPermissions.IsApproved("admin.grant.revoke", "hobbies")}, mfa={await opMfa.HasCurrentMfaAsync(operatorSubject)}, subMatch={VerifiedUserSubject.GetId(opHttp.HttpContext?.User) == operatorSubject}, curMatch={opCurrent.UserId == operatorSubject}, confMatch={opIdentity.IsConfirmedFor(operatorSubject)}");
-            var revokeResult = await lifecycle.ExecuteAsync(
-                new AdminGrantChangeRequest(Guid.NewGuid(), targetSubject, "hobbies.map.moderation", "hobbies", AdminGrantChangeKind.Revoke, null));
-            if (revokeResult != AdminGrantMutationResult.Applied)
-            {
-                await using var dbg = new NpgsqlConnection(restrictedBuilder.ConnectionString);
-                await dbg.OpenAsync();
-                await using var dbgCmd = new NpgsqlCommand("""
-                    SELECT outcome FROM andril_identity.admin_apply_grant_change(
-                        @k, @op, @tgt, 'hobbies.map.moderation', 'hobbies', 'Revoke', @h, CURRENT_TIMESTAMP, NULL)
-                    """, dbg);
-                dbgCmd.Parameters.AddWithValue("k", Guid.NewGuid());
-                dbgCmd.Parameters.AddWithValue("op", operatorSubject);
-                dbgCmd.Parameters.AddWithValue("tgt", targetSubject);
-                dbgCmd.Parameters.AddWithValue("h", new string('B', 64));
-                var rawOutcome = (await dbgCmd.ExecuteScalarAsync())?.ToString();
-                Assert.Fail($"Expected Applied on hobbies revoke, got {revokeResult}; direct SQL outcome={rawOutcome}");
-            }
+            Assert.Equal(AdminGrantMutationResult.Applied, await lifecycle.ExecuteAsync(
+                new AdminGrantChangeRequest(Guid.NewGuid(), targetSubject, "hobbies.map.moderation", "hobbies", AdminGrantChangeKind.Revoke, null)));
             Assert.False(await readerAllowed.HasPermissionAsync(targetSubject.ToString("D"), "hobbies.map.moderation", "hobbies"));
         });
     }
@@ -476,7 +441,12 @@ public sealed class AdminGrantFoundationPostgresTests
                 new("is_anonymous", "false")
             ], "Bearer"))
         };
-        return new HttpContextAccessor { HttpContext = context };
+        return new IsolatedHttpContextAccessor(context);
+    }
+
+    private sealed class IsolatedHttpContextAccessor(HttpContext context) : IHttpContextAccessor
+    {
+        public HttpContext? HttpContext { get; set; } = context;
     }
 
     private sealed class StubCurrentUser(Guid subject) : ICurrentUser
