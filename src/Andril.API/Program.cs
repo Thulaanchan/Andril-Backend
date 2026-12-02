@@ -33,6 +33,7 @@ builder.Services.AddVerifiedLearningCatalogueAdministration(builder.Configuratio
 builder.Services.AddVerifiedLearningHome(builder.Configuration);
 builder.Services.AddVerifiedLearningSetup(builder.Configuration);
 builder.Services.AddVerifiedLearningAiHistory(builder.Configuration);
+builder.Services.AddVerifiedLearningAiRuntime(builder.Configuration);
 builder.Services.AddVerifiedHobbiesGallery(builder.Configuration);
 builder.Services.AddVerifiedHobbiesMap(builder.Configuration);
 builder.Services.AddVerifiedAdditionalProfilePhotos(builder.Configuration);
@@ -117,6 +118,7 @@ app.MapVerifiedLearningCatalogueAdministration();
 app.MapVerifiedLearningHome();
 app.MapVerifiedLearningSetup();
 app.MapVerifiedLearningAiHistory();
+app.MapVerifiedLearningAiRuntime();
 app.MapVerifiedHobbiesGallery();
 app.MapVerifiedHobbiesMap();
 app.MapVerifiedAdditionalProfilePhotos();

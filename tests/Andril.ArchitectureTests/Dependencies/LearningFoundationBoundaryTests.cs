@@ -191,7 +191,8 @@ public sealed class LearningFoundationBoundaryTests
             typeof(Andril.Learning.Interfaces.LearningCataloguePublication),typeof(Andril.Learning.Interfaces.LearningCatalogueSkill),typeof(Andril.Learning.Interfaces.LearningCatalogueCategory),typeof(LearningSkillCatalogueStatus),
             typeof(Andril.Learning.Interfaces.ILearningHomeReader),typeof(LearningHomeResult),typeof(LearningHomeView),typeof(LearningHomeSkill),typeof(LearningHomeGoal),
             typeof(Andril.Learning.Interfaces.ILearningSetupMutationRepository),typeof(Andril.Learning.Interfaces.ILearningSetupRepository),typeof(Andril.Learning.Interfaces.ILearningSetupAccessBoundary),
-            typeof(LearningPreferencesApplicationService),typeof(Andril.Learning.Interfaces.LearningSetupWriteOutcome),typeof(Andril.Learning.Interfaces.LearningGoalChange),typeof(Andril.Learning.Interfaces.LearningGoalChangeKind) }.Contains(type);
+            typeof(LearningPreferencesApplicationService),typeof(Andril.Learning.Interfaces.LearningSetupWriteOutcome),typeof(Andril.Learning.Interfaces.LearningGoalChange),typeof(Andril.Learning.Interfaces.LearningGoalChangeKind),
+            typeof(ILearningPartnerDiscoveryReader),typeof(LearningPartnerDiscoverySnapshot),typeof(LearningPartnerEvidence),typeof(LearningPartnerField),typeof(LearningDiscoveryDecision),typeof(LearningDiscoveryLifecycle) }.Contains(type);
 
     [Fact]
     public void ApprovedCatalogueSetupHomeCompositionPreservesRealM2AndCannotInstallCurationOrStandalonePersistence()
