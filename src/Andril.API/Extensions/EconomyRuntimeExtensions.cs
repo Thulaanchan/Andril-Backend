@@ -11,11 +11,13 @@ using Andril.Common.Accounts;
 using Andril.Common.Accounts.Onboarding;
 using Andril.Economy.Payments;
 using Andril.Economy.Premium;
+using Andril.Economy.VirtualGifts;
 using Andril.Economy.Wallet;
 using Andril.Persistence.DbContexts;
 using Andril.Persistence.Repositories.Economy;
 using Andril.Persistence.Repositories.Economy.Authority;
 using Andril.Shared.Authentication;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 
 namespace Andril.API.Extensions;
@@ -50,6 +52,7 @@ public static class EconomyRuntimeExtensions
 
         services.AddSingleton(new EconomyRuntimeEnabled());
         services.AddHttpContextAccessor();
+        services.TryAddScoped<ICurrentUser, HttpCurrentUser>();
         services.TryAddScoped<IOnboardingIdentity, OnboardingIdentity>();
 
         if (!services.Any(d => d.ServiceType == typeof(EconomyDbContext)))
@@ -84,6 +87,19 @@ public static class EconomyRuntimeExtensions
             sp.GetRequiredService<IEntitlementRepository>(),
             sp.GetRequiredService<TimeProvider>(),
             sp.GetRequiredService<IWalletAccountResolver>()));
+        services.TryAddSingleton<IVirtualGiftCatalog, ConfiguredVirtualGiftCatalog>();
+
+        if (configuration.GetValue<bool>("Economy:Billing:EnableApprovedCatalogueContracts"))
+        {
+            services.TryAddScoped<IApprovedUpgradeBilling, ApprovedImmediateUpgradeBilling>();
+            services.TryAddScoped<IApprovedRenewalEvidence, ApprovedRenewalEvidence>();
+        }
+
+        services.TryAddScoped<ISubscriptionExpiryReconciler, PostgresSubscriptionExpiryReconciler>();
+        if (configuration.GetValue<bool>("Economy:Runtime:EnableExpiryWorker"))
+        {
+            services.AddHostedService<SubscriptionExpiryHostedService>();
+        }
 
         return services;
     }
@@ -290,31 +306,8 @@ public static class EconomyRuntimeExtensions
                 return Results.Unauthorized();
             }
 
-            StripeHmacPaymentAdapter.StripeVerifiedEventPayload? payload;
-            try
-            {
-                payload = JsonSerializer.Deserialize<StripeHmacPaymentAdapter.StripeVerifiedEventPayload>(
-                    rawBody,
-                    new JsonSerializerOptions
-                    {
-                        PropertyNameCaseInsensitive = true,
-                        UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow
-                    });
-            }
-            catch (JsonException)
-            {
-                return Results.BadRequest(new { error = "invalid_webhook_payload" });
-            }
-
-            if (payload is null
-                || string.IsNullOrWhiteSpace(payload.EventId)
-                || string.IsNullOrWhiteSpace(payload.TransactionId)
-                || payload.PurchaseId == Guid.Empty
-                || payload.AccountId == Guid.Empty
-                || string.IsNullOrWhiteSpace(payload.Product)
-                || string.IsNullOrWhiteSpace(payload.Currency)
-                || payload.MinorUnits <= 0
-                || string.IsNullOrWhiteSpace(payload.Outcome)
+            if (!StripeHmacPaymentAdapter.TryNormalizePayload(rawBody, out var payload)
+                || payload is null
                 || !Enum.TryParse<PaymentOutcome>(payload.Outcome, ignoreCase: true, out _))
             {
                 return Results.BadRequest(new { error = "invalid_webhook_payload" });
@@ -338,7 +331,7 @@ public static class EconomyRuntimeExtensions
 
             try
             {
-                var adapter = new StripeHmacPaymentAdapter(configuration, replayGuard, clock);
+                var adapter = StripeHmacPaymentAdapter.ForPreReservedWebhook(configuration, replayGuard, clock);
                 var envelope = JsonSerializer.Serialize(new StripeHmacPaymentAdapter.StripeSignedEvidenceEnvelope(
                     signatureHeader,
                     Encoding.UTF8.GetString(rawBody)));
@@ -372,7 +365,70 @@ public static class EconomyRuntimeExtensions
             .ProducesProblem(413)
             .ProducesProblem(503);
 
+        app.MapGet("/api/v1/economy/gifts/catalog", (HttpContext context, IVirtualGiftCatalog catalog) =>
+        {
+            context.Response.Headers.CacheControl = "no-store";
+            return Results.Ok(catalog.GetAllActiveGifts());
+        })
+            .RequireAuthorization()
+            .WithTags("Economy Gifts")
+            .WithName("EconomyGiftsCatalogV1")
+            .Produces<IReadOnlyList<VirtualGift>>(200)
+            .ProducesProblem(401);
+
         return app;
+    }
+
+    internal interface ISubscriptionExpiryReconciler
+    {
+        Task<int> ExpireOverdueEntitlementsAsync(CancellationToken cancellationToken);
+    }
+
+    private sealed class PostgresSubscriptionExpiryReconciler(EconomyDbContext db, TimeProvider clock) : ISubscriptionExpiryReconciler
+    {
+        public async Task<int> ExpireOverdueEntitlementsAsync(CancellationToken cancellationToken)
+        {
+            var now = clock.GetUtcNow().ToUniversalTime();
+            var expiredRows = await db.PremiumEntitlements
+                .Where(e => e.IsActive && e.ExpiresAtUtc != null && e.ExpiresAtUtc <= now)
+                .ExecuteUpdateAsync(u => u
+                    .SetProperty(e => e.IsActive, false)
+                    .SetProperty(e => e.Tier, SubscriptionTier.Free)
+                    .SetProperty(e => e.UpdatedAtUtc, now), cancellationToken);
+            return expiredRows;
+        }
+    }
+
+    private sealed class SubscriptionExpiryHostedService(
+        IServiceScopeFactory scopeFactory,
+        TimeProvider clock,
+        ILogger<SubscriptionExpiryHostedService> logger) : BackgroundService
+    {
+        private static readonly TimeSpan SweepInterval = TimeSpan.FromMinutes(15);
+
+        protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+        {
+            while (!stoppingToken.IsCancellationRequested)
+            {
+                try
+                {
+                    using var scope = scopeFactory.CreateScope();
+                    var reconciler = scope.ServiceProvider.GetService<ISubscriptionExpiryReconciler>();
+                    if (reconciler is not null)
+                        await reconciler.ExpireOverdueEntitlementsAsync(stoppingToken);
+                }
+                catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+                {
+                    break;
+                }
+                catch (Exception ex) when (ex is not OutOfMemoryException)
+                {
+                    logger.LogWarning(ex.GetType().Name + " during scheduled subscription expiry sweep.");
+                }
+
+                await Task.Delay(SweepInterval, clock, stoppingToken);
+            }
+        }
     }
 
     private sealed class StripeWebhookFinancialAuthority(Guid verifiedEventAccountId) : IPhase04FinancialAuthority
