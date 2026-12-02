@@ -1,4 +1,5 @@
 using System.Security.Claims;
+using Andril.API.Authentication;
 using Andril.API.Authorization.Admin;
 using Andril.Common.Accounts.Onboarding;
 using Andril.Persistence.DbContexts;
@@ -424,7 +425,26 @@ public sealed class AdminGrantFoundationPostgresTests
             // Operator lacks global admin.grant.revoke (global revoke denied) while holding hobbies admin.grant.revoke (hobbies revoke applied):
             Assert.Equal(AdminGrantMutationResult.Denied, await lifecycle.ExecuteAsync(
                 new AdminGrantChangeRequest(Guid.NewGuid(), targetSubject, "admin.audit.read", null, AdminGrantChangeKind.Revoke, null)));
-            Assert.True(await mutationAuthority.CanMutateAsync(operatorSubject, "admin.grant.revoke", "hobbies"));
+            await using (var chk = new NpgsqlConnection(restrictedBuilder.ConnectionString))
+            {
+                await chk.OpenAsync();
+                await using var chkCmd = new NpgsqlCommand(
+                    "SELECT andril_identity.admin_permission_current(@s, 'admin.grant.revoke', 'hobbies')", chk);
+                chkCmd.Parameters.AddWithValue("s", operatorSubject);
+                var fnAllowed = await chkCmd.ExecuteScalarAsync() is true;
+                if (!fnAllowed)
+                {
+                    await using var owner = new NpgsqlConnection(ownerConn);
+                    await owner.OpenAsync();
+                    await using var rowCmd = new NpgsqlCommand(
+                        "SELECT string_agg(permission || ':' || module_scope || ':' || active::text, ',') FROM andril_identity.admin_permission_grants WHERE subject_id=@s", owner);
+                    rowCmd.Parameters.AddWithValue("s", operatorSubject);
+                    var rows = (await rowCmd.ExecuteScalarAsync())?.ToString();
+                    Assert.Fail($"admin_permission_current(revoke, hobbies)=false; op rows=[{rows}]");
+                }
+            }
+            var canRevoke = await mutationAuthority.CanMutateAsync(operatorSubject, "admin.grant.revoke", "hobbies");
+            Assert.True(canRevoke, $"CanMutateAsync returned false despite admin_permission_current=true; approved={ApprovedAdminPermissions.IsApproved("admin.grant.revoke", "hobbies")}, mfa={await opMfa.HasCurrentMfaAsync(operatorSubject)}, subMatch={VerifiedUserSubject.GetId(opHttp.HttpContext?.User) == operatorSubject}, curMatch={opCurrent.UserId == operatorSubject}, confMatch={opIdentity.IsConfirmedFor(operatorSubject)}");
             var revokeResult = await lifecycle.ExecuteAsync(
                 new AdminGrantChangeRequest(Guid.NewGuid(), targetSubject, "hobbies.map.moderation", "hobbies", AdminGrantChangeKind.Revoke, null));
             if (revokeResult != AdminGrantMutationResult.Applied)
