@@ -91,7 +91,7 @@ internal sealed partial class Phase04FinancialStore
                         if (remainingActive == 0)
                         {
                             await sql.Execute(
-                                "UPDATE andril_economy.premium_entitlements SET is_active=false,updated_at_utc=GREATEST(updated_at_utc,@p1) WHERE account_id=@p0",
+                                "UPDATE andril_economy.premium_entitlements SET tier=0,is_active=false,expires_at_utc=NULL,updated_at_utc=GREATEST(updated_at_utc,@p1) WHERE account_id=@p0",
                                 ct, e.Account, revokedAt);
                         }
                     }
@@ -138,6 +138,25 @@ internal sealed partial class Phase04FinancialStore
                 }
                 else await RequireNoOverlap(account, plan.Coverage, ct, p.EffectiveAt, p.ExpiresAt);
                 await sql.Execute("INSERT INTO andril_economy.premium_coverages(purchase_id,account_id,coverage,effective_at,expires_at) VALUES(@p0,@p1,@p2,@p3,@p4)", ct, purchase, account, plan.Coverage, p.EffectiveAt.Value, p.ExpiresAt.Value);
+                var entitlementsTable = await sql.Scalar<string?>(
+                    "SELECT to_regclass('andril_economy.premium_entitlements')::text", ct);
+                if (!string.IsNullOrEmpty(entitlementsTable))
+                {
+                    var tier = plan.Coverage == "full" ? 2 : 1;
+                    await sql.Execute("""
+                        INSERT INTO andril_economy.premium_entitlements (
+                            account_id, tier, is_active, expires_at_utc,
+                            provider, external_subscription_id, created_at_utc, updated_at_utc)
+                        VALUES (@p0, @p1, true, @p2, @p3, @p4, @p5, @p5)
+                        ON CONFLICT (account_id) DO UPDATE SET
+                            tier = GREATEST(premium_entitlements.tier, EXCLUDED.tier),
+                            is_active = true,
+                            expires_at_utc = GREATEST(COALESCE(premium_entitlements.expires_at_utc, EXCLUDED.expires_at_utc), EXCLUDED.expires_at_utc),
+                            provider = EXCLUDED.provider,
+                            external_subscription_id = EXCLUDED.external_subscription_id,
+                            updated_at_utc = GREATEST(premium_entitlements.updated_at_utc, EXCLUDED.updated_at_utc)
+                        """, ct, account, tier, p.ExpiresAt.Value, p.Provider, p.ProviderTransaction, now);
+                }
             }
             await sql.Execute("UPDATE andril_economy.purchase_orders SET fulfillment='Complete' WHERE id=@p0", ct, purchase);
             return p.Receipt with { Fulfillment = "Complete" };

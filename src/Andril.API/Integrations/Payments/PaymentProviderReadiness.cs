@@ -86,8 +86,8 @@ public static class PaymentProviderReadinessInspector
             "stripe",
             options.Stripe.Enabled,
             options.Stripe.IsConfigured(),
-            options.Stripe.IsConfigured() ? "credentials_present_adapter_required" : "fail_closed_unconfigured",
-            options.Stripe.IsConfigured() ? "live_psp_verification_adapter_pending" : "missing_stripe_credentials");
+            options.Stripe.IsConfigured() ? "ready_hmac_webhook" : "fail_closed_unconfigured",
+            options.Stripe.IsConfigured() ? "none" : "missing_stripe_credentials");
 
         var apple = new PaymentProviderStatus(
             "apple_app_store",
