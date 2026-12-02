@@ -78,6 +78,11 @@ public static class AccountServiceCollectionExtensions
         services.AddScoped<Andril.Common.Accounts.Policies.IAccountPolicyRepository, AccountPolicyRepository>();
         services.AddExceptionHandler<PolicyExceptionHandler>();
         services.AddScoped<IAccountService, AccountService>();
+        if (configuration.GetValue<bool>("ProfilePhotos:CleanupWorker:Enabled"))
+        {
+            services.AddScoped<IProfilePhotoCleanupBatchReconciler, ProfilePhotoCleanupBatchReconciler>();
+            services.AddHostedService<ProfilePhotoCleanupHostedService>();
+        }
         services.AddScoped<IAccountRepository, AccountRepository>();
         services.AddScoped<ILanguagePreferenceService, LanguagePreferenceService>();
         services.AddScoped<ILanguagePreferenceRepository, LanguagePreferenceRepository>();

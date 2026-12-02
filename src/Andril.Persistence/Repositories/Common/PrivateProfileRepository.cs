@@ -58,12 +58,14 @@ public sealed class PrivateProfileRepository(AccountsDbContext db) : IPrivatePro
             bool lockAccount = clock is not null || authorizedAction is not null;
             await using var tx = await db.Database.BeginTransactionAsync(
                 serializableLearning ? IsolationLevel.Serializable : lockAccount ? IsolationLevel.ReadCommitted : IsolationLevel.RepeatableRead, ct);
+            // Lock and read account row when executing authorized callbacks or profile creation/updates.
+            Account? lockedAccount = null;
             if (lockAccount)
             {
                 // Serialize account writers while allowing canonical entitlement foreign-key checks.
-                var account = await db.Accounts.FromSqlInterpolated($"SELECT * FROM andril_identity.accounts WHERE id = {accountId} FOR NO KEY UPDATE")
+                lockedAccount = await db.Accounts.FromSqlInterpolated($"SELECT * FROM andril_identity.accounts WHERE id = {accountId} FOR NO KEY UPDATE")
                     .AsNoTracking().SingleOrDefaultAsync(ct);
-                if (account is null) throw new StarterModuleAccountMissingException();
+                if (lockedAccount is null) throw new StarterModuleAccountMissingException();
             }
             var demographics = !lockAccount
                 ? await db.Demographics.AsNoTracking().SingleOrDefaultAsync(x => x.AccountId == accountId, ct)
@@ -75,6 +77,17 @@ public sealed class PrivateProfileRepository(AccountsDbContext db) : IPrivatePro
             var membership = serializableLearning
                 ? await db.StarterMemberships.FromSqlInterpolated($"SELECT * FROM andril_identity.account_starter_memberships WHERE account_id={accountId} FOR SHARE").AsNoTracking().SingleOrDefaultAsync(ct)
                 : await db.StarterMemberships.AsNoTracking().SingleOrDefaultAsync(x => x.AccountId == accountId, ct);
+            if (authorizedAction is not null)
+            {
+                var rlsSubject = lockedAccount?.SupabaseUserId
+                    ?? await db.Accounts.AsNoTracking().Where(row => row.Id == accountId).Select(row => (Guid?)row.SupabaseUserId).SingleOrDefaultAsync(ct);
+                if (rlsSubject is Guid s && s != Guid.Empty)
+                {
+                    await db.Database.ExecuteSqlInterpolatedAsync(
+                        $"SELECT set_config('andril.subject',{s.ToString()},true),set_config('andril.account',{accountId.ToString()},true),set_config('andril.module',{module},true)",
+                        ct);
+                }
+            }
             var hasStarterModule = membership?.Module == module;
             var hasActiveLifecycle = false;
             if (!hasStarterModule)
