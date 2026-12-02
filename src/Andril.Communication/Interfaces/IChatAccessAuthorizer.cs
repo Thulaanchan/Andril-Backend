@@ -12,6 +12,7 @@ public enum ChatModule
 /// Server-only result for one authorized conversation access check.
 /// VerifiedSubjectId is the authentication subject, AccountId is the internal
 /// account identity, and ModuleProfileId is the private identity in Module.
+/// DirectPeerProfileId is populated only for a verified Social direct match.
 /// This is not an API DTO or a reusable authorization token.
 /// </summary>
 public sealed record ChatAuthorizedActor(
@@ -19,7 +20,8 @@ public sealed record ChatAuthorizedActor(
     Guid AccountId,
     Guid ModuleProfileId,
     ChatModule Module,
-    Guid ConversationId)
+    Guid ConversationId,
+    Guid? DirectPeerProfileId = null)
 {
     public override string ToString() => nameof(ChatAuthorizedActor);
 }

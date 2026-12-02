@@ -93,7 +93,9 @@ public static class CommunicationChatRuntimeExtensions
             }
 
             var actor = await authorizer.AuthorizeConversationAsync(module, request.ConversationId, cancellationToken);
-            if (actor is null)
+            // Only the peer resolved from the active Social match may be persisted.
+            // Group persistence still awaits its separate canonical membership bridge.
+            if (actor is null || module != ChatModule.Social || actor.DirectPeerProfileId != request.PeerProfileId)
                 return Results.Forbid();
 
             var created = await store.CreateOrGetConversationAsync(

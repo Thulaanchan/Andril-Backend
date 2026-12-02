@@ -234,6 +234,7 @@ public sealed class CommunicationAuthorizationAdapter : IChatAccessAuthorizer
             int callerAge = AgeEligibilityPolicy.CalculateAge(demographics.DateOfBirth, today);
 
             // 5. Module-specific communication authorization
+            Guid? directPeerProfileId = null;
             if (module == ChatModule.Social)
             {
                 // Social age-gate: 18+ strictly required
@@ -355,6 +356,8 @@ public sealed class CommunicationAuthorizationAdapter : IChatAccessAuthorizer
                     {
                         return null;
                     }
+
+                    directPeerProfileId = recipientProfileId;
                 }
             }
             else
@@ -414,7 +417,7 @@ public sealed class CommunicationAuthorizationAdapter : IChatAccessAuthorizer
                 return null;
             }
 
-            return new ChatAuthorizedActor(subjectId, account.Id, profile.ProfileId, module, conversationId);
+            return new ChatAuthorizedActor(subjectId, account.Id, profile.ProfileId, module, conversationId, directPeerProfileId);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
