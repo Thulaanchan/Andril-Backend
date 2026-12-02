@@ -227,16 +227,14 @@ public static class LearningCircleActivityPersistence
                     ct);
 
                 var safe = await sharedDb.Database.SqlQueryRaw<bool>("""
-                    SELECT to_regclass('andril_groups.groups') IS NOT NULL
-                        AND to_regclass('andril_groups.memberships') IS NOT NULL
-                        AND to_regprocedure('andril_learning.circle_shared_group_members(uuid,uuid,text,text)') IS NOT NULL
+                    SELECT to_regprocedure('andril_learning.circle_shared_group_members(uuid,uuid,text,text)') IS NOT NULL
                         AND to_regprocedure('andril_learning.circle_row_visible(uuid,jsonb,jsonb)') IS NOT NULL
                         AND NOT EXISTS (
                             SELECT FROM pg_proc p
                             JOIN pg_roles r ON r.oid = p.proowner
                             WHERE p.oid IN (
-                                'andril_learning.circle_shared_group_members(uuid,uuid,text,text)'::regprocedure,
-                                'andril_learning.circle_row_visible(uuid,jsonb,jsonb)'::regprocedure
+                                to_regprocedure('andril_learning.circle_shared_group_members(uuid,uuid,text,text)'),
+                                to_regprocedure('andril_learning.circle_row_visible(uuid,jsonb,jsonb)')
                             )
                             AND (r.rolsuper OR r.rolbypassrls)
                         ) AS "Value"
