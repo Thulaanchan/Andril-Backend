@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using Andril.API.Integrations.Storage;
 using Andril.Common.Accounts;
 using Andril.Common.Accounts.Onboarding;
@@ -5,7 +6,10 @@ using Andril.Common.Accounts.Profiles;
 using Andril.Common.Accounts.StarterModules;
 using Andril.Common.DTOs;
 using Andril.Common.Interfaces;
+using Andril.Persistence.DbContexts;
 using Andril.Shared.Authentication;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Options;
 using ModuleNames = Andril.Common.Accounts.StarterModules.StarterModules;
 
@@ -30,10 +34,17 @@ public static class AdditionalProfilePhotosRuntimeExtensions
         }
 
         services.AddSingleton(new AdditionalPhotosRuntimeEnabled());
+        services.TryAddSingleton(TimeProvider.System);
         services.Configure<SupabaseBucketStorageOptions>(
             "AdditionalProfilePhotos",
             configuration.GetSection("AdditionalProfilePhotos:Storage"));
         services.TryAddSupabasePrivateStorageClient();
+        services.TryAddScoped<IAdditionalPhotoIntegrityAndCleanupStore, PostgresAdditionalPhotoIntegrityAndCleanupStore>();
+        if (configuration.GetValue<bool>("AdditionalProfilePhotos:CleanupWorker:Enabled"))
+        {
+            services.TryAddScoped<IAdditionalPhotoCleanupBatchReconciler, AdditionalPhotoCleanupBatchReconciler>();
+            services.AddHostedService<AdditionalPhotoCleanupHostedService>();
+        }
         return services;
     }
 
@@ -145,8 +156,21 @@ public static class AdditionalProfilePhotosRuntimeExtensions
                     ct);
                 if (read.Status == StorageOperationStatus.NotFound)
                     return Results.NotFound();
-                if (read.Status != StorageOperationStatus.Success)
+                if (read.Status != StorageOperationStatus.Success
+                    || read.Bytes.Length != record.FileSizeBytes
+                    || !HasJpegMagicHeader(read.Bytes))
                     return Results.Problem(statusCode: StatusCodes.Status503ServiceUnavailable, title: "Additional photo unavailable.");
+
+                var integrityStore = context.RequestServices.GetService<IAdditionalPhotoIntegrityAndCleanupStore>();
+                if (integrityStore is not null)
+                {
+                    var expectedDigest = await integrityStore.ReadDigestAsync(record.Id, record.AccountId, ct);
+                    if (!string.IsNullOrWhiteSpace(expectedDigest)
+                        && !string.Equals(expectedDigest, read.Sha256Hex, StringComparison.OrdinalIgnoreCase))
+                    {
+                        return Results.Problem(statusCode: StatusCodes.Status503ServiceUnavailable, title: "Additional photo integrity verification failed.");
+                    }
+                }
 
                 return Results.File(read.Bytes, "image/jpeg");
             }, ct);
@@ -274,25 +298,49 @@ public static class AdditionalProfilePhotosRuntimeExtensions
                         clock.GetUtcNow());
 
                     var saved = await repository.UpsertSlotPhotoAsync(record, ct);
+                    var integrityStore = context.RequestServices.GetService<IAdditionalPhotoIntegrityAndCleanupStore>();
+                    if (integrityStore is not null)
+                    {
+                        var shaHex = Convert.ToHexStringLower(SHA256.HashData(normalized.Bytes));
+                        await integrityStore.UpsertDigestAsync(saved.Id, account.Id, shaHex, clock.GetUtcNow(), ct);
+                    }
                     return Results.Ok(ToSlotDto(saved));
                 }, ct);
             }
             catch
             {
-                await storageClient.DeleteAsync(origin, bucketConfig.SecretKey!, ApprovedBucket, objectKey, CancellationToken.None);
+                var rollbackStatus = await storageClient.DeleteAsync(origin, bucketConfig.SecretKey!, ApprovedBucket, objectKey, CancellationToken.None);
+                if (rollbackStatus is not (StorageOperationStatus.Success or StorageOperationStatus.NotFound))
+                {
+                    var cleanupStore = context.RequestServices.GetService<IAdditionalPhotoIntegrityAndCleanupStore>();
+                    if (cleanupStore is not null)
+                        await cleanupStore.EnqueueOrphanAsync(objectKey, clock.GetUtcNow(), CancellationToken.None);
+                }
                 throw;
             }
 
             if (result is IStatusCodeHttpResult { StatusCode: >= 400 })
             {
-                await storageClient.DeleteAsync(origin, bucketConfig.SecretKey!, ApprovedBucket, objectKey, CancellationToken.None);
+                var failureDeleteStatus = await storageClient.DeleteAsync(origin, bucketConfig.SecretKey!, ApprovedBucket, objectKey, CancellationToken.None);
+                if (failureDeleteStatus is not (StorageOperationStatus.Success or StorageOperationStatus.NotFound))
+                {
+                    var cleanupStore = context.RequestServices.GetService<IAdditionalPhotoIntegrityAndCleanupStore>();
+                    if (cleanupStore is not null)
+                        await cleanupStore.EnqueueOrphanAsync(objectKey, clock.GetUtcNow(), CancellationToken.None);
+                }
                 return result;
             }
 
             if (!string.IsNullOrWhiteSpace(priorObjectKeyToCleanup)
                 && !string.Equals(priorObjectKeyToCleanup, objectKey, StringComparison.Ordinal))
             {
-                await storageClient.DeleteAsync(origin, bucketConfig.SecretKey!, ApprovedBucket, priorObjectKeyToCleanup, CancellationToken.None);
+                var supersededDeleteStatus = await storageClient.DeleteAsync(origin, bucketConfig.SecretKey!, ApprovedBucket, priorObjectKeyToCleanup, CancellationToken.None);
+                if (supersededDeleteStatus is not (StorageOperationStatus.Success or StorageOperationStatus.NotFound))
+                {
+                    var cleanupStore = context.RequestServices.GetService<IAdditionalPhotoIntegrityAndCleanupStore>();
+                    if (cleanupStore is not null)
+                        await cleanupStore.EnqueueOrphanAsync(priorObjectKeyToCleanup, clock.GetUtcNow(), CancellationToken.None);
+                }
             }
 
             return result;
@@ -338,10 +386,23 @@ public static class AdditionalProfilePhotosRuntimeExtensions
 
             if (!string.IsNullOrWhiteSpace(deletedObjectKey))
             {
+                var enqueued = false;
                 var bucketConfig = storageOptions.Get("AdditionalProfilePhotos");
                 if (bucketConfig.TryResolveTrustedOrigin(ApprovedBucket, out var origin) && origin is not null)
                 {
-                    await storageClient.DeleteAsync(origin, bucketConfig.SecretKey!, ApprovedBucket, deletedObjectKey, CancellationToken.None);
+                    var deleteStatus = await storageClient.DeleteAsync(origin, bucketConfig.SecretKey!, ApprovedBucket, deletedObjectKey, CancellationToken.None);
+                    enqueued = deleteStatus is not (StorageOperationStatus.Success or StorageOperationStatus.NotFound);
+                }
+                else
+                {
+                    enqueued = true;
+                }
+
+                if (enqueued)
+                {
+                    var cleanupStore = context.RequestServices.GetService<IAdditionalPhotoIntegrityAndCleanupStore>();
+                    if (cleanupStore is not null)
+                        await cleanupStore.EnqueueOrphanAsync(deletedObjectKey, DateTimeOffset.UtcNow, CancellationToken.None);
                 }
             }
 
@@ -448,6 +509,154 @@ public static class AdditionalProfilePhotosRuntimeExtensions
         if (buffer.Length == 0)
             throw new PhotoUploadInvalidException();
         return buffer.ToArray();
+    }
+
+    private static bool HasJpegMagicHeader(ReadOnlySpan<byte> bytes) =>
+        bytes.Length >= 3 && bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF;
+}
+
+internal interface IAdditionalPhotoIntegrityAndCleanupStore
+{
+    Task UpsertDigestAsync(Guid photoId, Guid accountId, string sha256Hex, DateTimeOffset nowUtc, CancellationToken ct);
+    Task<string?> ReadDigestAsync(Guid photoId, Guid accountId, CancellationToken ct);
+    Task EnqueueOrphanAsync(string objectKey, DateTimeOffset nowUtc, CancellationToken ct);
+    Task<IReadOnlyList<(Guid Id, string ObjectKey)>> ClaimDueOrphansAsync(int maxCount, DateTimeOffset nowUtc, CancellationToken ct);
+    Task CompleteOrphanAsync(Guid id, bool succeeded, DateTimeOffset nextAttemptAtUtc, DateTimeOffset nowUtc, CancellationToken ct);
+}
+
+internal sealed class PostgresAdditionalPhotoIntegrityAndCleanupStore(IServiceProvider services) : IAdditionalPhotoIntegrityAndCleanupStore
+{
+    public async Task UpsertDigestAsync(Guid photoId, Guid accountId, string sha256Hex, DateTimeOffset nowUtc, CancellationToken ct)
+    {
+        var db = services.GetService<AccountsDbContext>();
+        if (db is null || !db.Database.IsRelational())
+            return;
+
+        await db.Database.SqlQuery<bool>($"""
+            SELECT andril_identity.upsert_additional_photo_digest({photoId}, {accountId}, {sha256Hex}, {nowUtc}) AS "Value"
+            """).SingleOrDefaultAsync(ct);
+    }
+
+    public async Task<string?> ReadDigestAsync(Guid photoId, Guid accountId, CancellationToken ct)
+    {
+        var db = services.GetService<AccountsDbContext>();
+        if (db is null || !db.Database.IsRelational())
+            return null;
+
+        return await db.Database.SqlQuery<string?>($"""
+            SELECT andril_identity.read_additional_photo_digest({photoId}, {accountId}) AS "Value"
+            """).SingleOrDefaultAsync(ct);
+    }
+
+    public async Task EnqueueOrphanAsync(string objectKey, DateTimeOffset nowUtc, CancellationToken ct)
+    {
+        var db = services.GetService<AccountsDbContext>();
+        if (db is null || !db.Database.IsRelational() || string.IsNullOrWhiteSpace(objectKey))
+            return;
+
+        var queueId = Guid.NewGuid();
+        await db.Database.SqlQuery<bool>($"""
+            SELECT andril_identity.enqueue_additional_photo_orphan({queueId}, {objectKey}, {nowUtc}) AS "Value"
+            """).SingleOrDefaultAsync(ct);
+    }
+
+    public async Task<IReadOnlyList<(Guid Id, string ObjectKey)>> ClaimDueOrphansAsync(int maxCount, DateTimeOffset nowUtc, CancellationToken ct)
+    {
+        var db = services.GetService<AccountsDbContext>();
+        if (db is null || !db.Database.IsRelational() || maxCount < 1)
+            return [];
+
+        var claimUntil = nowUtc.AddMinutes(5);
+        var rows = await db.Database.SqlQuery<ClaimedOrphanRow>($"""
+            SELECT id AS "Id", object_key AS "ObjectKey"
+              FROM andril_identity.claim_due_additional_photo_orphans({Math.Min(maxCount, 100)}, {nowUtc}, {claimUntil})
+            """).ToListAsync(ct);
+        return rows.Select(r => (r.Id, r.ObjectKey)).ToArray();
+    }
+
+    public async Task CompleteOrphanAsync(Guid id, bool succeeded, DateTimeOffset nextAttemptAtUtc, DateTimeOffset nowUtc, CancellationToken ct)
+    {
+        var db = services.GetService<AccountsDbContext>();
+        if (db is null || !db.Database.IsRelational())
+            return;
+
+        await db.Database.SqlQuery<bool>($"""
+            SELECT andril_identity.complete_additional_photo_orphan({id}, {succeeded}, {nextAttemptAtUtc}, {nowUtc}) AS "Value"
+            """).SingleOrDefaultAsync(ct);
+    }
+
+    private sealed record ClaimedOrphanRow(Guid Id, string ObjectKey);
+}
+
+internal interface IAdditionalPhotoCleanupBatchReconciler
+{
+    Task<int> ReconcileDueOrphansAsync(int maxCandidates, CancellationToken cancellationToken);
+}
+
+internal sealed class AdditionalPhotoCleanupBatchReconciler(
+    IAdditionalPhotoIntegrityAndCleanupStore store,
+    IOptionsMonitor<SupabaseBucketStorageOptions> storageOptions,
+    ISupabasePrivateStorageClient storageClient,
+    TimeProvider clock) : IAdditionalPhotoCleanupBatchReconciler
+{
+    public async Task<int> ReconcileDueOrphansAsync(int maxCandidates, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var config = storageOptions.Get("AdditionalProfilePhotos");
+        if (!config.TryResolveTrustedOrigin(AdditionalProfilePhotosRuntimeExtensions.ApprovedBucket, out var origin) || origin is null)
+            return 0;
+
+        var now = clock.GetUtcNow();
+        var claimed = await store.ClaimDueOrphansAsync(maxCandidates, now, cancellationToken);
+        var processed = 0;
+        foreach (var item in claimed)
+        {
+            var status = await storageClient.DeleteAsync(
+                origin,
+                config.SecretKey!,
+                AdditionalProfilePhotosRuntimeExtensions.ApprovedBucket,
+                item.ObjectKey,
+                cancellationToken);
+            var succeeded = status is StorageOperationStatus.Success or StorageOperationStatus.NotFound;
+            await store.CompleteOrphanAsync(item.Id, succeeded, now.AddMinutes(5), now, cancellationToken);
+            processed++;
+        }
+
+        return processed;
+    }
+}
+
+internal sealed class AdditionalPhotoCleanupHostedService(
+    IServiceScopeFactory scopeFactory,
+    TimeProvider clock,
+    ILogger<AdditionalPhotoCleanupHostedService> logger) : BackgroundService
+{
+    private static readonly TimeSpan SweepInterval = TimeSpan.FromMinutes(2);
+
+    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    {
+        while (!stoppingToken.IsCancellationRequested)
+        {
+            try
+            {
+                using var scope = scopeFactory.CreateScope();
+                var reconciler = scope.ServiceProvider.GetService<IAdditionalPhotoCleanupBatchReconciler>();
+                if (reconciler is not null)
+                {
+                    await reconciler.ReconcileDueOrphansAsync(50, stoppingToken);
+                }
+            }
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+            {
+                break;
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                logger.LogWarning(ex.GetType().Name + " during scheduled additional profile photo orphan cleanup sweep.");
+            }
+
+            await Task.Delay(SweepInterval, clock, stoppingToken);
+        }
     }
 }
 

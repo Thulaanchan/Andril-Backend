@@ -107,12 +107,35 @@ public static class HobbiesMapRuntimeExtensions
         if (mapStorageOptions.TryResolveTrustedOrigin(SupabaseMapPrivateMediaStorage.Bucket, out var mapOrigin) && mapOrigin is not null)
         {
             var mapSecret = mapStorageOptions.SecretKey!;
+            services.AddHttpClient("HobbiesMapPrivateStorage")
+                .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler
+                {
+                    AllowAutoRedirect = false,
+                    UseCookies = false,
+                    MaxResponseHeadersLength = 16
+                })
+                .RedactLoggedHeaders(_ => true)
+                .RemoveAllLoggers();
             services.AddSingleton(sp =>
-                new SupabaseMapPrivateMediaStorage(mapOrigin, mapSecret, sp.GetRequiredService<TimeProvider>()));
+                new SupabaseMapPrivateMediaStorage(
+                    mapOrigin,
+                    mapSecret,
+                    new MapJpegInspector(),
+                    sp.GetRequiredService<TimeProvider>(),
+                    sp.GetRequiredService<IHttpClientFactory>().CreateClient("HobbiesMapPrivateStorage")));
             services.AddSingleton<IMapPrivateMediaStorage>(sp =>
                 sp.GetRequiredService<SupabaseMapPrivateMediaStorage>());
             services.AddSingleton<IMapPrivateMediaObjectWriter>(sp =>
                 sp.GetRequiredService<SupabaseMapPrivateMediaStorage>());
+            if (configuration.GetValue<bool>("Hobbies:Map:EnableOrphanCleanup"))
+            {
+                services.TryAddScoped<IMapOrphanCleanupBatchReconciler>(sp =>
+                    new PostgresMapOrphanCleanupBatchReconciler(
+                        sp.GetRequiredService<IDbContextFactory<HobbiesMapDbContext>>(),
+                        sp.GetRequiredService<IMapPrivateMediaObjectWriter>(),
+                        sp.GetRequiredService<TimeProvider>()));
+                services.AddHostedService<MapOrphanCleanupHostedService>();
+            }
             services.AddScoped<IMapPrivateMediaStore>(sp =>
                 new MapPrivateMediaStore(
                     sp.GetRequiredService<IDbContextFactory<HobbiesMapDbContext>>(),
@@ -507,6 +530,12 @@ public static class HobbiesMapRuntimeExtensions
                             title: "Map private camera capture storage is not configured.");
                     }
 
+                    if (!string.IsNullOrWhiteSpace(context.Request.ContentType)
+                        && !context.Request.ContentType.StartsWith("image/jpeg", StringComparison.OrdinalIgnoreCase))
+                    {
+                        return Results.StatusCode(StatusCodes.Status415UnsupportedMediaType);
+                    }
+
                     using var buffer = new MemoryStream();
                     var chunk = new byte[8192];
                     int read;
@@ -723,5 +752,37 @@ public static class HobbiesMapRuntimeExtensions
     {
         public Task<VerifiedMapMedia?> InspectAsync(MapModerationItem item, CancellationToken cancellationToken) =>
             Task.FromResult<VerifiedMapMedia?>(null);
+    }
+
+    private sealed class MapOrphanCleanupHostedService(
+        IServiceScopeFactory scopeFactory,
+        TimeProvider clock,
+        ILogger<MapOrphanCleanupHostedService> logger) : BackgroundService
+    {
+        private static readonly TimeSpan SweepInterval = TimeSpan.FromMinutes(5);
+
+        protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+        {
+            while (!stoppingToken.IsCancellationRequested)
+            {
+                try
+                {
+                    using var scope = scopeFactory.CreateScope();
+                    var reconciler = scope.ServiceProvider.GetService<IMapOrphanCleanupBatchReconciler>();
+                    if (reconciler is not null)
+                        await reconciler.CleanDueOrphansAsync(50, stoppingToken);
+                }
+                catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+                {
+                    break;
+                }
+                catch (Exception ex) when (ex is not OutOfMemoryException)
+                {
+                    logger.LogWarning(ex.GetType().Name + " during scheduled Hobbies Map orphan cleanup sweep.");
+                }
+
+                await Task.Delay(SweepInterval, clock, stoppingToken);
+            }
+        }
     }
 }
