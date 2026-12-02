@@ -16,10 +16,39 @@ public sealed class SupabaseBucketStorageOptions
         origin = null;
         if (string.IsNullOrWhiteSpace(expectedBucket)
             || !string.Equals(BucketName?.Trim(), expectedBucket, StringComparison.Ordinal)
-            || SecretKey is not { Length: > 10 and <= 512 } key
-            || !key.StartsWith("sb_secret_", StringComparison.Ordinal)
-            || key.Skip(10).Any(ch => !char.IsAsciiLetterOrDigit(ch) && ch is not '_' and not '-')
-            || !Uri.TryCreate(ProjectUrl, UriKind.Absolute, out var parsed)
+            || !HasValidSecretKey(SecretKey)
+            || !IsTrustedOrigin(ProjectUrl, out var parsed)
+            || parsed is null)
+        {
+            return false;
+        }
+
+        origin = parsed;
+        return true;
+    }
+
+    internal static bool HasValidSecretKey(string? secretKey) =>
+        secretKey is { Length: > 10 and <= 512 } key
+        && key.StartsWith("sb_secret_", StringComparison.Ordinal)
+        && !key.Skip(10).Any(ch => !char.IsAsciiLetterOrDigit(ch) && ch is not '_' and not '-');
+
+    internal static bool IsTrustedOrigin(string? projectUrl, out Uri? origin)
+    {
+        origin = null;
+        if (!Uri.TryCreate(projectUrl, UriKind.Absolute, out var parsed)
+            || !IsTrustedOriginUri(parsed))
+        {
+            return false;
+        }
+
+        origin = parsed;
+        return true;
+    }
+
+    internal static bool IsTrustedOriginUri(Uri? parsed)
+    {
+        if (parsed is null
+            || !parsed.IsAbsoluteUri
             || parsed.Scheme != Uri.UriSchemeHttps
             || !parsed.IsDefaultPort
             || parsed.UserInfo.Length != 0
@@ -35,15 +64,86 @@ public sealed class SupabaseBucketStorageOptions
         if (!host.EndsWith(suffix, StringComparison.Ordinal))
             return false;
         var project = host[..^suffix.Length];
-        if (project.Length is <= 0 or > 63 || project.Any(ch => !char.IsAsciiLetterOrDigit(ch) && ch != '-'))
-            return false;
-
-        origin = parsed;
-        return true;
+        return project.Length is > 0 and <= 63 && !project.Any(ch => !char.IsAsciiLetterOrDigit(ch) && ch != '-');
     }
 
     public override string ToString() =>
         $"SupabaseBucketStorageOptions(BucketName={BucketName}, HasOrigin={!string.IsNullOrWhiteSpace(ProjectUrl)}, HasSecret={!string.IsNullOrWhiteSpace(SecretKey)})";
+}
+
+internal sealed record StorageBucketReadinessStatus(
+    string BucketName,
+    string FeatureFlag,
+    bool Enabled,
+    bool StorageConfigured,
+    string ReadinessState,
+    string BlockingReason);
+
+internal sealed record StorageReadinessReport(
+    bool AllEnabledReady,
+    IReadOnlyList<StorageBucketReadinessStatus> Buckets);
+
+internal static class StorageReadinessInspector
+{
+    internal static StorageReadinessReport Inspect(IConfiguration configuration)
+    {
+        ArgumentNullException.ThrowIfNull(configuration);
+
+        var profilePhotoOptions = new Configuration.ProfilePhotoOptions();
+        configuration.GetSection("ProfilePhotos").Bind(profilePhotoOptions);
+        var profileStatus = BuildProfilePhotoStatus(profilePhotoOptions);
+
+        var buckets = new List<StorageBucketReadinessStatus>
+        {
+            profileStatus,
+            InspectBucket(configuration, "andril-profile-additional-photos", "AdditionalProfilePhotos:Enabled", "AdditionalProfilePhotos:Storage"),
+            InspectBucket(configuration, "hobbies-gallery-private", "Hobbies:Gallery:Enabled", "Hobbies:Gallery:Storage"),
+            InspectBucket(configuration, "hobbies-map-private", "Hobbies:Map:Enabled", "Hobbies:Map:Storage")
+        };
+
+        var allEnabledReady = buckets.All(b => !b.Enabled || b.StorageConfigured && string.Equals(b.ReadinessState, "ready", StringComparison.Ordinal));
+        return new StorageReadinessReport(allEnabledReady, buckets);
+    }
+
+    private static StorageBucketReadinessStatus BuildProfilePhotoStatus(Configuration.ProfilePhotoOptions options)
+    {
+        if (!options.Enabled)
+            return new(Configuration.ProfilePhotoOptions.ApprovedBucket, "ProfilePhotos:Enabled", false, false, "disabled_fail_closed", "feature_disabled");
+
+        if (!options.HasApprovedLimits())
+            return new(Configuration.ProfilePhotoOptions.ApprovedBucket, "ProfilePhotos:Enabled", true, false, "invalid_limits", "unapproved_photo_limits");
+
+        var configured = options.Storage.TrustedOrigin() is not null;
+        return new(
+            Configuration.ProfilePhotoOptions.ApprovedBucket,
+            "ProfilePhotos:Enabled",
+            true,
+            configured,
+            configured ? "ready" : "fail_closed_unconfigured",
+            configured ? "none" : "missing_supabase_storage_credentials");
+    }
+
+    private static StorageBucketReadinessStatus InspectBucket(
+        IConfiguration configuration,
+        string expectedBucket,
+        string enabledKey,
+        string storageSection)
+    {
+        var enabled = configuration.GetValue<bool>(enabledKey);
+        if (!enabled)
+            return new(expectedBucket, enabledKey, false, false, "disabled_fail_closed", "feature_disabled");
+
+        var storage = new SupabaseBucketStorageOptions();
+        configuration.GetSection(storageSection).Bind(storage);
+        var configured = storage.TryResolveTrustedOrigin(expectedBucket, out _);
+        return new(
+            expectedBucket,
+            enabledKey,
+            true,
+            configured,
+            configured ? "ready" : "fail_closed_unconfigured",
+            configured ? "none" : "missing_supabase_storage_credentials");
+    }
 }
 
 internal enum StorageOperationStatus
@@ -123,7 +223,9 @@ internal sealed class SupabasePrivateStorageClient(HttpClient client) : ISupabas
         string contentType,
         CancellationToken cancellationToken)
     {
-        if (!TryBuildObjectUri(origin, bucket, objectKey, out var uri) || string.IsNullOrWhiteSpace(secretKey) || bytes.IsEmpty)
+        if (!TryBuildObjectUri(origin, bucket, objectKey, out var uri)
+            || !SupabaseBucketStorageOptions.HasValidSecretKey(secretKey)
+            || bytes.IsEmpty)
             return new(StorageOperationStatus.InvalidInput);
 
         using var request = new HttpRequestMessage(HttpMethod.Post, uri);
@@ -163,7 +265,9 @@ internal sealed class SupabasePrivateStorageClient(HttpClient client) : ISupabas
         string expectedContentType,
         CancellationToken cancellationToken)
     {
-        if (!TryBuildObjectUri(origin, bucket, objectKey, out var uri) || string.IsNullOrWhiteSpace(secretKey) || maximumBytes < 1)
+        if (!TryBuildObjectUri(origin, bucket, objectKey, out var uri)
+            || !SupabaseBucketStorageOptions.HasValidSecretKey(secretKey)
+            || maximumBytes < 1)
             return new(StorageOperationStatus.InvalidInput);
 
         using var request = new HttpRequestMessage(HttpMethod.Get, uri);
@@ -214,7 +318,8 @@ internal sealed class SupabasePrivateStorageClient(HttpClient client) : ISupabas
         string objectKey,
         CancellationToken cancellationToken)
     {
-        if (!TryBuildObjectUri(origin, bucket, objectKey, out var uri) || string.IsNullOrWhiteSpace(secretKey))
+        if (!TryBuildObjectUri(origin, bucket, objectKey, out var uri)
+            || !SupabaseBucketStorageOptions.HasValidSecretKey(secretKey))
             return StorageOperationStatus.InvalidInput;
 
         using var request = new HttpRequestMessage(HttpMethod.Delete, uri);
@@ -247,7 +352,11 @@ internal sealed class SupabasePrivateStorageClient(HttpClient client) : ISupabas
         DateTimeOffset nowUtc,
         CancellationToken cancellationToken)
     {
-        if (!ValidPathSegment(bucket) || !ValidObjectKey(objectKey) || string.IsNullOrWhiteSpace(secretKey) || expiresInSeconds is < 1 or > 300)
+        if (!SupabaseBucketStorageOptions.IsTrustedOriginUri(origin)
+            || !ValidPathSegment(bucket)
+            || !ValidObjectKey(objectKey)
+            || !SupabaseBucketStorageOptions.HasValidSecretKey(secretKey)
+            || expiresInSeconds is < 1 or > 300)
             return new(StorageOperationStatus.InvalidInput);
 
         var endpoint = new Uri(origin, $"/storage/v1/object/sign/{bucket}/{objectKey}");
@@ -293,7 +402,7 @@ internal sealed class SupabasePrivateStorageClient(HttpClient client) : ISupabas
     private static bool TryBuildObjectUri(Uri origin, string bucket, string objectKey, out Uri? uri)
     {
         uri = null;
-        if (!ValidPathSegment(bucket) || !ValidObjectKey(objectKey))
+        if (!SupabaseBucketStorageOptions.IsTrustedOriginUri(origin) || !ValidPathSegment(bucket) || !ValidObjectKey(objectKey))
             return false;
 
         uri = new Uri(origin, $"/storage/v1/object/{bucket}/{objectKey}");

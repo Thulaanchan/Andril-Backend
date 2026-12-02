@@ -1,5 +1,7 @@
 using Andril.API.Authentication;
 using Andril.API.Integrations.Payments;
+using Andril.API.Integrations.Storage;
+using Andril.Hobbies.Map.Contributions;
 using Npgsql;
 
 namespace Andril.API.Extensions;
@@ -21,7 +23,7 @@ public static class DeploymentReadinessExtensions
     {
         ArgumentNullException.ThrowIfNull(app);
 
-        app.MapGet("/health/ready", async (IConfiguration configuration, IHostEnvironment environment, CancellationToken cancellationToken) =>
+        app.MapGet("/health/ready", async (HttpContext httpContext, IConfiguration configuration, IHostEnvironment environment, CancellationToken cancellationToken) =>
         {
             var checks = new Dictionary<string, object>(StringComparer.Ordinal);
             var ready = true;
@@ -67,6 +69,15 @@ public static class DeploymentReadinessExtensions
             {
                 status = pspReport.AnyProviderReady ? "configured" : "fail_closed_unconfigured",
                 providers = pspReport.Providers.Select(p => new { p.Provider, p.ReadinessState })
+            };
+
+            var storageReport = StorageReadinessInspector.Inspect(configuration);
+            var mapVerifierPresent = httpContext.RequestServices.GetService<IMapCaptureStatementVerifier>() is not null;
+            checks["storage"] = new
+            {
+                status = storageReport.AllEnabledReady ? "ready_or_fail_closed" : "attention_required",
+                mapCaptureAttestation = mapVerifierPresent ? "configured" : "fail_closed_unconfigured",
+                buckets = storageReport.Buckets.Select(b => new { b.BucketName, b.Enabled, b.ReadinessState, b.BlockingReason })
             };
 
             var payload = new

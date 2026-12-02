@@ -197,3 +197,69 @@ internal sealed class MapPrivateMediaCleanup(MapPrivateMediaStore store,
             && await store.MarkCleanedAsync(scope, mediaId, claim, cancellationToken);
     }
 }
+
+public interface IMapOrphanCleanupBatchReconciler
+{
+    Task<int> CleanDueOrphansAsync(int maxCandidates, CancellationToken cancellationToken = default);
+}
+
+internal sealed class PostgresMapOrphanCleanupBatchReconciler(
+    IDbContextFactory<HobbiesMapDbContext> contexts,
+    IMapPrivateMediaObjectWriter storage,
+    TimeProvider clock) : IMapOrphanCleanupBatchReconciler
+{
+    public async Task<int> CleanDueOrphansAsync(int maxCandidates, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (maxCandidates < 1)
+            return 0;
+
+        await using var db = await contexts.CreateDbContextAsync(cancellationToken);
+        var cutoff = clock.GetUtcNow().ToUniversalTime().AddHours(-24);
+        var due = await db.Database.SqlQuery<ClaimedMapOrphanRow>($"""
+            SELECT media_id AS "MediaId",
+                   subject_id AS "SubjectId",
+                   profile_id AS "ProfileId",
+                   attraction_id AS "AttractionId",
+                   session_id AS "SessionId",
+                   capture_challenge AS "CaptureChallenge",
+                   reserved_at AS "ReservedAt",
+                   upload_expires_at AS "UploadExpiresAt",
+                   cleanup_claim AS "CleanupClaim"
+              FROM andril_hobbies.claim_due_map_private_media_orphans({Math.Min(maxCandidates, 100)}, {cutoff})
+            """).ToListAsync(cancellationToken);
+
+        var cleaned = 0;
+        var now = clock.GetUtcNow().ToUniversalTime();
+        foreach (var row in due)
+        {
+            var reservation = new MapMediaReservation(
+                new MapMediaScope(row.SubjectId, row.ProfileId, row.AttractionId, row.SessionId),
+                row.MediaId,
+                row.CaptureChallenge,
+                row.ReservedAt,
+                row.UploadExpiresAt);
+            if (!await storage.DeleteOrphanAsync(reservation, cancellationToken))
+                continue;
+
+            var marked = await db.Database.SqlQuery<bool>($"""
+                SELECT andril_hobbies.mark_map_private_media_cleaned({row.MediaId}, {row.CleanupClaim}, {now}) AS "Value"
+                """).SingleOrDefaultAsync(cancellationToken);
+            if (marked)
+                cleaned++;
+        }
+
+        return cleaned;
+    }
+
+    private sealed record ClaimedMapOrphanRow(
+        Guid MediaId,
+        Guid SubjectId,
+        Guid ProfileId,
+        Guid AttractionId,
+        Guid SessionId,
+        Guid CaptureChallenge,
+        DateTimeOffset ReservedAt,
+        DateTimeOffset UploadExpiresAt,
+        Guid CleanupClaim);
+}
