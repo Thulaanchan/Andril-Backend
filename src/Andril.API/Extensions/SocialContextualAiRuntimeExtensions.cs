@@ -47,6 +47,7 @@ public static class SocialContextualAiRuntimeExtensions
         services.AddSingleton(new SocialContextualAiRuntimeOptions(runtimeRole));
         services.AddHostedService<SocialContextualAiPrivilegeCheck>();
 
+        Andril.API.Integrations.AI.AiProviderReadinessInspector.AddVerifiedAiProviderHttpClient(services, configuration);
         services.TryAddScoped<IAiProviderDispatchBoundary, UnavailableAiProviderDispatchBoundary>();
         services.TryAddScoped<IAiActorAuthorization, PostgresSocialContextualAiActorAuthorization>();
         services.TryAddScoped<IAiPrivacyNoticeGate, SocialContextualAiPrivacyNoticeGate>();

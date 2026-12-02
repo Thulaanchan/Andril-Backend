@@ -1,19 +1,29 @@
+using System.Text.Json.Serialization;
+using Andril.API.Authentication;
+using Andril.Common.Accounts;
+using Andril.Common.Accounts.Onboarding;
 using Andril.Communication.Interfaces;
+using Andril.Communication.Notifications;
+using Andril.Communication.Services;
 using Andril.Persistence.DbContexts;
 using Andril.Persistence.Repositories.Communication;
+using Andril.Shared.Authentication;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 
 namespace Andril.API.Extensions;
 
 /// <summary>
-/// Opt-in PostgreSQL Notifications runtime (`B03-T28`).
+/// Opt-in PostgreSQL Notifications & Device Token runtime (`B03-T28` + `B04-T23`).
 /// Gated strictly behind `Notifications:EnablePersistence = true` (`false` by default).
-/// Composes `UsePostgresNotificationRepository()` and `PostgresNotificationRecipientAccessReader`,
-/// while keeping FCM/APNs push sending and device registration strictly fail-closed (`DenyAll`).
+/// Composes `UsePostgresNotificationRepository()`, `PostgresNotificationRecipientAccessReader`,
+/// opt-in `PostgresNotificationDeviceTokenStore` (`Notifications:EnablePushDeviceTokens`),
+/// and `NotificationPushOrchestrationService` while keeping FCM/APNs dispatch fail closed (`DenyAll`).
 /// </summary>
 public static class NotificationsRuntimeExtensions
 {
+    private sealed record NotificationsPushRuntimeOptions(bool PushDeviceTokensEnabled);
+
     public static IServiceCollection AddVerifiedNotificationsRuntime(
         this IServiceCollection services,
         IConfiguration configuration)
@@ -28,13 +38,184 @@ public static class NotificationsRuntimeExtensions
         if (string.IsNullOrWhiteSpace(connectionString))
             throw new InvalidOperationException("Notifications persistence requires ConnectionStrings:AndrilAccounts.");
 
+        var deviceTokensEnabled = configuration.GetValue<bool>("Notifications:EnablePushDeviceTokens");
+
+        services.TryAddSingleton(TimeProvider.System);
+        services.AddHttpContextAccessor();
+        services.TryAddScoped<Andril.Shared.Authentication.ICurrentUser, Andril.API.Authentication.HttpCurrentUser>();
+        services.TryAddScoped<Andril.Common.Accounts.Onboarding.IOnboardingIdentity, Andril.API.Authentication.OnboardingIdentity>();
         services.AddDbContext<NotificationsDbContext>(options =>
             options.UseNpgsql(connectionString, npgsql =>
                 npgsql.MigrationsHistoryTable("__EFMigrationsHistory_Notifications", "andril_notifications")));
 
         services.UsePostgresNotificationRepository();
+        services.Replace(ServiceDescriptor.Scoped<INotificationRepository>(sp =>
+            new PostgresNotificationRepository(sp.GetRequiredService<NotificationsDbContext>())));
         services.Replace(ServiceDescriptor.Scoped<INotificationRecipientAccessReader, PostgresNotificationRecipientAccessReader>());
 
+        services.TryAddScoped<INotificationChannelPreferenceReader, DenyAllNotificationChannelPreferenceReader>();
+        services.TryAddScoped<INotificationPushSender, DenyAllNotificationPushSender>();
+
+        if (deviceTokensEnabled)
+        {
+            services.AddScoped<PostgresNotificationDeviceTokenStore>();
+            services.Replace(ServiceDescriptor.Scoped<INotificationDeviceTokenLifecycle>(sp =>
+                sp.GetRequiredService<PostgresNotificationDeviceTokenStore>()));
+            services.Replace(ServiceDescriptor.Scoped<INotificationDeviceRegistrationAccessReader>(sp =>
+                sp.GetRequiredService<PostgresNotificationDeviceTokenStore>()));
+        }
+        else
+        {
+            services.TryAddScoped<INotificationDeviceTokenLifecycle, DenyAllNotificationDeviceTokenLifecycle>();
+            services.TryAddScoped<INotificationDeviceRegistrationAccessReader, DenyAllNotificationDeviceRegistrationAccessReader>();
+        }
+
+        services.TryAddScoped<NotificationPushOrchestrationService>();
+        services.AddSingleton(new NotificationsPushRuntimeOptions(deviceTokensEnabled));
+
         return services;
+    }
+
+    public static WebApplication MapVerifiedNotificationsRuntime(this WebApplication app)
+    {
+        ArgumentNullException.ThrowIfNull(app);
+        var options = app.Services.GetService<NotificationsPushRuntimeOptions>();
+        if (options is null || !options.PushDeviceTokensEnabled)
+            return app;
+
+        var group = app.MapGroup("/api/v1/notifications/{module}/devices")
+            .RequireAuthorization()
+            .WithMetadata(new ConfirmedIdentityRequired())
+            .WithTags("Notification Push Devices");
+
+        group.MapPost("/", async (
+            string module,
+            RegisterDeviceTokenHttpRequest request,
+            HttpContext httpContext,
+            ICurrentUser currentUser,
+            IOnboardingIdentity identity,
+            IAccountService accounts,
+            INotificationRecipientAccessReader accessReader,
+            INotificationDeviceTokenLifecycle lifecycle,
+            CancellationToken cancellationToken) =>
+        {
+            httpContext.Response.Headers.CacheControl = "no-store";
+            if (VerifiedUserSubject.GetId(httpContext.User) is not { } subject
+                || !currentUser.IsAuthenticated
+                || currentUser.UserId != subject
+                || !identity.IsConfirmedFor(subject))
+            {
+                return Results.Unauthorized();
+            }
+
+            if (!TryParseModule(module, out var parsedModule)
+                || request is null
+                || request.DeviceRegistrationId == Guid.Empty
+                || string.IsNullOrWhiteSpace(request.ProviderToken))
+            {
+                return Results.BadRequest(new { error = "invalid_device_token_request" });
+            }
+
+            var account = await accounts.GetMeAsync(cancellationToken);
+            if (account is null)
+                return Results.Forbid();
+
+            var scope = await accessReader.ResolveOwnedActiveScopeAsync(account.AccountId, parsedModule, cancellationToken);
+            if (scope is null)
+                return Results.Forbid();
+
+            var registered = await lifecycle.RegisterOrRotateAsync(
+                account.AccountId,
+                scope,
+                request.DeviceRegistrationId,
+                request.ProviderToken,
+                cancellationToken);
+
+            return registered
+                ? Results.Ok(new { deviceRegistrationId = request.DeviceRegistrationId, active = true })
+                : Results.Forbid();
+        })
+            .WithName("NotificationsRegisterDeviceTokenV1")
+            .Produces(200)
+            .ProducesProblem(400)
+            .ProducesProblem(401)
+            .ProducesProblem(403)
+            .ProducesProblem(503);
+
+        group.MapDelete("/{registrationId:guid}", async (
+            string module,
+            Guid registrationId,
+            HttpContext httpContext,
+            ICurrentUser currentUser,
+            IOnboardingIdentity identity,
+            IAccountService accounts,
+            INotificationRecipientAccessReader accessReader,
+            INotificationDeviceTokenLifecycle lifecycle,
+            CancellationToken cancellationToken) =>
+        {
+            httpContext.Response.Headers.CacheControl = "no-store";
+            if (VerifiedUserSubject.GetId(httpContext.User) is not { } subject
+                || !currentUser.IsAuthenticated
+                || currentUser.UserId != subject
+                || !identity.IsConfirmedFor(subject))
+            {
+                return Results.Unauthorized();
+            }
+
+            if (!TryParseModule(module, out var parsedModule) || registrationId == Guid.Empty)
+                return Results.BadRequest(new { error = "invalid_device_revocation_request" });
+
+            var account = await accounts.GetMeAsync(cancellationToken);
+            if (account is null)
+                return Results.Forbid();
+
+            var scope = await accessReader.ResolveOwnedActiveScopeAsync(account.AccountId, parsedModule, cancellationToken);
+            if (scope is null)
+                return Results.Forbid();
+
+            var revoked = await lifecycle.RevokeAsync(account.AccountId, scope, registrationId, cancellationToken);
+            return revoked ? Results.NoContent() : Results.NotFound();
+        })
+            .WithName("NotificationsRevokeDeviceTokenV1")
+            .Produces(204)
+            .ProducesProblem(400)
+            .ProducesProblem(401)
+            .ProducesProblem(403)
+            .ProducesProblem(404)
+            .ProducesProblem(503);
+
+        return app;
+    }
+
+    private static bool TryParseModule(string? raw, out NotificationModule module)
+    {
+        switch (raw?.Trim().ToLowerInvariant())
+        {
+            case "learning":
+                module = NotificationModule.Learning;
+                return true;
+            case "hobbies":
+                module = NotificationModule.Hobbies;
+                return true;
+            case "social":
+                module = NotificationModule.Social;
+                return true;
+            default:
+                module = default;
+                return false;
+        }
+    }
+
+    [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+    public sealed record RegisterDeviceTokenHttpRequest(
+        Guid DeviceRegistrationId,
+        string ProviderToken);
+
+    private sealed class DenyAllNotificationChannelPreferenceReader : INotificationChannelPreferenceReader
+    {
+        public Task<NotificationChannelPreferences?> GetForScopeAsync(
+            NotificationModuleScope authorizedScope,
+            CancellationToken cancellationToken = default) =>
+            Task.FromResult<NotificationChannelPreferences?>(null);
     }
 }

@@ -38,6 +38,9 @@ public static class CommunicationChatRuntimeExtensions
         var realtimeEnabled = configuration.GetValue<bool>("Communication:Chat:RealtimeEnabled");
 
         services.TryAddSingleton(TimeProvider.System);
+        services.AddHttpContextAccessor();
+        services.TryAddScoped<Andril.Shared.Authentication.ICurrentUser, Andril.API.Authentication.HttpCurrentUser>();
+        services.TryAddScoped<Andril.Common.Accounts.Onboarding.IOnboardingIdentity, Andril.API.Authentication.OnboardingIdentity>();
         services.AddDbContext<MessagingStoreDbContext>(options =>
             options.UseNpgsql(connectionString, npgsql =>
                 npgsql.MigrationsHistoryTable("__EFMigrationsHistory_Messaging", "andril_chat")));
@@ -61,7 +64,8 @@ public static class CommunicationChatRuntimeExtensions
             return app;
 
         var group = app.MapGroup("/api/v1/communication/chat")
-            .RequireAuthorization();
+            .RequireAuthorization()
+            .WithMetadata(new ConfirmedIdentityRequired());
 
         group.MapPost("/conversations", async (
             CreateConversationHttpRequest request,
@@ -210,7 +214,9 @@ public static class CommunicationChatRuntimeExtensions
 
         if (options.RealtimeEnabled)
         {
-            app.MapHub<VerifiedChatHub>("/hubs/chat").RequireAuthorization();
+            app.MapHub<VerifiedChatHub>("/hubs/chat")
+                .RequireAuthorization()
+                .WithMetadata(new ConfirmedIdentityRequired());
         }
 
         return app;
@@ -252,10 +258,25 @@ public static class CommunicationChatRuntimeExtensions
 [Authorize]
 public sealed class VerifiedChatHub(
     IChatAccessAuthorizer authorizer,
-    PostgresMessagingStore store) : Hub
+    PostgresMessagingStore store,
+    IOnboardingIdentity onboardingIdentity) : Hub
 {
+    public override async Task OnConnectedAsync()
+    {
+        if (VerifiedUserSubject.GetId(Context.User) is not { } subject
+            || subject == Guid.Empty
+            || !onboardingIdentity.IsConfirmedFor(subject))
+        {
+            Context.Abort();
+            return;
+        }
+
+        await base.OnConnectedAsync();
+    }
+
     public async Task JoinConversation(string module, Guid conversationId)
     {
+        EnsureConfirmedCaller();
         if (!TryParse(module, out var parsedModule) || conversationId == Guid.Empty)
             throw new HubException("Invalid conversation target.");
 
@@ -265,8 +286,36 @@ public sealed class VerifiedChatHub(
         await Groups.AddToGroupAsync(Context.ConnectionId, GroupKey(actor.Module, actor.ConversationId), Context.ConnectionAborted);
     }
 
+    public async Task LeaveConversation(string module, Guid conversationId)
+    {
+        EnsureConfirmedCaller();
+        if (!TryParse(module, out var parsedModule) || conversationId == Guid.Empty)
+            throw new HubException("Invalid conversation target.");
+
+        await Groups.RemoveFromGroupAsync(Context.ConnectionId, GroupKey(parsedModule, conversationId), Context.ConnectionAborted);
+    }
+
+    public async Task NotifyTyping(string module, Guid conversationId)
+    {
+        EnsureConfirmedCaller();
+        if (!TryParse(module, out var parsedModule) || conversationId == Guid.Empty)
+            throw new HubException("Invalid conversation target.");
+
+        var actor = await authorizer.AuthorizeConversationAsync(parsedModule, conversationId, Context.ConnectionAborted)
+            ?? throw new HubException("Conversation access denied.");
+
+        await Clients.OthersInGroup(GroupKey(parsedModule, conversationId))
+            .SendAsync("TypingStarted", new
+            {
+                conversationId,
+                module = module.Trim().ToLowerInvariant(),
+                senderProfileId = actor.ModuleProfileId
+            }, Context.ConnectionAborted);
+    }
+
     public async Task SendMessage(string module, Guid conversationId, string text, string? moodTone = null)
     {
+        EnsureConfirmedCaller();
         if (!TryParse(module, out var parsedModule) || conversationId == Guid.Empty)
             throw new HubException("Invalid message target.");
 
@@ -300,6 +349,16 @@ public sealed class VerifiedChatHub(
                 module = module.Trim().ToLowerInvariant(),
                 createdAtUtc = saved.CreatedAtUtc
             }, Context.ConnectionAborted);
+    }
+
+    private void EnsureConfirmedCaller()
+    {
+        if (VerifiedUserSubject.GetId(Context.User) is not { } subject
+            || subject == Guid.Empty
+            || !onboardingIdentity.IsConfirmedFor(subject))
+        {
+            throw new HubException("Confirmed account identity required.");
+        }
     }
 
     private static string GroupKey(ChatModule module, Guid conversationId) => $"{module}:{conversationId:D}";

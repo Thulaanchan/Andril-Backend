@@ -38,7 +38,9 @@ public static class LearningAiRuntimeExtensions
         services.TryAddScoped<IAiActorAuthorization, AccountBackedAiActorAuthorization>();
         services.TryAddScoped<AiPrivacyNoticeGuard>();
 
-        // Fail closed when no external LLM dispatch transport or provider is configured.
+        // Register hardened OpenAI Responses HttpClient only when explicitly enabled & valid,
+        // while still failing closed on dispatch/provider boundaries without explicit dispatch authority.
+        Andril.API.Integrations.AI.AiProviderReadinessInspector.AddVerifiedAiProviderHttpClient(services, configuration);
         services.TryAddSingleton<IAiProviderDispatchBoundary, UnconfiguredAiProviderDispatchBoundary>();
         services.TryAddSingleton<IAiResponseProvider, UnconfiguredAiResponseProvider>();
 
