@@ -177,6 +177,14 @@ Repository: `Thulaanchan/Andril-Backend` | Working branch: `Member-5` | Target: 
 
 ---
 
+## B05-T13 recovery checkpoint — explicit channel preferences (2026-12-03)
+
+- **Implemented on candidate branch only:** PostgreSQL `channel_preferences` with FORCE RLS, public privileges revoked, scoped read/write RPCs; explicit owner GET/PUT `/api/v1/notifications/{module}/preferences`; no implicit channel opt-in. Writes verify ownership, active owner/module and Social adult/opt-in evidence.
+- **Verification pending:** new mandatory restricted-role PostgreSQL case registered in M5 runtime and M2 offline-skip manifests; M2 required inventory remains 143. Existing security composition test covers preferences routes and store DI.
+- **Publication:** isolated branch `codex/b05-notification-preferences` targets `Develop`. CI conditions admit this exact same-repository branch to run all existing gates; no test, permission or threshold is removed.
+- **Still incomplete for T13:** notification event producers/outbox, provider-address retrieval and secure FCM/APNs transports, atomic device/dispatch revocation and live provider acceptance. Hash-only token storage cannot address a push provider. No operational delivery claim.
+- **Merge requires:** all mandatory CI plus applicable independent security acceptance. This checkpoint does not mark T13 complete.
+
 ## Angular Admin (`Thulaanchan/Andril-Admin`) API Inventory Reconciliation (`B04-T06`)
 
 > Inspected read-only from `Thulaanchan/Andril-Admin` (`V4 folder-only scaffold`; no TypeScript HTTP DTOs/services generated yet in frontend repo). Maps all 13 Admin scaffold areas to verified backend contracts and routes:
