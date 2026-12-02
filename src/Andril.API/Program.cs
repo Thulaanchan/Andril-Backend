@@ -15,6 +15,7 @@ builder.Services.AddControllers()
     .AddControlledSocialMatching(builder.Configuration)
     .AddControlledSharedGroups(builder.Configuration);
 builder.Services.AddProblemDetails();
+builder.Services.AddAndrilReadinessChecks(builder.Configuration);
 builder.Services.AddSupabaseAuthentication(builder.Configuration, builder.Environment.IsDevelopment());
 builder.Services.AddAccounts(builder.Configuration);
 builder.Services.AddVerifiedSharedGroupsPersistence(builder.Configuration);
@@ -124,6 +125,7 @@ app.MapVerifiedEconomyRuntime();
 app.MapGet("/health", () => Results.Ok(new { status = "ok" }))
    .WithName("HealthCheck")
    .AllowAnonymous();
+app.MapAndrilReadinessChecks();
 app.Run();
 
 public partial class Program { }

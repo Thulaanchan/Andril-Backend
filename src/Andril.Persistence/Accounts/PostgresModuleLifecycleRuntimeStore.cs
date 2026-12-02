@@ -14,17 +14,26 @@ internal sealed class PostgresModuleLifecycleRuntimeStore(
     IOnboardingIdentity identity,
     IPolicyCatalogProvider policies,
     IAccountOwnerLifecycleAuthority authority)
-    : IOfflineModuleDeactivationStore, IModuleNavigationReader
+    : IOfflineModuleDeactivationStore, ISocialOptInAwareModuleLifecycleStore, IModuleNavigationReader
 {
     private readonly AccountsDbContext _db = db ?? throw new ArgumentNullException(nameof(db));
     private readonly IOnboardingIdentity _identity = identity ?? throw new ArgumentNullException(nameof(identity));
     private readonly IPolicyCatalogProvider _policies = policies ?? throw new ArgumentNullException(nameof(policies));
     private readonly IAccountOwnerLifecycleAuthority _authority = authority ?? throw new ArgumentNullException(nameof(authority));
 
+    public Task<ModuleLifecycleResult> WriteAsync(
+        Guid subject,
+        string module,
+        Guid requestKey,
+        Func<ModuleLifecycleSnapshot, ModuleLifecycleDecision> decide,
+        CancellationToken cancellationToken) =>
+        WriteAsync(subject, module, requestKey, module == "social", decide, cancellationToken);
+
     public async Task<ModuleLifecycleResult> WriteAsync(
         Guid subject,
         string module,
         Guid requestKey,
+        bool socialOptIn,
         Func<ModuleLifecycleSnapshot, ModuleLifecycleDecision> decide,
         CancellationToken cancellationToken)
     {
@@ -37,7 +46,7 @@ internal sealed class PostgresModuleLifecycleRuntimeStore(
 
         await using var tx = await _db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
         await BindSubjectAndLockAsync(subject, module, cancellationToken);
-        var snapshot = await BuildSnapshotAsync(subject, module, requestKey, cancellationToken);
+        var snapshot = await BuildSnapshotAsync(subject, module, requestKey, socialOptIn, cancellationToken);
         var decision = decide(snapshot);
 
         if (decision.Write is { } write)
@@ -86,7 +95,7 @@ internal sealed class PostgresModuleLifecycleRuntimeStore(
 
         await using var tx = await _db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
         await BindSubjectAndLockAsync(subject, module, cancellationToken);
-        var snapshot = await BuildSnapshotAsync(subject, module, requestKey, cancellationToken);
+        var snapshot = await BuildSnapshotAsync(subject, module, requestKey, null, cancellationToken);
         await tx.RollbackAsync(cancellationToken);
         return snapshot;
     }
@@ -105,7 +114,7 @@ internal sealed class PostgresModuleLifecycleRuntimeStore(
         await using var tx = await _db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, cancellationToken);
         await _db.Database.ExecuteSqlRawAsync("SET TRANSACTION READ ONLY", cancellationToken);
         await BindSubjectAsync(subject, module, cancellationToken);
-        var (evidence, membership) = await ReadMembershipAsync(subject, module, cancellationToken);
+        var (evidence, membership) = await ReadMembershipAsync(subject, module, null, cancellationToken);
         await tx.CommitAsync(cancellationToken);
         return new(evidence, membership?.Membership);
     }
@@ -118,9 +127,9 @@ internal sealed class PostgresModuleLifecycleRuntimeStore(
         _db.Database.ExecuteSqlInterpolatedAsync(
             $"SELECT pg_advisory_xact_lock(hashtextextended({subject.ToString()}, 0)), set_config('andril.subject', {subject.ToString()}, true), set_config('andril.module', {module}, true)", ct);
 
-    private async Task<ModuleLifecycleSnapshot> BuildSnapshotAsync(Guid subject, string module, Guid requestKey, CancellationToken ct)
+    private async Task<ModuleLifecycleSnapshot> BuildSnapshotAsync(Guid subject, string module, Guid requestKey, bool? commandSocialOptIn, CancellationToken ct)
     {
-        var (evidence, current) = await ReadMembershipAsync(subject, module, ct);
+        var (evidence, current) = await ReadMembershipAsync(subject, module, commandSocialOptIn, ct);
         var scope = evidence.Scope;
         var stored = await _db.Set<ModuleLifecycleReceiptRow>().AsNoTracking()
             .SingleOrDefaultAsync(x => x.AccountId == scope.AccountId && x.Module == module && x.RequestKey == requestKey, ct);
@@ -148,7 +157,7 @@ internal sealed class PostgresModuleLifecycleRuntimeStore(
     }
 
     private async Task<(ModuleActivationEvidence Evidence, StoredModuleMembership? Current)> ReadMembershipAsync(
-        Guid subject, string module, CancellationToken ct)
+        Guid subject, string module, bool? commandSocialOptIn, CancellationToken ct)
     {
         var account = await _db.Accounts.AsNoTracking().SingleOrDefaultAsync(x => x.SupabaseUserId == subject, ct)
             ?? throw new ModuleLifecycleException(ModuleLifecycleDenial.UnconfirmedAccount);
@@ -171,6 +180,17 @@ internal sealed class PostgresModuleLifecycleRuntimeStore(
         var demographics = await _db.Demographics.AsNoTracking().SingleOrDefaultAsync(x => x.AccountId == account.Id, ct);
         var receipts = await _db.PolicyRecords.AsNoTracking().Where(x => x.AccountId == account.Id).ToListAsync(ct);
         var starter = await _db.StarterMemberships.AsNoTracking().SingleOrDefaultAsync(x => x.AccountId == account.Id, ct);
+        var row = await _db.Set<ModuleLifecycleRow>().AsNoTracking()
+            .SingleOrDefaultAsync(x => x.AccountId == account.Id && x.Module == module, ct);
+
+        // Starter Social opt-in applies only to the Social starter. A non-Social starter may explicitly
+        // opt into Social during Social activation/reactivation; conversely, Social opt-in never enables
+        // or invalidates Learning/Hobbies activations.
+        bool? socialOptIn = string.Equals(module, "social", StringComparison.Ordinal)
+            ? (starter?.Module == "social" && starter.SocialOptInAtUtc.HasValue)
+              || (commandSocialOptIn ?? (row is not null))
+            : false;
+
         PolicyCatalog? catalog;
         try { catalog = _policies.GetCurrent(); }
         catch (PolicyConfigurationException) { catalog = null; }
@@ -185,13 +205,11 @@ internal sealed class PostgresModuleLifecycleRuntimeStore(
             catalog,
             receipts,
             ownerActive,
-            starter?.SocialOptInAtUtc.HasValue,
+            socialOptIn,
             ownerAuthority.ObservedVersion,
             ownerAuthority.CurrentVersion,
             now);
 
-        var row = await _db.Set<ModuleLifecycleRow>().AsNoTracking()
-            .SingleOrDefaultAsync(x => x.AccountId == account.Id && x.Module == module, ct);
         StoredModuleMembership? current = row is null
             ? null
             : new(row.State == "active"

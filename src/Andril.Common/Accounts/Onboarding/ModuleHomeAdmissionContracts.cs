@@ -134,7 +134,7 @@ public sealed class ModuleHomeAdmissionService(
             return new(false, module, account.Id, null, "select_starter", "starter_module_missing");
 
         if (state.Membership.Module != module && !standing.LifecycleActive)
-            return new(false, module, account.Id, null, "activate_module", "module_not_active");
+            return new(false, module, account.Id, null, standing.NextStep ?? "activate_module", standing.BlockingDependency ?? "module_not_active", standing.LifecycleRevision);
 
         if (module == ModuleNames.Social && state.Membership.Module == ModuleNames.Social && state.Membership.SocialOptInAtUtc is null)
             return new(false, module, account.Id, null, "select_starter", "social_opt_in_required");

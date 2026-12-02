@@ -75,12 +75,30 @@ public sealed class PrivateProfileRepository(AccountsDbContext db) : IPrivatePro
             var membership = serializableLearning
                 ? await db.StarterMemberships.FromSqlInterpolated($"SELECT * FROM andril_identity.account_starter_memberships WHERE account_id={accountId} FOR SHARE").AsNoTracking().SingleOrDefaultAsync(ct)
                 : await db.StarterMemberships.AsNoTracking().SingleOrDefaultAsync(x => x.AccountId == accountId, ct);
-            // Enforce membership here too, independently of the service callback.
-            if (membership?.Module != module) throw new ProfileAccessDeniedException();
+            var hasStarterModule = membership?.Module == module;
+            var hasActiveLifecycle = false;
+            if (!hasStarterModule)
+            {
+                var subjectForRls = await db.Accounts.AsNoTracking()
+                    .Where(row => row.Id == accountId)
+                    .Select(row => (Guid?)row.SupabaseUserId)
+                    .SingleOrDefaultAsync(ct);
+                if (subjectForRls is not Guid resolvedSubject || resolvedSubject == Guid.Empty)
+                    throw new ProfileAccessDeniedException();
+
+                await db.Database.ExecuteSqlInterpolatedAsync(
+                    $"SELECT set_config('andril.subject',{resolvedSubject.ToString()},true),set_config('andril.account',{accountId.ToString()},true),set_config('andril.module',{module},true)",
+                    ct);
+                var lifecycleState = lockAccount || serializableLearning
+                    ? await db.Database.SqlQuery<string>($"SELECT state AS \"Value\" FROM andril_identity.account_module_lifecycles WHERE account_id={accountId} AND module={module} FOR SHARE").SingleOrDefaultAsync(ct)
+                    : await db.Database.SqlQuery<string>($"SELECT state AS \"Value\" FROM andril_identity.account_module_lifecycles WHERE account_id={accountId} AND module={module}").SingleOrDefaultAsync(ct);
+                hasActiveLifecycle = string.Equals(lifecycleState, "active", StringComparison.Ordinal);
+            }
+            if (!hasStarterModule && !hasActiveLifecycle) throw new ProfileAccessDeniedException();
             var policies = serializableLearning
                 ? await db.PolicyRecords.FromSqlInterpolated($"SELECT * FROM andril_identity.account_policy_records WHERE account_id={accountId} ORDER BY action,version FOR SHARE").AsNoTracking().ToArrayAsync(ct)
                 : await db.PolicyRecords.AsNoTracking().Where(x => x.AccountId == accountId).ToArrayAsync(ct);
-            validate(new(demographics, policies, membership));
+            validate(new(demographics, policies, membership) { ActiveModuleLifecycleAuthorized = hasActiveLifecycle });
             if (serializableLearning)
             {
                 var subject = await db.Accounts.Where(row => row.Id == accountId).Select(row => row.SupabaseUserId).SingleAsync(ct);

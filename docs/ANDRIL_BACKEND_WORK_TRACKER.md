@@ -8,11 +8,12 @@ Repository: `Thulaanchan/Andril-Backend` | Working branch: `Member-5` | Target: 
 
 ## Verified Checkpoint
 
-- **`Develop` HEAD (Pre-Workstream D PR):** `86cd415be45ccd353c7d4f9225e4e48cf758b66b` (PR `#836` merged cleanly)
+- **`Develop` HEAD (Batch 02 Closure / Batch 03 Baseline):** `d9353f7b3b731c4d8ee7006c0778d52ee27113f4` (PR `#837` merged cleanly)
 - **PR `#833` Verification:** Candidate `a59ce09` -> 8/8 hosted PR checks passed (`M2 Postgres 143/143`, `M5 Social Postgres 250/250`, `Gallery`, `Map`, `Offline 1245 pass / 995 skip`, `Secrets`, `Build`); 5/5 post-merge `Develop` CI workflows passed (`46750020606`, `46750020665`, `46750020788`, `46750021038`, `46750020635`).
 - **PR `#834` Verification (Workstream A `T01..T10`):** Final recovery commit `863ada2` -> 8/8 hosted PR checks passed (`report`, `offline`, `gallery-postgres`, `map-postgres`, `social-questionnaire-postgres 253/253`, `build-and-test`, `postgres 143/143`, `secrets`); 5/5 post-merge `Develop` CI workflows passed (`46759435777`, `46759435764`, `46759435778`, `46759435663`, `46759435730`).
 - **PR `#835` Verification (Workstream B `T11..T15` / `B02-T16..T20`):** Final recovery commit `e96170a` -> 8/8 hosted PR checks passed (`report`, `offline`, `gallery-postgres`, `map-postgres`, `social-questionnaire-postgres 255/255`, `build-and-test`, `postgres 143/143`, `secrets`); 5/5 post-merge `Develop` CI workflows passed (`46765712421`, `46765712352`, `46765712376`, `46765712238`, `46765712253`).
 - **PR `#836` Verification (Workstream C `T16..T22`):** Final recovery commit `bca542a` -> 8/8 hosted PR checks passed (`report`, `offline`, `gallery-postgres`, `map-postgres`, `social-questionnaire-postgres 257/257`, `build-and-test`, `postgres 143/143`, `secrets`); 5/5 post-merge `Develop` CI workflows passed (`46769729276`, `46769729152`, `46769728852`, `46769729017`, `46769729102`).
+- **PR `#837` Verification (Workstream D `T23..T30`):** Commit `f47bf60` -> 8/8 hosted PR checks passed (`M2 143/143`, `M5 259/259`, `Security 2053`, `Architecture 43`); 5/5 post-merge `Develop` CI workflows passed (`46772853956`, `46772854578`, `46772854252`, `46772854615`, `46772853893`).
 - **Preserved External State:** External PR `#827` untouched; `B02-T02` (`Develop` branch protection/ruleset governance) retained; 3 unstaged UTF-8 BOM-only working-tree files (`AdminModulePermissionHandler.cs`, `AdminPermissionHandler.cs`, `ModerationReportSubmissionServiceTests.cs`) excluded from commits.
 
 ---
@@ -70,14 +71,51 @@ Repository: `Thulaanchan/Andril-Backend` | Working branch: `Member-5` | Target: 
 
 | Task | Scope | Impl | Merged | Verified | Notes |
 | --- | --- | --- | --- | --- | --- |
-| `T23` | Wallet, ledger & canonical entitlement account resolution (`EntitlementService` + `IWalletAccountResolver`) | Yes | PR Queued | Local QA Passed | Fixes `EntitlementService.GetMyEntitlementAsync` (`sub` vs `accountId` mismatch) while keeping 3-arg compatibility |
-| `T24` | Economy runtime composition (`EconomyRuntimeExtensions`: `AddVerifiedEconomyRuntime` / `MapVerifiedEconomyRuntime`) | Yes | PR Queued | Local QA Passed | Opt-in via `Economy:Runtime:Enabled`; reuses `LiveFinancialAuthority`, `ApprovedFinancialCatalogue`, `Phase04FinancialStore` |
-| `T25` | Payment adapter fail-closed safety (`FailClosedPhase04PaymentAdapter` + `Phase04Purchases`) | Yes | PR Queued | Local QA Passed | Rejects synthetic tokens (`psp_provider_contract` -> `503`) unless real external PSP adapter provided |
-| `T26` | Premium entitlement & active coverage alignment (`PostgresEntitlementRepository` outer-tx reuse + `/api/v1/economy/entitlements/me`) | Yes | PR Queued | Local QA Passed | Reconciles `premium_coverages` + `premium_entitlements` without exposing internal `AccountId` |
-| `T27` | Module gifting & transfer ledger integrity (`Phase04FinancialStore.SettleAsync`) | Yes | PR Queued | Local QA Passed | Gifts debit sender without crediting spendable recipient coins; lock-ordered transfers prevent deadlocks |
-| `T28` | OpenAPI contract parity (`contracts/openapi/andril-api.v1.yaml` + `Program.cs`) | Yes | PR Queued | Local QA Passed | Documents `/api/v1/economy/entitlements/me` & Phase04 routes; unconfigured startup unchanged |
-| `T29` | Workstream D security & PostgreSQL concurrency/refund reconciliation tests (`EconomyRuntimeCompositionTests`, `WorkstreamDEconomyRuntimePostgresTests`) | Yes | PR Queued | Pending CI PG | `SecurityTests 2053/2053`, `ArchitectureTests 43/43`, `Economy Unit 215/215`, `M5` PG `68` queued in CI |
-| `T30` | Workstream D PR publication, merge, post-merge CI & consolidated 30-task completion report | In Progress | No | No | Publication queued now |
+| `T23` | Wallet, ledger & canonical entitlement account resolution (`EntitlementService` + `IWalletAccountResolver`) | Yes | Yes | Yes | PR `#837` (`d9353f7`); fixes `EntitlementService.GetMyEntitlementAsync` (`sub` vs `accountId` mismatch) |
+| `T24` | Economy runtime composition (`EconomyRuntimeExtensions`: `AddVerifiedEconomyRuntime` / `MapVerifiedEconomyRuntime`) | Yes | Yes | Yes | Opt-in via `Economy:Runtime:Enabled`; reuses `LiveFinancialAuthority`, `ApprovedFinancialCatalogue`, `Phase04FinancialStore` |
+| `T25` | Payment adapter fail-closed safety (`FailClosedPhase04PaymentAdapter` + `Phase04Purchases`) | Yes | Yes | Yes | Rejects synthetic tokens (`psp_provider_contract` -> `503`) unless real external PSP adapter provided |
+| `T26` | Premium entitlement & active coverage alignment (`PostgresEntitlementRepository` outer-tx reuse + `/api/v1/economy/entitlements/me`) | Yes | Yes | Yes | Reconciles `premium_coverages` + `premium_entitlements` without exposing internal `AccountId` |
+| `T27` | Module gifting & transfer ledger integrity (`Phase04FinancialStore.SettleAsync`) | Yes | Yes | Yes | Gifts debit sender without crediting spendable recipient coins; lock-ordered transfers prevent deadlocks |
+| `T28` | OpenAPI contract parity (`contracts/openapi/andril-api.v1.yaml` + `Program.cs`) | Yes | Yes | Yes | Documents `/api/v1/economy/entitlements/me` & Phase04 routes; unconfigured startup unchanged |
+| `T29` | Workstream D security & PostgreSQL concurrency/refund reconciliation tests (`EconomyRuntimeCompositionTests`, `WorkstreamDEconomyRuntimePostgresTests`) | Yes | Yes | Yes | `SecurityTests 2053/2053`, `ArchitectureTests 43/43`, `M2 143/143`, `M5 259/259` |
+| `T30` | Workstream D PR publication, merge, post-merge CI & consolidated 30-task completion report | Yes | Yes | Yes | Merged PR `#837` -> `d9353f7b3b731c4d8ee7006c0778d52ee27113f4`; 5/5 post-merge CI green |
+
+---
+
+## Batch 03 Execution Register (`B03-T01 .. B03-T30`)
+
+| Batch 03 ID | Workstream | Scope | Impl | Merged | Verified | Notes |
+| --- | --- | --- | --- | --- | --- | --- |
+| `B03-T01` | A | Authoritative admission closure (`T23..T30` tracker closure & `B03` registration) | In Progress | No | No | Reconciles `d9353f7` & admission parity |
+| `B03-T02` | A | Three-module lifecycle integration (non-Social starter Social opt-in, cross-module profiles & concurrent revocation) | Pending | No | No | `PostgresModuleLifecycleRuntimeStore` + `PrivateProfileRepository` |
+| `B03-T03` | A | Payment provider verification readiness (HMAC-SHA256 replay/skew checks, fail-closed PSP readiness) | Pending | No | No | External PSP secrets absent -> fail closed |
+| `B03-T04` | A | Subscription & refund reconciliation (premium coverage revocation & audit query without inventing clawbacks) | Pending | No | No | Preserves unresolved coin-clawback policy gate |
+| `B03-T05` | A | Deployment & governance readiness (`/health/ready` DB/auth probe + `B02-T02` ruleset package) | Pending | No | No | External repo admin preserved |
+| `B03-T06` | B | Canonical private storage HTTP/signer/cleanup infrastructure | Pending | No | No | Shared Supabase Storage client & signer |
+| `B03-T07` | B | Private profile-photo runtime hardening & abandoned-photo cleanup reconciliation | Pending | No | No | Preserves ImageSharp & license gates |
+| `B03-T08` | B | Additional profile photos (slots 1..3) least-privilege runtime wiring | Pending | No | No | Replaces unconditional 503 stub under storage config |
+| `B03-T09` | B | Hobbies Gallery private media signed delivery, upload & orphan cleanup | Pending | No | No | Opt-in via verified Gallery configuration |
+| `B03-T10` | B | Map contribution private media upload, capture provenance & orphan cleanup | Pending | No | No | Preserves live capture-only enforcement |
+| `B03-T11` | C | Learning catalogue & setup runtime completeness | Pending | No | No | Catalogue/setup consistency & administration readiness |
+| `B03-T12` | C | Learning classrooms & people/offer discovery runtime completeness | Pending | No | No | `Classroom` scope & publication parity |
+| `B03-T13` | C | Mentorship, Circles & Pacts via Shared Groups integration (`GroupKind.Circle` / bindings) | Pending | No | No | Replaces `Circle` unavailable boundary |
+| `B03-T14` | C | Learning development tools (CV, Portfolio, Diary, Imports) parity | Pending | No | No | End-to-end verification |
+| `B03-T15` | C | Learning AI (500-char limit for Free & Premium) & XP read/award boundary | Pending | No | No | Preserves 500-char uniform cap |
+| `B03-T16` | D | Hobbies preferences domain, persistence, RLS & API | Pending | No | No | Opt-in runtime & migration |
+| `B03-T17` | D | Hobbies people discovery & connections (excluding Events) | Pending | No | No | Strict C04 & privacy isolation |
+| `B03-T18` | D | Hobbies Clubs runtime enforcing C04 completion & zero Event features | Pending | No | No | Fixes `GroupActorContext` / `GroupsPostgresScope` C04 gap |
+| `B03-T19` | D | Map discovery visibility & contribution moderation lifecycle wiring | Pending | No | No | Closes opt-in `DenyAll` / internal moderation gap |
+| `B03-T20` | D | Flight Points producer & ledger endpoints strictly separate from XP & Coins | Pending | No | No | No coin/XP cross-conversion |
+| `B03-T21` | E | Dating eligibility/discovery (`social`, 18+, explicit opt-in) runtime verification | Pending | No | No | Explicit SQL eligibility projection |
+| `B03-T22` | E | Personality Smart Matching optionality & config/runtime parity | Pending | No | No | Home stays independent of questionnaire |
+| `B03-T23` | E | Likes, matches, unmatch, block & Social abuse reporting runtime | Pending | No | No | Connects `ModerationReportSubmissionService` cleanly |
+| `B03-T24` | E | Shared Groups runtime & lifecycle/dormancy completeness | Pending | No | No | Preserves existing contracts & holds |
+| `B03-T25` | E | Contextual AI consent/revocation readiness (confirming zero AI Document Discovery) | Pending | No | No | Fails closed without live LLM dispatch grant |
+| `B03-T26` | F | Persistent Chat runtime wiring behind verified opt-in & authorization | Pending | No | No | Preserves RLS & participant bounds |
+| `B03-T27` | F | MoodTone validation & realtime SignalR hub composition | Pending | No | No | Unapproved Social MoodTone remains fail-closed |
+| `B03-T28` | F | Notifications runtime PostgreSQL repository & fail-closed push dispatch | Pending | No | No | Keeps FCM/APNs fail-closed when unconfigured |
+| `B03-T29` | F | Calling/streaming & safety moderation human-review integration | Pending | No | No | Zero fake LiveKit/LLM/FCM/APNs connectivity |
+| `B03-T30` | F | Comprehensive Batch 03 acceptance, metric recalculation & consolidated report | Pending | No | No | Final CI + `M1..M6` reconciliation |
 
 ---
 

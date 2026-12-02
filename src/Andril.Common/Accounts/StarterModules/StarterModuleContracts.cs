@@ -12,7 +12,12 @@ public static class StarterModules
 }
 
 public sealed record StarterModuleState(AccountDemographics? Demographics,
-    IReadOnlyList<AccountPolicyRecord> Policies, StarterMembership? Membership);
+    IReadOnlyList<AccountPolicyRecord> Policies, StarterMembership? Membership)
+{
+    // True only when verified server persistence confirms an active per-module lifecycle entry
+    // in andril_identity.account_module_lifecycles for the target module (e.g. non-starter Social opt-in).
+    public bool ActiveModuleLifecycleAuthorized { get; init; }
+}
 public sealed record StarterModuleEligibility(string Module, bool AgeEligible, bool RequiresSocialOptIn, bool CanSelect);
 public sealed record StarterMembershipDto(string Module, DateTimeOffset ActivatedAtUtc, bool SocialOptIn);
 public sealed record StarterModuleStatus(bool DemographicsComplete, bool RequiredPoliciesComplete,

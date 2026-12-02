@@ -73,7 +73,30 @@ internal sealed partial class Phase04FinancialStore
             {
                 fulfillment = "ReconciliationRequired";
                 await Reconcile(e.Account, e.Purchase, "verified_" + next.ToLowerInvariant(), ct);
-                // No policy for coin clawback, recipient recovery or entitlement refund allocation
+
+                if (p.PremiumPlan is not null)
+                {
+                    var revokedAt = clock.GetUtcNow();
+                    await sql.Execute(
+                        "UPDATE andril_economy.premium_coverages SET renewal_cancelled=true,revoked=true WHERE purchase_id=@p0 AND account_id=@p1",
+                        ct, e.Purchase, e.Account);
+
+                    var entitlementsTable = await sql.Scalar<string?>(
+                        "SELECT to_regclass('andril_economy.premium_entitlements')::text", ct);
+                    if (!string.IsNullOrEmpty(entitlementsTable))
+                    {
+                        var remainingActive = await sql.Scalar<long>(
+                            "SELECT count(*) FROM andril_economy.premium_coverages WHERE account_id=@p0 AND NOT revoked AND expires_at>@p1",
+                            ct, e.Account, revokedAt);
+                        if (remainingActive == 0)
+                        {
+                            await sql.Execute(
+                                "UPDATE andril_economy.premium_entitlements SET is_active=false,updated_at_utc=GREATEST(updated_at_utc,@p1) WHERE account_id=@p0",
+                                ct, e.Account, revokedAt);
+                        }
+                    }
+                }
+                // No policy for coin clawback, recipient recovery or partial entitlement refund allocation
                 // is invented. Preserve lineage and route the verified obligation for review.
             }
             await sql.Execute("UPDATE andril_economy.purchase_orders SET verification=@p0,fulfillment=@p1,provider_transaction=@p2,effective_at=COALESCE(effective_at,@p3),expires_at=COALESCE(expires_at,@p4) WHERE id=@p5", ct, next, fulfillment, e.TransactionId, e.Outcome == PaymentOutcome.Successful ? e.EffectiveAt : null, e.Outcome == PaymentOutcome.Successful ? e.ExpiresAt : null, e.Purchase);

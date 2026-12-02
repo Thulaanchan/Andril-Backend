@@ -91,6 +91,21 @@ internal sealed partial class Phase04FinancialStore(EconomyDbContext db,
     }
     private Task Reconcile(Guid account, Guid reference, string reason, CancellationToken token)
         => sql.Execute("INSERT INTO andril_economy.financial_reconciliation(id,account_id,reference,reason,created_at) VALUES(@p0,@p1,@p2,@p3,@p4) ON CONFLICT(account_id,reference,reason) DO NOTHING", token, Guid.NewGuid(), account, reference, reason, clock.GetUtcNow());
+
+    internal Task<IReadOnlyList<FinancialReconciliationEntry>> ReadReconciliationAsync(Guid account, int limit = 20, int offset = 0, CancellationToken token = default)
+    {
+        if (account == Guid.Empty || limit < 1 || limit > 100 || offset < 0)
+            throw new FinancialContractException("history");
+        return Run<IReadOnlyList<FinancialReconciliationEntry>>([account], async ct =>
+        {
+            await authority.RequirePurchaseAsync(account, false, sql.Connection, sql.Transaction, ct);
+            return await sql.Read(
+                "SELECT id,reference,reason,created_at FROM andril_economy.financial_reconciliation WHERE account_id=@p0 ORDER BY created_at DESC,id DESC LIMIT @p1 OFFSET @p2",
+                r => new FinancialReconciliationEntry(r.GetGuid(0), r.GetGuid(1), r.GetString(2), r.GetFieldValue<DateTimeOffset>(3)),
+                ct, account, limit, offset);
+        }, token);
+    }
 }
+internal sealed record FinancialReconciliationEntry(Guid Id, Guid ReferenceId, string Reason, DateTimeOffset CreatedAt);
 internal sealed record ModuleFinancialHistory(Guid Id, string Module, string Kind, long Coins, bool Sent,
     Guid SenderProfile, Guid RecipientProfile, DateTimeOffset At);
