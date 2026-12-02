@@ -1,6 +1,8 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Andril.API.Authorization.Hobbies;
+using Andril.API.Integrations.Hobbies;
+using Andril.API.Integrations.Storage;
 using Andril.Hobbies.Interfaces;
 using Andril.Hobbies.Map.Contributions;
 using Andril.Hobbies.Map.LocationValidation;
@@ -8,6 +10,7 @@ using Andril.Hobbies.Map.Places;
 using Andril.Persistence.Configurations;
 using Andril.Persistence.DbContexts;
 using Andril.Persistence.Repositories.Hobbies;
+using Andril.Shared.Authentication;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 
@@ -56,16 +59,22 @@ public static class HobbiesMapRuntimeExtensions
         services.AddSingleton(sp =>
             new HobbiesRlsTransactionInterceptor<HobbiesMapDbContext>(sp.GetRequiredService<IHttpContextAccessor>(), role));
 
-        services.AddDbContext<HobbiesMapDbContext>((sp, options) =>
+        services.AddDbContextFactory<HobbiesMapDbContext>((sp, options) =>
         {
             options.UseNpgsql(connectionString, HobbiesDatabaseOptions.ConfigureMapHistory);
             options.AddInterceptors(sp.GetRequiredService<HobbiesRlsTransactionInterceptor<HobbiesMapDbContext>>());
-        });
+        }, ServiceLifetime.Scoped);
 
         services.TryAddScoped<IHobbiesGalleryProfileAccessReader, AccountBackedHobbiesProfileAccessReader>();
         services.TryAddScoped<AccountBackedGalleryActorResolver>();
         services.TryAddScoped<IGalleryActorContext, HobbiesRequestActorState>();
         services.TryAddScoped<IMapCaptureSessionAccessReader, AccountBackedMapCaptureSessionAccessReader>();
+        services.TryAddScoped<IMapSubmissionTransactionAuthorization, AccountBackedMapSubmissionTransactionAuthorization>();
+        services.TryAddScoped<IMapContributionSubmissionWriter>(sp =>
+            new MapContributionSubmissionWriter(
+                sp.GetRequiredService<IDbContextFactory<HobbiesMapDbContext>>(),
+                sp.GetRequiredService<IMapSubmissionTransactionAuthorization>(),
+                sp.GetRequiredService<TimeProvider>()));
 
         services.AddScoped<IMapAttractionRepository>(sp =>
             new MapAttractionRepository<HobbiesMapDbContext>(sp.GetRequiredService<HobbiesMapDbContext>()));
@@ -74,7 +83,56 @@ public static class HobbiesMapRuntimeExtensions
         services.AddScoped<IMapContributionRepository>(sp =>
             new MapContributionRepository<HobbiesMapDbContext>(sp.GetRequiredService<HobbiesMapDbContext>()));
         services.TryAddScoped<IMapContributionAttractionAccessReader, PostgresMapAttractionAccessReader>();
-        services.TryAddScoped<IMapContributionPhotoEvidenceReader, DenyAllMapContributionPhotoEvidenceReader>();
+
+        var mapStorageOptions = new SupabaseBucketStorageOptions();
+        configuration.GetSection("Hobbies:Map:Storage").Bind(mapStorageOptions);
+        if (mapStorageOptions.TryResolveTrustedOrigin(SupabaseMapPrivateMediaStorage.Bucket, out var mapOrigin) && mapOrigin is not null)
+        {
+            var mapSecret = mapStorageOptions.SecretKey!;
+            services.AddSingleton(sp =>
+                new SupabaseMapPrivateMediaStorage(mapOrigin, mapSecret, sp.GetRequiredService<TimeProvider>()));
+            services.AddSingleton<IMapPrivateMediaStorage>(sp =>
+                sp.GetRequiredService<SupabaseMapPrivateMediaStorage>());
+            services.AddSingleton<IMapPrivateMediaObjectWriter>(sp =>
+                sp.GetRequiredService<SupabaseMapPrivateMediaStorage>());
+            services.AddScoped<IMapPrivateMediaStore>(sp =>
+                new MapPrivateMediaStore(
+                    sp.GetRequiredService<IDbContextFactory<HobbiesMapDbContext>>(),
+                    sp.GetRequiredService<ICurrentUser>(),
+                    sp.GetRequiredService<IMapSubmissionTransactionAuthorization>(),
+                    sp.GetRequiredService<TimeProvider>()));
+            services.AddScoped<MapPrivateMediaService>(sp =>
+            {
+                var verifier = sp.GetService<IMapCaptureStatementVerifier>();
+                var provenance = verifier is null
+                    ? (IMapCameraProvenance)new FailClosedMapCameraProvenance()
+                    : new VerifiedMapCameraProvenance(verifier);
+                return new MapPrivateMediaService(
+                    sp.GetRequiredService<ICurrentUser>(),
+                    sp.GetRequiredService<IMapCaptureSessionAccessReader>(),
+                    sp.GetRequiredService<IMapContributionCaptureSessionRepository>(),
+                    sp.GetRequiredService<IMapPrivateMediaStore>(),
+                    sp.GetRequiredService<IMapPrivateMediaStorage>(),
+                    provenance,
+                    sp.GetRequiredService<TimeProvider>());
+            });
+            services.AddScoped<IMapCameraEvidenceSource>(sp =>
+                sp.GetRequiredService<MapPrivateMediaService>());
+            services.AddScoped<IMapContributionPhotoEvidenceReader>(sp =>
+                sp.GetService<IMapCaptureStatementVerifier>() is null
+                    ? new DenyAllMapContributionPhotoEvidenceReader()
+                    : new TrustedMapContributionPhotoEvidenceReader(
+                        sp.GetRequiredService<ICurrentUser>(),
+                        sp.GetRequiredService<IMapCaptureSessionAccessReader>(),
+                        sp.GetRequiredService<IMapContributionCaptureSessionRepository>(),
+                        sp.GetRequiredService<IMapCameraEvidenceSource>(),
+                        sp.GetRequiredService<TimeProvider>()));
+        }
+        else
+        {
+            services.TryAddScoped<IMapContributionPhotoEvidenceReader, DenyAllMapContributionPhotoEvidenceReader>();
+        }
+
         services.TryAddScoped<IMapAttractionDiscoveryVisibilityReader, DenyAllMapAttractionDiscoveryVisibilityReader>();
 
         services.AddScoped<MapContributionCaptureSessionService>(sp =>
@@ -352,6 +410,115 @@ public static class HobbiesMapRuntimeExtensions
             .ProducesProblem(403)
             .ProducesProblem(503);
 
+        group.MapPost("/capture-sessions/{sessionId:guid}/photos", async (
+            Guid sessionId,
+            Guid attractionId,
+            HttpContext context,
+            HobbiesMapDbContext db,
+            IGalleryActorContext actors) =>
+        {
+            if (sessionId == Guid.Empty || attractionId == Guid.Empty)
+            {
+                context.Response.Headers.CacheControl = "no-store";
+                return Results.BadRequest();
+            }
+
+            return await HobbiesRuntimeSqlSessionHelper.ExecuteAuthorizedAsync(
+                context, db, actors, commitTransaction: false,
+                async (_, ct) =>
+                {
+                    var mediaService = context.RequestServices.GetService<MapPrivateMediaService>();
+                    var writer = context.RequestServices.GetService<IMapPrivateMediaObjectWriter>();
+                    var verifier = context.RequestServices.GetService<IMapCaptureStatementVerifier>();
+                    if (mediaService is null || writer is null || verifier is null)
+                    {
+                        return Results.Problem(
+                            statusCode: StatusCodes.Status503ServiceUnavailable,
+                            title: "Map private camera capture storage is not configured.");
+                    }
+
+                    using var buffer = new MemoryStream();
+                    var chunk = new byte[8192];
+                    int read;
+                    while ((read = await context.Request.Body.ReadAsync(chunk, ct)) > 0)
+                    {
+                        if (buffer.Length + read > SupabaseMapPrivateMediaStorage.MaximumBytes)
+                            return Results.Problem(statusCode: StatusCodes.Status413PayloadTooLarge);
+                        buffer.Write(chunk, 0, read);
+                    }
+                    if (buffer.Length == 0)
+                        return Results.BadRequest();
+
+                    var grant = await mediaService.AuthorizeAsync(attractionId, sessionId, ct);
+                    if (grant is null)
+                        return Results.Forbid();
+
+                    var uploaded = await mediaService.UploadAsync(
+                        attractionId, sessionId, grant.MediaId, grant.Capability, buffer.ToArray(), ct);
+                    return !uploaded
+                        ? Results.Forbid()
+                        : Results.Ok(new
+                        {
+                            mediaId = grant.MediaId,
+                            captureChallenge = grant.CaptureChallenge,
+                            uploadExpiresAtUtc = grant.UploadExpiresAt
+                        });
+                });
+        })
+            .WithName("HobbiesMapUploadCapturePhotoV1")
+            .Produces(200)
+            .ProducesProblem(400)
+            .ProducesProblem(401)
+            .ProducesProblem(403)
+            .ProducesProblem(413)
+            .ProducesProblem(503);
+
+        group.MapPost("/capture-sessions/{sessionId:guid}/photos/{mediaId:guid}/complete", (
+            Guid sessionId,
+            Guid attractionId,
+            Guid mediaId,
+            HttpContext context,
+            HobbiesMapDbContext db,
+            IGalleryActorContext actors) =>
+        {
+            if (sessionId == Guid.Empty || attractionId == Guid.Empty || mediaId == Guid.Empty)
+            {
+                context.Response.Headers.CacheControl = "no-store";
+                return Task.FromResult(Results.BadRequest());
+            }
+
+            return HobbiesRuntimeSqlSessionHelper.ExecuteAuthorizedAsync(
+                context, db, actors, commitTransaction: false,
+                async (_, ct) =>
+                {
+                    var mediaService = context.RequestServices.GetService<MapPrivateMediaService>();
+                    var verifier = context.RequestServices.GetService<IMapCaptureStatementVerifier>();
+                    if (mediaService is null || verifier is null)
+                    {
+                        return Results.Problem(
+                            statusCode: StatusCodes.Status503ServiceUnavailable,
+                            title: "Map private camera capture verification is not configured.");
+                    }
+
+                    return await mediaService.CompleteAsync(attractionId, sessionId, mediaId, ct)
+                        ? Results.NoContent()
+                        : Results.Forbid();
+                });
+        })
+            .WithName("HobbiesMapCompleteCapturePhotoV1")
+            .Produces(204)
+            .ProducesProblem(400)
+            .ProducesProblem(401)
+            .ProducesProblem(403)
+            .ProducesProblem(503);
+
         return app;
+    }
+
+    private sealed class FailClosedMapCameraProvenance : IMapCameraProvenance
+    {
+        public Task<DateTimeOffset?> VerifyCaptureAsync(
+            MapMediaReservation reservation, VerifiedMapMedia media, CancellationToken cancellationToken) =>
+            Task.FromResult<DateTimeOffset?>(null);
     }
 }

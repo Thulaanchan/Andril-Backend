@@ -86,16 +86,16 @@ Repository: `Thulaanchan/Andril-Backend` | Working branch: `Member-5` | Target: 
 
 | Batch 03 ID | Workstream | Scope | Impl | Merged | Verified | Notes |
 | --- | --- | --- | --- | --- | --- | --- |
-| `B03-T01` | A | Authoritative admission closure (`T23..T30` tracker closure & `B03` registration) | In Progress | No | No | Reconciles `d9353f7` & admission parity |
-| `B03-T02` | A | Three-module lifecycle integration (non-Social starter Social opt-in, cross-module profiles & concurrent revocation) | Pending | No | No | `PostgresModuleLifecycleRuntimeStore` + `PrivateProfileRepository` |
-| `B03-T03` | A | Payment provider verification readiness (HMAC-SHA256 replay/skew checks, fail-closed PSP readiness) | Pending | No | No | External PSP secrets absent -> fail closed |
-| `B03-T04` | A | Subscription & refund reconciliation (premium coverage revocation & audit query without inventing clawbacks) | Pending | No | No | Preserves unresolved coin-clawback policy gate |
-| `B03-T05` | A | Deployment & governance readiness (`/health/ready` DB/auth probe + `B02-T02` ruleset package) | Pending | No | No | External repo admin preserved |
-| `B03-T06` | B | Canonical private storage HTTP/signer/cleanup infrastructure | Pending | No | No | Shared Supabase Storage client & signer |
-| `B03-T07` | B | Private profile-photo runtime hardening & abandoned-photo cleanup reconciliation | Pending | No | No | Preserves ImageSharp & license gates |
-| `B03-T08` | B | Additional profile photos (slots 1..3) least-privilege runtime wiring | Pending | No | No | Replaces unconditional 503 stub under storage config |
-| `B03-T09` | B | Hobbies Gallery private media signed delivery, upload & orphan cleanup | Pending | No | No | Opt-in via verified Gallery configuration |
-| `B03-T10` | B | Map contribution private media upload, capture provenance & orphan cleanup | Pending | No | No | Preserves live capture-only enforcement |
+| `B03-T01` | A | Authoritative admission closure (`T23..T30` tracker closure & `B03` registration) | Yes | Yes | Yes | Merged PR `#838` (`960c9ba`) |
+| `B03-T02` | A | Three-module lifecycle integration (non-Social starter Social opt-in, cross-module profiles & concurrent revocation) | Yes | Yes | Yes | Merged PR `#838` (`960c9ba`) |
+| `B03-T03` | A | Payment provider verification readiness (HMAC-SHA256 replay/skew checks, fail-closed PSP readiness) | Yes | Yes | Yes | Merged PR `#838` (`960c9ba`); external PSP secrets absent |
+| `B03-T04` | A | Subscription & refund reconciliation (premium coverage revocation & audit query without inventing clawbacks) | Yes | Yes | Yes | Merged PR `#838` (`960c9ba`) |
+| `B03-T05` | A | Deployment & governance readiness (`/health/ready` DB/auth probe + `B02-T02` ruleset package) | Yes | Yes | Yes | Merged PR `#838` (`960c9ba`); external admin preserved |
+| `B03-T06` | B | Canonical private storage HTTP/signer/cleanup infrastructure | Yes | In Progress | Pending CI | `SupabasePrivateStorageClient` & `SupabaseBucketStorageOptions` |
+| `B03-T07` | B | Private profile-photo runtime hardening & abandoned-photo cleanup reconciliation | Yes | In Progress | Pending CI | `ProfilePhotoCleanupBatchReconciler` + `ProfilePhotoCleanupHostedService` |
+| `B03-T08` | B | Additional profile photos (slots 1..3) least-privilege runtime wiring | Yes | In Progress | Pending CI | `AdditionalProfilePhotosRuntimeExtensions` |
+| `B03-T09` | B | Hobbies Gallery private media signed delivery, upload & orphan cleanup | Yes | In Progress | Pending CI | `SupabaseGalleryPrivateObjectStorage` + `/photos` & `/access` |
+| `B03-T10` | B | Map contribution private media upload, capture provenance & orphan cleanup | Yes | In Progress | Pending CI | `AccountBackedMapSubmissionTransactionAuthorization` + capture media gate |
 | `B03-T11` | C | Learning catalogue & setup runtime completeness | Pending | No | No | Catalogue/setup consistency & administration readiness |
 | `B03-T12` | C | Learning classrooms & people/offer discovery runtime completeness | Pending | No | No | `Classroom` scope & publication parity |
 | `B03-T13` | C | Mentorship, Circles & Pacts via Shared Groups integration (`GroupKind.Circle` / bindings) | Pending | No | No | Replaces `Circle` unavailable boundary |
