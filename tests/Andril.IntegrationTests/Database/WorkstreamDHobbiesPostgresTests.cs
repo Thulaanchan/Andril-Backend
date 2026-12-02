@@ -472,7 +472,9 @@ public sealed class WorkstreamDHobbiesPostgresTests
             var identity = new ClaimsIdentity(
             [
                 new Claim(ClaimTypes.NameIdentifier, actor.Current.Subject.ToString("D")),
-                new Claim("sub", actor.Current.Subject.ToString("D"))
+                new Claim("sub", actor.Current.Subject.ToString("D")),
+                new Claim("role", "authenticated"),
+                new Claim("is_anonymous", "false")
             ], Scheme.Name);
             return Task.FromResult(AuthenticateResult.Success(new AuthenticationTicket(new ClaimsPrincipal(identity), Scheme.Name)));
         }

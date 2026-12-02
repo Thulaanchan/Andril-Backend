@@ -93,7 +93,7 @@ public sealed class HobbiesPreferencesAndConnections : Migration
                 normalized := nullif(btrim(coalesce(search_query, '')), '');
 
                 RETURN QUERY
-                SELECT p.id, p.display_name, hp.activity_style, hp.interests_json
+                SELECT p.id, p.display_name::text, hp.activity_style::text, hp.interests_json
                 FROM andril_hobbies.hobby_preferences hp
                 JOIN andril_identity.private_module_profiles p
                     ON p.id = hp.owner_profile_id AND p.module = 'hobbies'
