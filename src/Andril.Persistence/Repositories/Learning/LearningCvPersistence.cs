@@ -20,7 +20,7 @@ public static class LearningCvPersistence
         new IsolatedLearningCvRepository(new LearningOwnerDocumentTransaction(accounts, user, profiles, runtimeRole));
 }
 
-internal enum LearningPrivateDocument { Cv, Portfolio, Diary, OwnerActivities, XpRead, PeerActivities, Publications, ProjectImports, SetupRead, AiHistory, Catalogue, Home, SetupWrite }
+internal enum LearningPrivateDocument { Cv, Portfolio, Diary, OwnerActivities, XpRead, PeerActivities, CircleActivities, Publications, ProjectImports, SetupRead, AiHistory, Catalogue, Home, SetupWrite }
 
 internal sealed class LearningOwnerDocumentTransaction(AccountsDbContext accounts, ICurrentUser user,
     IPrivateProfileService profiles, string runtimeRole, LearningPrivateDocument document = LearningPrivateDocument.Cv) : ILearningDocumentBoundary
@@ -39,6 +39,7 @@ internal sealed class LearningOwnerDocumentTransaction(AccountsDbContext account
             LearningPrivateDocument.OwnerActivities => "andril_learning.private_owner_activities",
             LearningPrivateDocument.XpRead => "andril_learning.xp_credits",
             LearningPrivateDocument.PeerActivities => "andril_learning.peer_activities",
+            LearningPrivateDocument.CircleActivities => "andril_learning.circle_activities",
             LearningPrivateDocument.Publications => "andril_learning.publications",
             LearningPrivateDocument.ProjectImports => "andril_learning.learning_project_import_reviews",
             LearningPrivateDocument.SetupRead => "andril_learning.learning_profile_revisions",
