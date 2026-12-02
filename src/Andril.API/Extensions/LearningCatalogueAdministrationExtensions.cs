@@ -1,11 +1,16 @@
 using System.Text.Json.Serialization;
 using Andril.API.Authentication;
 using Andril.API.Authorization.Admin;
+using Andril.API.Authorization.Learning;
 using Andril.Common.Accounts.Onboarding;
 using Andril.Learning.Entities;
 using Andril.Learning.Interfaces;
+using Andril.Persistence.DbContexts;
+using Andril.Persistence.Repositories.Learning;
 using Andril.Shared.Authentication;
 using Microsoft.AspNetCore.Authorization;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 
 namespace Andril.API.Extensions;
 
@@ -28,6 +33,49 @@ public static class LearningCatalogueAdministrationExtensions
     public const string Route="/api/v1/admin/learning/catalogue/publications";
     private const string Policy="LearningCataloguePublication";
     private sealed record Enabled;
+
+    public static IServiceCollection AddVerifiedLearningCatalogueDbCuration(
+        this IServiceCollection services,
+        IConfiguration configuration)
+    {
+        ArgumentNullException.ThrowIfNull(services);
+        ArgumentNullException.ThrowIfNull(configuration);
+
+        if (!configuration.GetValue<bool>("Learning:CatalogueAdministration:Enabled") ||
+            !configuration.GetValue<bool>("Learning:CatalogueAdministration:EnableDbPublisher"))
+        {
+            return services;
+        }
+
+        var permission = configuration["Learning:CatalogueAdministration:Permission"];
+        if (string.IsNullOrWhiteSpace(permission))
+            throw new InvalidOperationException("Learning catalogue DB curation requires Learning:CatalogueAdministration:Permission.");
+
+        var connectionString = configuration.GetConnectionString("AndrilAccounts");
+        if (string.IsNullOrWhiteSpace(connectionString))
+            throw new InvalidOperationException("Learning catalogue DB curation requires ConnectionStrings:AndrilAccounts.");
+
+        services.TryAddScoped<ILearningCatalogueCurationAuthority>(sp =>
+            new AdminPermissionBackedLearningCatalogueCurationAuthority(
+                sp.GetRequiredService<ICurrentUser>(),
+                sp.GetRequiredService<IOnboardingIdentity>(),
+                sp.GetRequiredService<IAdminPermissionReader>(),
+                permission,
+                sp.GetService<IAdminCurrentMfaEvidenceReader>()));
+
+        services.TryAddScoped<ILearningCataloguePublisher>(sp =>
+        {
+            var options = new DbContextOptionsBuilder<LearningCatalogueDbContext>()
+                .UseNpgsql(connectionString, npgsql =>
+                    npgsql.MigrationsHistoryTable("__EFMigrationsHistory_LearningCatalogue", "andril_learning"))
+                .Options;
+            return LearningCataloguePersistence.CreatePublisher(
+                options,
+                sp.GetRequiredService<ILearningCatalogueCurationAuthority>());
+        });
+
+        return services;
+    }
 
     public static IServiceCollection AddVerifiedLearningCatalogueAdministration(this IServiceCollection services,IConfiguration configuration)
     {

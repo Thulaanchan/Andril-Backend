@@ -28,6 +28,7 @@ builder.Services.AddVerifiedLearningXpRead(builder.Configuration);
 builder.Services.AddVerifiedLearningPublications(builder.Configuration);
 builder.Services.AddVerifiedLearningProjectImports(builder.Configuration);
 builder.Services.AddVerifiedLearningSetupRead(builder.Configuration);
+builder.Services.AddVerifiedLearningCatalogueDbCuration(builder.Configuration);
 builder.Services.AddVerifiedLearningCatalogue(builder.Configuration);
 builder.Services.AddVerifiedLearningCatalogueAdministration(builder.Configuration);
 builder.Services.AddVerifiedLearningHome(builder.Configuration);
@@ -51,6 +52,7 @@ builder.Services.AddModerationReportAuthorization();
 builder.Services.AddDenyAllAdminAuthorization();
 builder.Services.AddAdminModuleAuthorization();
 builder.Services.AddVerifiedAdminRuntime(builder.Configuration, builder.Environment.IsDevelopment());
+builder.Services.AddVerifiedAdminAiSafetyRuntime(builder.Configuration, builder.Environment.IsDevelopment());
 builder.Services.AddVerifiedSocialAbuseReportingRuntime(builder.Configuration);
 builder.Services.AddVerifiedSocialContextualAiRuntime(builder.Configuration);
 builder.Services.AddVerifiedCommunicationChatRuntime(builder.Configuration);
@@ -142,6 +144,7 @@ app.MapVerifiedSocialContextualAiRuntime();
 app.MapVerifiedCommunicationChatRuntime();
 app.MapVerifiedModerationCaseRuntime();
 app.MapVerifiedAdminRuntime();
+app.MapVerifiedAdminAiSafetyRuntime();
 app.MapGet("/health", () => Results.Ok(new { status = "ok" }))
    .WithName("HealthCheck")
    .AllowAnonymous();

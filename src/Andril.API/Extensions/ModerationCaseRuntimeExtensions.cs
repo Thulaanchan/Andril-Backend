@@ -1,4 +1,5 @@
 using Andril.API.Authentication;
+using Andril.API.Authorization.Admin;
 using Andril.Common.Accounts;
 using Andril.Common.Accounts.Onboarding;
 using Andril.Common.Moderation;
@@ -38,6 +39,7 @@ public static class ModerationCaseRuntimeExtensions
 
         services.TryAddSingleton(TimeProvider.System);
         services.TryAddScoped<PostgresModerationCaseStore>();
+        services.TryAddScoped<IModerationReportRepository, DenyAllModerationReportRepository>();
         services.Replace(ServiceDescriptor.Scoped<IModerationCaseReviewerAuthority>(sp => sp.GetRequiredService<PostgresModerationCaseStore>()));
         services.Replace(ServiceDescriptor.Scoped<IModerationCaseRepository>(sp => sp.GetRequiredService<PostgresModerationCaseStore>()));
         services.Replace(ServiceDescriptor.Scoped<IModerationCaseEvidenceReader>(sp => sp.GetRequiredService<PostgresModerationCaseStore>()));
@@ -55,7 +57,160 @@ public static class ModerationCaseRuntimeExtensions
             return app;
 
         var group = app.MapGroup("/api/v1/moderation/cases")
-            .RequireAuthorization();
+            .RequireAuthorization()
+            .WithMetadata(new ConfirmedIdentityRequired());
+
+        group.MapPost("", async (
+            OpenBoundCaseHttpRequest request,
+            HttpContext httpContext,
+            ICurrentUser currentUser,
+            IOnboardingIdentity onboardingIdentity,
+            IAccountRepository accounts,
+            ModerationCaseCoordinationService coordination,
+            TimeProvider clock,
+            CancellationToken cancellationToken) =>
+        {
+            if (VerifiedUserSubject.GetId(httpContext.User) is not { } subject ||
+                !currentUser.IsAuthenticated ||
+                currentUser.UserId != subject ||
+                !onboardingIdentity.IsConfirmedFor(subject))
+            {
+                return Results.Unauthorized();
+            }
+
+            if (request is null ||
+                request.CaseId == Guid.Empty ||
+                request.ReportId == Guid.Empty ||
+                string.IsNullOrWhiteSpace(request.ModuleScope))
+            {
+                return Results.BadRequest(new { error = "invalid_moderation_case_request" });
+            }
+
+            if (!await HasOptionalReviewerMfaAsync(httpContext.RequestServices, subject, cancellationToken))
+                return Results.Forbid();
+
+            var reports = httpContext.RequestServices.GetService<IModerationReportRepository>();
+            if (reports is null)
+                return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
+
+            var account = await accounts.FindBySubjectAsync(subject, cancellationToken);
+            if (account is null)
+                return Results.Forbid();
+
+            var sourceReport = await reports.FindByIdAsync(request.ReportId, request.ModuleScope, cancellationToken);
+            if (sourceReport is null)
+                return Results.Forbid();
+
+            if (!await HasOptionalReviewerMfaAsync(httpContext.RequestServices, subject, cancellationToken))
+                return Results.Forbid();
+
+            var modCase = new ModerationCase(request.CaseId, sourceReport.ReportId, request.ModuleScope, clock.GetUtcNow());
+            var result = await coordination.OpenBoundCaseAsync(account.Id, sourceReport, modCase, cancellationToken);
+            return result.Succeeded && result.Value is not null
+                ? Results.Ok(MapCaseSummary(result.Value))
+                : result.Outcome == ModerationCaseOutcome.Conflict
+                    ? Results.Conflict(new { error = "moderation_case_conflict" })
+                    : Results.Forbid();
+        });
+
+        group.MapGet("/{caseId:guid}", async (
+            Guid caseId,
+            string moduleScope,
+            HttpContext httpContext,
+            ICurrentUser currentUser,
+            IOnboardingIdentity onboardingIdentity,
+            IAccountRepository accounts,
+            IModerationCaseRepository repository,
+            IModerationCaseReviewerAuthority reviewerAuthority,
+            CancellationToken cancellationToken) =>
+        {
+            if (VerifiedUserSubject.GetId(httpContext.User) is not { } subject ||
+                !currentUser.IsAuthenticated ||
+                currentUser.UserId != subject ||
+                !onboardingIdentity.IsConfirmedFor(subject))
+            {
+                return Results.Unauthorized();
+            }
+
+            if (caseId == Guid.Empty || string.IsNullOrWhiteSpace(moduleScope))
+                return Results.BadRequest(new { error = "invalid_moderation_case_request" });
+
+            if (!await HasOptionalReviewerMfaAsync(httpContext.RequestServices, subject, cancellationToken))
+                return Results.Forbid();
+
+            var account = await accounts.FindBySubjectAsync(subject, cancellationToken);
+            if (account is null)
+                return Results.Forbid();
+
+            var record = await repository.GetCaseAsync(caseId, moduleScope, cancellationToken);
+            if (record is null)
+                return Results.Forbid();
+
+            var auth = await reviewerAuthority.AuthorizeReviewerAsync(
+                account.Id, record.Case, ModerationCaseAction.InspectMetadata, cancellationToken);
+            if (!auth.IsAuthorized ||
+                !await HasOptionalReviewerMfaAsync(httpContext.RequestServices, subject, cancellationToken))
+            {
+                return Results.Forbid();
+            }
+
+            return Results.Ok(MapCaseSummary(record));
+        });
+
+        group.MapPost("/{caseId:guid}/assign", async (
+            Guid caseId,
+            AssignReviewerHttpRequest request,
+            HttpContext httpContext,
+            ICurrentUser currentUser,
+            IOnboardingIdentity onboardingIdentity,
+            IAccountRepository accounts,
+            ModerationCaseCoordinationService coordination,
+            CancellationToken cancellationToken) =>
+        {
+            if (VerifiedUserSubject.GetId(httpContext.User) is not { } subject ||
+                !currentUser.IsAuthenticated ||
+                currentUser.UserId != subject ||
+                !onboardingIdentity.IsConfirmedFor(subject))
+            {
+                return Results.Unauthorized();
+            }
+
+            if (caseId == Guid.Empty ||
+                request is null ||
+                request.AssigneeReviewerAccountId == Guid.Empty ||
+                string.IsNullOrWhiteSpace(request.ModuleScope))
+            {
+                return Results.BadRequest(new { error = "invalid_moderation_assign_request" });
+            }
+
+            if (!await HasOptionalReviewerMfaAsync(httpContext.RequestServices, subject, cancellationToken))
+                return Results.Forbid();
+
+            var account = await accounts.FindBySubjectAsync(subject, cancellationToken);
+            if (account is null)
+                return Results.Forbid();
+
+            var result = await coordination.AssignReviewerAsync(
+                account.Id,
+                caseId,
+                request.ModuleScope,
+                request.AssigneeReviewerAccountId,
+                request.ExpectedCaseRevision,
+                request.ExpectedAssignmentRevision,
+                cancellationToken);
+
+            if (result.Succeeded &&
+                !await HasOptionalReviewerMfaAsync(httpContext.RequestServices, subject, cancellationToken))
+            {
+                return Results.Forbid();
+            }
+
+            return result.Succeeded && result.Value is not null
+                ? Results.Ok(MapCaseSummary(result.Value))
+                : result.Outcome == ModerationCaseOutcome.Conflict
+                    ? Results.Conflict(new { error = "moderation_case_conflict" })
+                    : Results.Forbid();
+        });
 
         group.MapPost("/{caseId:guid}/evidence", async (
             Guid caseId,
@@ -78,6 +233,9 @@ public static class ModerationCaseRuntimeExtensions
             if (caseId == Guid.Empty || request is null || string.IsNullOrWhiteSpace(request.ModuleScope))
                 return Results.BadRequest(new { error = "invalid_moderation_case_request" });
 
+            if (!await HasOptionalReviewerMfaAsync(httpContext.RequestServices, subject, cancellationToken))
+                return Results.Forbid();
+
             var account = await accounts.FindBySubjectAsync(subject, cancellationToken);
             if (account is null)
                 return Results.Forbid();
@@ -88,6 +246,15 @@ public static class ModerationCaseRuntimeExtensions
                 request.ModuleScope,
                 request.ExpectedEvidenceRevision,
                 cancellationToken);
+
+            if (result.Succeeded &&
+                (!await HasOptionalReviewerMfaAsync(httpContext.RequestServices, subject, cancellationToken) ||
+                 VerifiedUserSubject.GetId(httpContext.User) != subject ||
+                 !currentUser.IsAuthenticated ||
+                 currentUser.UserId != subject))
+            {
+                return Results.Forbid();
+            }
 
             return result.Succeeded && result.Value is not null
                 ? Results.Ok(new
@@ -130,6 +297,9 @@ public static class ModerationCaseRuntimeExtensions
                 return Results.BadRequest(new { error = "invalid_moderation_decision_request" });
             }
 
+            if (!await HasOptionalReviewerMfaAsync(httpContext.RequestServices, subject, cancellationToken))
+                return Results.Forbid();
+
             var account = await accounts.FindBySubjectAsync(subject, cancellationToken);
             if (account is null)
                 return Results.Forbid();
@@ -162,6 +332,40 @@ public static class ModerationCaseRuntimeExtensions
         return app;
     }
 
+    private static async Task<bool> HasOptionalReviewerMfaAsync(
+        IServiceProvider services,
+        Guid subject,
+        CancellationToken cancellationToken)
+    {
+        var mfa = services.GetService<IAdminCurrentMfaEvidenceReader>();
+        return mfa is null || await mfa.HasCurrentMfaAsync(subject, cancellationToken);
+    }
+
+    private static object MapCaseSummary(ModerationCaseRecord record) => new
+    {
+        caseId = record.Case.CaseId,
+        sourceReportId = record.Case.SourceReportId,
+        moduleScope = record.Case.ModuleScope,
+        state = record.State.ToString(),
+        caseRevision = record.CaseRevision,
+        assignmentRevision = record.AssignmentRevision,
+        evidenceRevision = record.EvidenceRevision,
+        assignedReviewerAccountId = record.AssignedReviewerAccountId,
+        decisionKind = record.DecisionKind?.ToString(),
+        decidedAtUtc = record.DecidedAtUtc
+    };
+
+    public sealed record OpenBoundCaseHttpRequest(
+        Guid CaseId,
+        Guid ReportId,
+        string ModuleScope);
+
+    public sealed record AssignReviewerHttpRequest(
+        string ModuleScope,
+        Guid AssigneeReviewerAccountId,
+        long ExpectedCaseRevision,
+        long ExpectedAssignmentRevision);
+
     public sealed record InspectCaseEvidenceHttpRequest(
         string ModuleScope,
         long ExpectedEvidenceRevision);
@@ -173,6 +377,15 @@ public static class ModerationCaseRuntimeExtensions
         long ExpectedCaseRevision,
         long ExpectedAssignmentRevision,
         long ExpectedEvidenceRevision);
+
+    private sealed class DenyAllModerationReportRepository : IModerationReportRepository
+    {
+        public Task AddAsync(ModerationReport report, CancellationToken cancellationToken = default) =>
+            throw new UnauthorizedAccessException("Moderation report persistence is not enabled.");
+
+        public Task<ModerationReport?> FindByIdAsync(Guid reportId, string moduleScope, CancellationToken cancellationToken = default) =>
+            Task.FromResult<ModerationReport?>(null);
+    }
 
     private sealed record ModerationCaseRuntimeOptions(bool Enabled);
 }
