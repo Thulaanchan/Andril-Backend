@@ -49,7 +49,6 @@ public static class HobbiesFlightPointsRuntimeExtensions
             new FlightPointsRewardProducerService(
                 sp.GetRequiredService<IDbContextFactory<HobbiesMapDbContext>>(),
                 sp.GetRequiredService<IMapSubmissionTransactionAuthorization>(),
-                sp.GetRequiredService<IFlightPointsLedgerRepository>(),
                 sp.GetRequiredService<IGalleryActorContext>(),
                 sp.GetRequiredService<TimeProvider>()));
 

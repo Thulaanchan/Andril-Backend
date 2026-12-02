@@ -20,7 +20,7 @@ defaults:
 
 jobs:
   map-postgres:
-    if: github.event_name == 'push' || (github.event.pull_request.head.repo.full_name == github.repository && (github.event.pull_request.head.ref == 'Member-3' || github.event.pull_request.head.ref == 'Member-5'))
+    if: github.event_name == 'push' || (github.event.pull_request.head.repo.full_name == github.repository && (github.event.pull_request.head.ref == 'Member-3' || github.event.pull_request.head.ref == 'Member-5' || github.event.pull_request.head.ref == 'codex/b05-flight-points'))
     runs-on: ubuntu-24.04
     timeout-minutes: 50
     services:
