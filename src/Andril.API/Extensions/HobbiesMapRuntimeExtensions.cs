@@ -127,13 +127,18 @@ public static class HobbiesMapRuntimeExtensions
                 sp.GetRequiredService<SupabaseMapPrivateMediaStorage>());
             services.AddSingleton<IMapPrivateMediaObjectWriter>(sp =>
                 sp.GetRequiredService<SupabaseMapPrivateMediaStorage>());
+            services.TryAddScoped<IMapOrphanCleanupBatchReconciler>(sp =>
+                new PostgresMapOrphanCleanupBatchReconciler(
+                    sp.GetRequiredService<IDbContextFactory<HobbiesMapDbContext>>(),
+                    sp.GetRequiredService<IMapPrivateMediaObjectWriter>(),
+                    sp.GetRequiredService<TimeProvider>()));
+            services.TryAddScoped<IMapOwnerMediaManagement>(sp =>
+                new PostgresMapOrphanCleanupBatchReconciler(
+                    sp.GetRequiredService<IDbContextFactory<HobbiesMapDbContext>>(),
+                    sp.GetRequiredService<IMapPrivateMediaObjectWriter>(),
+                    sp.GetRequiredService<TimeProvider>()));
             if (configuration.GetValue<bool>("Hobbies:Map:EnableOrphanCleanup"))
             {
-                services.TryAddScoped<IMapOrphanCleanupBatchReconciler>(sp =>
-                    new PostgresMapOrphanCleanupBatchReconciler(
-                        sp.GetRequiredService<IDbContextFactory<HobbiesMapDbContext>>(),
-                        sp.GetRequiredService<IMapPrivateMediaObjectWriter>(),
-                        sp.GetRequiredService<TimeProvider>()));
                 services.AddHostedService<MapOrphanCleanupHostedService>();
             }
             services.AddScoped<IMapPrivateMediaStore>(sp =>
@@ -605,6 +610,86 @@ public static class HobbiesMapRuntimeExtensions
                 });
         })
             .WithName("HobbiesMapCompleteCapturePhotoV1")
+            .Produces(204)
+            .ProducesProblem(400)
+            .ProducesProblem(401)
+            .ProducesProblem(403)
+            .ProducesProblem(503);
+
+        group.MapGet("/contributions/{contributionId:guid}/photos/{mediaId:guid}", (
+            Guid contributionId,
+            Guid mediaId,
+            HttpContext context,
+            HobbiesMapDbContext db,
+            IGalleryActorContext actors) =>
+        {
+            if (contributionId == Guid.Empty || mediaId == Guid.Empty)
+            {
+                context.Response.Headers.CacheControl = "no-store";
+                return Task.FromResult(Results.BadRequest());
+            }
+
+            return HobbiesRuntimeSqlSessionHelper.ExecuteAuthorizedAsync(
+                context, db, actors, commitTransaction: false,
+                async (ownerProfileId, ct) =>
+                {
+                    var mgmt = context.RequestServices.GetService<IMapOwnerMediaManagement>();
+                    if (mgmt is null)
+                    {
+                        return Results.Problem(
+                            statusCode: StatusCodes.Status503ServiceUnavailable,
+                            title: "Map private media storage is not configured.");
+                    }
+
+                    if (Andril.API.Authentication.VerifiedUserSubject.GetId(context.User) is not { } subject)
+                        return Results.Unauthorized();
+
+                    var summary = await mgmt.FindOwnedContributionMediaAsync(subject, ownerProfileId, contributionId, mediaId, ct);
+                    return summary is null ? Results.NotFound() : Results.Ok(summary);
+                });
+        })
+            .WithName("HobbiesMapGetContributionPhotoMetadataV1")
+            .Produces<MapOwnedMediaSummary>(200)
+            .ProducesProblem(400)
+            .ProducesProblem(401)
+            .ProducesProblem(403)
+            .ProducesProblem(404)
+            .ProducesProblem(503);
+
+        group.MapDelete("/capture-sessions/{sessionId:guid}/photos/{mediaId:guid}", (
+            Guid sessionId,
+            Guid mediaId,
+            HttpContext context,
+            HobbiesMapDbContext db,
+            IGalleryActorContext actors) =>
+        {
+            if (sessionId == Guid.Empty || mediaId == Guid.Empty)
+            {
+                context.Response.Headers.CacheControl = "no-store";
+                return Task.FromResult(Results.BadRequest());
+            }
+
+            return HobbiesRuntimeSqlSessionHelper.ExecuteAuthorizedAsync(
+                context, db, actors, commitTransaction: false,
+                async (ownerProfileId, ct) =>
+                {
+                    var mgmt = context.RequestServices.GetService<IMapOwnerMediaManagement>();
+                    if (mgmt is null)
+                    {
+                        return Results.Problem(
+                            statusCode: StatusCodes.Status503ServiceUnavailable,
+                            title: "Map private media storage is not configured.");
+                    }
+
+                    if (Andril.API.Authentication.VerifiedUserSubject.GetId(context.User) is not { } subject)
+                        return Results.Unauthorized();
+
+                    return await mgmt.DeleteUncommittedMediaAsync(subject, ownerProfileId, sessionId, mediaId, ct)
+                        ? Results.NoContent()
+                        : Results.Forbid();
+                });
+        })
+            .WithName("HobbiesMapDeleteUncommittedPhotoV1")
             .Produces(204)
             .ProducesProblem(400)
             .ProducesProblem(401)

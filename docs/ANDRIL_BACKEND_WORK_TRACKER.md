@@ -8,8 +8,8 @@ Repository: `Thulaanchan/Andril-Backend` | Working branch: `Member-5` | Target: 
 
 ## Verified Checkpoint
 
-- **`Develop` HEAD (Batch 03 Closure / Batch 04 Baseline):** `8766106008b06b9c26f74ef4d2c023f049ce5357` (PRs `#838`–`#843` all merged cleanly; `8/8` mandatory PR checks + `5/5` post-merge `Develop` CI workflows passed on every PR).
-- **`PR #843` Verification (Workstream F `B03-T26..T30`):** Commit `1fc9c69` -> merged `8766106008b06b9c26f74ef4d2c023f049ce5357`; `8/8` PR checks (`social-questionnaire-postgres` **271/271** in 3m47s) + `5/5` post-merge CI workflows (`46832407907`, `46832407922`, `46832407846`, `46832407825`, `46832408118`).
+- **`Develop` HEAD (Batch 04 Closure / Batch 05 Baseline):** `25c302f067a307d9cdafc1839c493789b7754844` (PRs `#844`–`#849` all merged cleanly; `8/8` mandatory PR checks + `5/5` post-merge `Develop` CI workflows passed on every PR).
+- **`PR #849` Verification (Workstream F `B04-T26..T30`):** Commit `b0dc14e` -> merged `25c302f067a307d9cdafc1839c493789b7754844`; `8/8` PR checks (`social-questionnaire-postgres` **279/279**, `postgres` **143/143**, `SecurityTests` **2108/2108**, `UnitTests` **7583/7583**, `ArchitectureTests` **43/43**) + `5/5` post-merge `Develop` CI workflows (`46956290873`, `46956290747`, `46956290726`, `46956290651`, `46956290734`).
 - **Batch 03 PRs Summary (`#838`–`#843`):** `#838` (`960c9ba`), `#839` (`1bdf6eb`), `#840` (`697cf27`), `#841` (`7f98d0cd`), `#842` (`e6373eed`), `#843` (`87661060`).
 - **Batch 02 Historical Baseline (`Develop` `d9353f7b3b731c4d8ee7006c0778d52ee27113f4`):** PRs `#833`–`#837` all passed `8/8` PR checks + `5/5` post-merge `Develop` CI workflows.
 - **Preserved External State:** External PR `#827` intentionally remains closed (its unmerged expanded PostgreSQL tests reconciled cleanly via `B04-T01`); `B02-T02` (`Develop` branch protection/ruleset governance) retained; 3 unstaged UTF-8 BOM-only working-tree files (`AdminModulePermissionHandler.cs`, `AdminPermissionHandler.cs`, `ModerationReportSubmissionServiceTests.cs`) excluded from commits.
@@ -148,11 +148,32 @@ Repository: `Thulaanchan/Andril-Backend` | Working branch: `Member-5` | Target: 
 | `B04-T23` | E | Push notifications device-token lifecycle (`20261202100000_NotificationsDeviceTokensPersistence`, `NotificationsRuntimeExtensions`) | Yes | Yes | Yes | Yes | No (needs FCM/APNs keys) | Merged PR `#848` (`d551d6b`); hashed tokens under `FORCE RLS` + `NotificationPushOrchestrationService` |
 | `B04-T24` | E | Calling & streaming readiness (`LiveKitReadinessInspector` + `/health/ready` `checks.communication`) | Yes | Yes | Yes | Yes | No (needs LiveKit creds) | Merged PR `#848` (`d551d6b`); fails closed (`fail_closed_disabled`) without credentials |
 | `B04-T25` | E | Learning AI (500-char limit) & Social Contextual AI provider readiness (`AiProviderReadinessInspector`, `"OpenAiResponses"`) | Yes | Yes | Yes | Yes | No (needs LLM API keys) | Merged PR `#848` (`d551d6b`); hardened `IHttpClientFactory` gated on valid config; zero AI Doc Discovery |
-| `B04-T26` | F | Authoritative full BRD API inventory reconciliation | Yes | Pending PR | Pending CI | Yes | Yes (inventory verified) | Verified counts: `162` prod/config-gated controller/Minimal API ops (`48` controllers + `114` Minimal APIs) + `/health`/`/health/ready`, `35` Controlled QA ops, `42` dormant `[NonController]` ops, `100` contract ops across 6 `contracts/openapi/*` files |
-| `B04-T27` | F | OpenAPI & generated contract schema reconciliation (`M2OpenApiServiceCollectionExtensions`, `contracts/openapi/*`) | Yes | Pending PR | Pending CI | Yes | Yes (contract parity verified) | Dynamic `NotificationsController` OpenAPI description + `WorkstreamFOpenApiAndReadinessTests`; preserves `andril-api.v1.yaml` (`55`) and Social/Groups (`37`) parity |
-| `B04-T28` | F | Integrated cross-module security, isolation, revocation & concurrency suite (`WorkstreamFCrossModuleBatch04PostgresTests`) | Yes | Pending PR | Pending CI | Yes | Yes (PostgreSQL verified) | Verifies 10 DbContexts `HasPendingModelChanges() == false` + 3-module Learning/Hobbies/Social isolation, revocation & concurrent updates on Postgres |
-| `B04-T29` | F | Deployment, migration & `B02-T02` repository governance readiness | Yes | Pending PR | Pending CI | Yes | No (`B02-T02` admin retained) | `/health/ready` checks 6 subsystems cleanly without secrets; `B02-T02` branch protection remains external repo admin |
-| `B04-T30` | F | Comprehensive Batch 04 acceptance, CI parity & completion scoring | Yes | Pending PR | Pending CI | Yes | Yes (Batch 04 closed) | All 30 tasks (`B04-T01..T30`) accounted for with external blockers isolated and Batch 05 proposed separately |
+| `B04-T26` | F | Authoritative full BRD API inventory reconciliation | Yes | Yes | Yes | Yes | Yes (inventory verified) | Merged PR `#849` (`25c302f06`); reconciled 203 verified runtime ops + 35 QA ops + 100 contract ops |
+| `B04-T27` | F | OpenAPI & generated contract schema reconciliation (`M2OpenApiServiceCollectionExtensions`, `contracts/openapi/*`) | Yes | Yes | Yes | Yes | Yes (contract parity verified) | Merged PR `#849` (`25c302f06`); dynamic `NotificationsController` OpenAPI description + `WorkstreamFOpenApiAndReadinessTests` |
+| `B04-T28` | F | Integrated cross-module security, isolation, revocation & concurrency suite (`WorkstreamFCrossModuleBatch04PostgresTests`) | Yes | Yes | Yes | Yes | Yes (PostgreSQL verified) | Merged PR `#849` (`25c302f06`); 10 DbContexts `HasPendingModelChanges() == false` + 3-module Postgres isolation |
+| `B04-T29` | F | Deployment, migration & `B02-T02` repository governance readiness | Yes | Yes | Yes | Yes | No (`B02-T02` admin retained) | Merged PR `#849` (`25c302f06`); `/health/ready` checks 6 subsystems cleanly; `B02-T02` branch ruleset external |
+| `B04-T30` | F | Comprehensive Batch 04 acceptance, CI parity & completion scoring | Yes | Yes | Yes | Yes | Yes (Batch 04 closed) | Merged PR `#849` (`25c302f06`); `8/8` PR checks + `5/5` post-merge `Develop` CI green |
+
+---
+
+## Batch 05 Execution Register (`B05-T01 .. B05-T30` — Final Backend Functional Completion)
+
+| Batch 05 ID | WS | Scope | Impl | Merged | Verified | Config Ready | Prod Operational | Gap Disposition / Evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `B05-T01` | A | Authoritative M1–M6 requirement inventory (`prompts/*`, `docs/*`, codebase) | Yes | Pending | Yes (audit) | N/A | N/A | Reconciled Approved, Pending (`PEND-*`), Removed (Events, AI Doc Discovery), and Superseded scope |
+| `B05-T02` | A | Genuine functional gap identification across M1–M6 & Shared Core | Yes | Pending | Yes (audit) | N/A | N/A | Identified concrete code gaps separated from missing external keys/approvals |
+| `B05-T03` | A | Runtime (203), QA (35), FeatureProvider MVC (38), and dormant (31) route reconciliation | Yes | Pending | Yes (audit) | N/A | N/A | Reconciled `[NonController]` comma-attribute controllers vs permanently dormant actions |
+| `B05-T04` | A | Read-only `Andril-Frontend` (`5e44a995`) & `Andril-Admin` (`c30b762d`) contract reconciliation | Yes | Pending | Yes (audit) | N/A | N/A | Both frontend repos are clean starter scaffolds (0 service/DTO HTTP calls) |
+| `B05-T05` | A | Final Batch 05 functional gap register assigned across Workstreams B–F | Yes | Pending | Yes (audit) | N/A | N/A | Actionable code gaps mapped cleanly to `B05-T06 .. B05-T29` |
+| `B05-T06` | B | Complete 20-track PostgreSQL deployment composition (`DatabaseDeploymentPlan`, `Deploy-AndrilDatabase.ps1`) | Yes | Pending PR | Pending CI | Yes | Yes (under migrator conn) | Executes all 20 EF migration histories + `install-canonical-entitlements.sql` |
+| `B05-T07` | B | Storage functional closure (`GalleryOrphanQueueAndCleanup`, Gallery `/replace`, Map draft photo read/delete) | Yes | Pending PR | Pending CI | Yes | No (needs bucket creds) | Durable `gallery_orphan_queue` (`FORCE RLS`) + `IMapOwnerMediaManagement` |
+| `B05-T08` | B | Licensed photo-processing disposition & `/health/ready` `profilePhotoProcessor` check | Yes | Pending PR | Pending CI | Yes | No (needs SixLabors license) | Fails closed cleanly without retrieving/exposing leaked license keys |
+| `B05-T09` | B | Payment provider closure (native Stripe Event JSON mapping, single replay reserve, `StripeCheckoutSessionBoundary`) | Yes | Pending PR | Pending CI | Yes | No (needs Stripe/Apple/Google creds) | Apple StoreKit 2 & Google Play await store credentials (`PEND-PAY-01`) |
+| `B05-T10` | B | Wallet, subscriptions & entitlements closure (opt-in upgrade/renewal contracts, `SubscriptionExpiryHostedService`, `/gifts/catalog`) | Yes | Pending PR | Pending CI | Yes | No (needs billing secrets) | Coin-clawback policy stays pending (`PEND-FIN-01`) |
+| `B05-T11..T15` | C | Communication (group chat, read/list, Chat/SignalR revocation), notification prefs/producers, LiveKit calling & AI providers | Pending | No | No | - | No | Next Workstream C PR |
+| `B05-T16..T20` | D | Learning/Hobbies/Social journeys, dormant approved routes, `GroupDormancyWorker` authorities & rewards | Pending | No | No | - | No | Workstream D PR |
+| `B05-T21..T25` | E | Admin management routes, mandatory MFA bypass fixes, AI safety intake/audit, rate limits/RLS/governance | Pending | No | No | - | No | Workstream E PR |
+| `B05-T26..T30` | F | Complete OpenAPI parity, integration profile, E2E HTTP+PG acceptance, final regression & Batch 05 handover | Pending | No | No | - | No | Final Batch 05 PR |
 
 ---
 

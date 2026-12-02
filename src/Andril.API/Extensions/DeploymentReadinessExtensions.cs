@@ -75,9 +75,12 @@ public static class DeploymentReadinessExtensions
 
             var storageReport = StorageReadinessInspector.Inspect(configuration);
             var mapVerifierPresent = httpContext.RequestServices.GetService<IMapCaptureStatementVerifier>() is not null;
+            var photoProcessorApproved = httpContext.RequestServices
+                .GetService<Andril.Common.Accounts.Profiles.IProfileImageInspector>()?.IsApprovedAndConfigured == true;
             checks["storage"] = new
             {
                 status = storageReport.AllEnabledReady ? "ready_or_fail_closed" : "attention_required",
+                profilePhotoProcessor = photoProcessorApproved ? "approved_configured" : "fail_closed_unconfigured",
                 mapCaptureAttestation = mapVerifierPresent ? "configured" : "fail_closed_unconfigured",
                 buckets = storageReport.Buckets.Select(b => new { b.BucketName, b.Enabled, b.ReadinessState, b.BlockingReason })
             };
