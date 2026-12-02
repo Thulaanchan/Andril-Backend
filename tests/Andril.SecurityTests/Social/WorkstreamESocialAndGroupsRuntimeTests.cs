@@ -95,20 +95,20 @@ public sealed class WorkstreamESocialAndGroupsRuntimeTests
     [Fact]
     public void SocialMatching_EligibilityProjectionAndGroupsFix_PresentWithCleanModelState()
     {
-        var eligibilityMigration = typeof(SocialDbContext).Assembly
-            .GetType("Andril.Persistence.Migrations.Social.SocialExplicitEligibilityProjection");
+        var eligibilityMigration = typeof(SocialRuntimeDbContext).Assembly
+            .GetType("Andril.Persistence.Migrations.SocialRuntime.SocialExplicitEligibilityProjection");
         Assert.NotNull(eligibilityMigration);
-        Assert.Equal(typeof(SocialDbContext), eligibilityMigration!.GetCustomAttribute<DbContextAttribute>()?.ContextType);
+        Assert.Equal(typeof(SocialRuntimeDbContext), eligibilityMigration!.GetCustomAttribute<DbContextAttribute>()?.ContextType);
 
-        var abuseMigration = typeof(SocialDbContext).Assembly
-            .GetType("Andril.Persistence.Migrations.Social.SocialAbuseReporting");
+        var abuseMigration = typeof(SocialRuntimeDbContext).Assembly
+            .GetType("Andril.Persistence.Migrations.SocialRuntime.SocialAbuseReporting");
         Assert.NotNull(abuseMigration);
-        Assert.Equal(typeof(SocialDbContext), abuseMigration!.GetCustomAttribute<DbContextAttribute>()?.ContextType);
+        Assert.Equal(typeof(SocialRuntimeDbContext), abuseMigration!.GetCustomAttribute<DbContextAttribute>()?.ContextType);
 
-        var contextualMigration = typeof(SocialDbContext).Assembly
-            .GetType("Andril.Persistence.Migrations.Social.SocialContextualAiRuntimeAuthority");
+        var contextualMigration = typeof(SocialRuntimeDbContext).Assembly
+            .GetType("Andril.Persistence.Migrations.SocialRuntime.SocialContextualAiRuntimeAuthority");
         Assert.NotNull(contextualMigration);
-        Assert.Equal(typeof(SocialDbContext), contextualMigration!.GetCustomAttribute<DbContextAttribute>()?.ContextType);
+        Assert.Equal(typeof(SocialRuntimeDbContext), contextualMigration!.GetCustomAttribute<DbContextAttribute>()?.ContextType);
 
         Assert.Equal(
             typeof(GroupsDbContext),

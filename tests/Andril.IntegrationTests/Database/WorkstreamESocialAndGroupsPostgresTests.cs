@@ -53,6 +53,12 @@ public sealed class WorkstreamESocialAndGroupsPostgresTests
         using var socialDb = new SocialDbContext(socialOptions);
         Assert.False(socialDb.Database.HasPendingModelChanges());
 
+        var socialRuntimeOptions = new DbContextOptionsBuilder<SocialRuntimeDbContext>()
+            .UseNpgsql("Host=127.0.0.1;Database=offline_model_check;Username=unused")
+            .Options;
+        using var socialRuntimeDb = new SocialRuntimeDbContext(socialRuntimeOptions);
+        Assert.False(socialRuntimeDb.Database.HasPendingModelChanges());
+
         var groupsOptions = new DbContextOptionsBuilder<GroupsDbContext>()
             .UseNpgsql("Host=127.0.0.1;Database=offline_model_check;Username=unused")
             .Options;
@@ -64,6 +70,7 @@ public sealed class WorkstreamESocialAndGroupsPostgresTests
     public async Task SocialMatching_ExplicitSqlEligibilityProjectionAndPersonalityOptionality_Enforce18PlusOptInAndHomeIndependence()
     {
         await using var store = await SocialLifecycleDatabase.CreateAsync();
+        await MigrateSocialRuntimeAsync(store);
         await SocialMatchingRuntimeCompositionTests.GrantMatchingAsync(store);
         await GrantExplicitEligibilityAsync(store);
 
@@ -130,10 +137,11 @@ public sealed class WorkstreamESocialAndGroupsPostgresTests
         }
 
         // Personality endpoint remains disabled when EnablePersonality=false:
-        using var personalityDisabled = await callerClient.GetAsync("/api/v1/social/personality/status");
+        using var personalityDisabled = await callerClient.GetAsync("/api/v1/social/matching/personality/me");
         Assert.Equal(HttpStatusCode.NotFound, personalityDisabled.StatusCode);
 
         // With EnablePersonality=true, explore STILL works when questionnaire is uncompleted:
+        await GrantPersonalityAsync(store);
         using var personalityHost = new SocialHttpHost(
             store,
             explicitEligibility: true,
@@ -151,6 +159,7 @@ public sealed class WorkstreamESocialAndGroupsPostgresTests
     public async Task SocialAbuseReporting_EnforcesRestrictedRoleOwnershipAndCrossAccountIsolation()
     {
         await using var store = await SocialLifecycleDatabase.CreateAsync();
+        await MigrateSocialRuntimeAsync(store);
         await SocialMatchingRuntimeCompositionTests.GrantMatchingAsync(store);
         await GrantAbuseReportingAsync(store);
 
@@ -283,6 +292,7 @@ public sealed class WorkstreamESocialAndGroupsPostgresTests
     public async Task SocialContextualAi_ConsentOfferAllowWithdrawAndFailClosedDispatch_EnforceModuleEpochAndAdultOptIn()
     {
         await using var store = await SocialLifecycleDatabase.CreateAsync();
+        await MigrateSocialRuntimeAsync(store);
         await SocialMatchingRuntimeCompositionTests.GrantMatchingAsync(store);
         await GrantContextualAiAsync(store);
 
@@ -398,24 +408,13 @@ public sealed class WorkstreamESocialAndGroupsPostgresTests
 
     private static async Task<SocialLifecycleDatabase.Actor> CreateSocialActorAsync(SocialLifecycleDatabase store, bool adult)
     {
-        var subject = Guid.NewGuid();
-        var account = Guid.NewGuid();
-        var profile = Guid.NewGuid();
-        var dob = adult ? new DateOnly(1992, 5, 1) : new DateOnly(2014, 5, 1);
+        var actor = await QuestionnaireHarness.SeedAsync(store, active: true, minor: !adult, module: "social");
         await using var db = store.Database.OpenAccounts();
         await db.Database.ExecuteSqlInterpolatedAsync($"""
-            INSERT INTO andril_identity.accounts(id, supabase_user_id, email, created_at_utc, updated_at_utc)
-            VALUES ({account}, {subject}, {$"actor-{account:N}@example.invalid"}, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);
-            INSERT INTO andril_identity.account_demographics(account_id, date_of_birth, gender, created_at_utc, updated_at_utc)
-            VALUES ({account}, {dob}, 'female', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);
-            INSERT INTO andril_identity.account_starter_memberships(id, account_id, module, social_opt_in_at_utc, created_at_utc)
-            VALUES ({Guid.NewGuid()}, {account}, 'social', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);
-            INSERT INTO andril_identity.private_module_profiles(id, account_id, module, display_name, visibility, created_at_utc)
-            VALUES ({profile}, {account}, 'social', {$"user_{profile:N}".Substring(0, 18)}, 'private', CURRENT_TIMESTAMP);
-            INSERT INTO andril_identity.account_module_lifecycles(account_id, module, state, revision, state_changed_at_utc)
-            VALUES ({account}, 'social', 'active', 1, CURRENT_TIMESTAMP);
+            UPDATE andril_identity.account_demographics SET gender = 'female' WHERE account_id = {actor.Account};
+            UPDATE andril_identity.private_module_profiles SET display_name = {"Social-" + actor.Profile.ToString("N")[..8]} WHERE id = {actor.Profile};
             """);
-        return new SocialLifecycleDatabase.Actor(subject, account, profile);
+        return actor;
     }
 
     private static async Task SetMatchingPreferencesAndLocationAsync(HttpClient client)
@@ -427,11 +426,11 @@ public sealed class WorkstreamESocialAndGroupsPostgresTests
             maxAge = 45,
             minDistanceKm = 0,
             maxDistanceKm = 50,
-            showMe = "everyone",
-            languages = new[] { "en" },
-            connectionGoals = new[] { "friendship" }
+            showMe = "All",
+            languages = new[] { "Tamil" },
+            connectionGoals = new[] { "Friendship" }
         });
-        Assert.Equal(HttpStatusCode.OK, pref.StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, pref.StatusCode);
 
         using var loc = await client.PutAsJsonAsync("/api/v1/social/location", new
         {
@@ -439,7 +438,16 @@ public sealed class WorkstreamESocialAndGroupsPostgresTests
             longitude = 79.861200m,
             consent = true
         });
-        Assert.Equal(HttpStatusCode.OK, loc.StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, loc.StatusCode);
+    }
+
+    private static async Task MigrateSocialRuntimeAsync(SocialLifecycleDatabase store)
+    {
+        var options = new DbContextOptionsBuilder<SocialRuntimeDbContext>()
+            .UseNpgsql(store.Database.ConnectionString)
+            .Options;
+        await using var runtimeDb = new SocialRuntimeDbContext(options);
+        await runtimeDb.Database.MigrateAsync();
     }
 
     private static async Task GrantExplicitEligibilityAsync(SocialLifecycleDatabase store)
@@ -477,13 +485,26 @@ public sealed class WorkstreamESocialAndGroupsPostgresTests
             """);
     }
 
+    private static async Task GrantPersonalityAsync(SocialLifecycleDatabase store)
+    {
+        await using var db = store.Database.Open();
+        using var cmd = new NpgsqlCommandBuilder();
+        var role = cmd.QuoteIdentifier(store.Role);
+        await db.Database.ExecuteSqlRawAsync($"""
+            GRANT EXECUTE ON FUNCTION
+                andril_social.read_social_matching_personality(uuid, uuid, integer),
+                andril_social.set_social_archetype_confirmation(uuid, uuid, integer, integer, integer),
+                andril_social.set_social_personality_preferences(uuid, text, text, text) TO {role};
+            """);
+    }
+
     private static HttpClient ClientFor(WebApplicationFactory<Program> factory, SocialLifecycleDatabase.Actor actor, Guid? sessionId = null)
     {
-        var client = factory.CreateClient();
-        var tokenPayload = JsonSerializer.Serialize(new { sub = actor.Subject, sid = sessionId ?? Guid.NewGuid() });
+        var client = factory.CreateClient(new WebApplicationFactoryClientOptions { BaseAddress = new Uri("https://localhost") });
+        var sid = sessionId ?? Guid.NewGuid();
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue(
-            "MatchingFixture",
-            Convert.ToBase64String(Encoding.UTF8.GetBytes(tokenPayload)));
+            "Bearer",
+            $"confirmed-{actor.Subject}:{sid:D}");
         return client;
     }
 
@@ -532,9 +553,21 @@ public sealed class WorkstreamESocialAndGroupsPostgresTests
                     options.DefaultForbidScheme = scheme;
                 }).AddScheme<AuthenticationSchemeOptions, SessionAwareFixtureAuth>(scheme, _ => { });
                 services.RemoveAll<ISupabaseUserVerifier>();
-                services.AddSingleton<ISupabaseUserVerifier, QuestionnaireHarness.FixtureConfirmation>();
+                services.AddSingleton<ISupabaseUserVerifier, SessionAwareUserVerifier>();
                 services.AddSingleton<IStartupFilter, QuestionnaireHarness.Loopback>();
             });
+        }
+    }
+
+    private sealed class SessionAwareUserVerifier : ISupabaseUserVerifier
+    {
+        public Task<SupabaseUserVerification> VerifyAsync(Guid subject, string accessToken, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return Task.FromResult(
+                accessToken.StartsWith($"confirmed-{subject}:", StringComparison.Ordinal)
+                    ? SupabaseUserVerification.Confirmed
+                    : SupabaseUserVerification.Unauthorized);
         }
     }
 
@@ -546,18 +579,19 @@ public sealed class WorkstreamESocialAndGroupsPostgresTests
     {
         protected override Task<AuthenticateResult> HandleAuthenticateAsync()
         {
-            if (!Request.Headers.Authorization.ToString().StartsWith("MatchingFixture ", StringComparison.Ordinal))
+            var header = Request.Headers.Authorization.ToString();
+            if (!header.StartsWith("Bearer confirmed-", StringComparison.Ordinal))
                 return Task.FromResult(AuthenticateResult.NoResult());
-            var raw = Request.Headers.Authorization.ToString()["MatchingFixture ".Length..].Trim();
-            using var doc = JsonDocument.Parse(Convert.FromBase64String(raw));
-            var sub = doc.RootElement.GetProperty("sub").GetString()!;
-            var sid = doc.RootElement.GetProperty("sid").GetString()!;
+            var payload = header["Bearer confirmed-".Length..].Trim();
+            var parts = payload.Split(':', 2);
+            if (parts.Length != 2 || !Guid.TryParse(parts[0], out var sub) || !Guid.TryParse(parts[1], out var sid))
+                return Task.FromResult(AuthenticateResult.Fail("Invalid fixture bearer token."));
             var claims = new[]
             {
-                new System.Security.Claims.Claim("sub", sub),
+                new System.Security.Claims.Claim("sub", sub.ToString("D")),
                 new System.Security.Claims.Claim("role", "authenticated"),
                 new System.Security.Claims.Claim("is_anonymous", "false"),
-                new System.Security.Claims.Claim("session_id", sid)
+                new System.Security.Claims.Claim("session_id", sid.ToString("D"))
             };
             var principal = new System.Security.Claims.ClaimsPrincipal(
                 new System.Security.Claims.ClaimsIdentity(claims, "MatchingFixture"));

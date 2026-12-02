@@ -1,16 +1,20 @@
 using Andril.Persistence.DbContexts;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Migrations;
 
 #nullable disable
 
-namespace Andril.Persistence.Migrations.Social;
+namespace Andril.Persistence.Migrations.SocialRuntime;
 
 // SQL-only, model-neutral persisted Social abuse reporting table, FORCE RLS, and SECURITY DEFINER authority.
-[DbContext(typeof(SocialDbContext))]
+[DbContext(typeof(SocialRuntimeDbContext))]
 [Migration("20261202040100_SocialAbuseReporting")]
 public partial class SocialAbuseReporting : Migration
 {
+    protected override void BuildTargetModel(ModelBuilder modelBuilder) =>
+        modelBuilder.HasDefaultSchema("andril_social");
+
     protected override void Up(MigrationBuilder migrationBuilder)
     {
         migrationBuilder.Sql("""

@@ -1,16 +1,20 @@
 using Andril.Persistence.DbContexts;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Migrations;
 
 #nullable disable
 
-namespace Andril.Persistence.Migrations.Social;
+namespace Andril.Persistence.Migrations.SocialRuntime;
 
 // SQL-only, model-neutral explicit SQL eligibility projection for Social matching.
-[DbContext(typeof(SocialDbContext))]
+[DbContext(typeof(SocialRuntimeDbContext))]
 [Migration("20261202040000_SocialExplicitEligibilityProjection")]
 public partial class SocialExplicitEligibilityProjection : Migration
 {
+    protected override void BuildTargetModel(ModelBuilder modelBuilder) =>
+        modelBuilder.HasDefaultSchema("andril_social");
+
     protected override void Up(MigrationBuilder migrationBuilder)
     {
         migrationBuilder.Sql("""
@@ -26,7 +30,7 @@ public partial class SocialExplicitEligibilityProjection : Migration
                     is_caller_blocked_by_candidate boolean)
                 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog AS $$
                 SELECT evidence.profile_id,
-                    (starter.id IS NOT NULL) AS is_opted_in,
+                    (starter.account_id IS NOT NULL) AS is_opted_in,
                     (lifecycle.state = 'active') AS is_active,
                     EXISTS (
                         SELECT 1 FROM andril_social.social_profile_blocks b

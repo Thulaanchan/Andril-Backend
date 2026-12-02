@@ -1,16 +1,20 @@
 using Andril.Persistence.DbContexts;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Migrations;
 
 #nullable disable
 
-namespace Andril.Persistence.Migrations.Social;
+namespace Andril.Persistence.Migrations.SocialRuntime;
 
 // SQL-only, model-neutral Social Contextual AI runtime actor eligibility & module epoch reader.
-[DbContext(typeof(SocialDbContext))]
+[DbContext(typeof(SocialRuntimeDbContext))]
 [Migration("20261202040300_SocialContextualAiRuntimeAuthority")]
 public partial class SocialContextualAiRuntimeAuthority : Migration
 {
+    protected override void BuildTargetModel(ModelBuilder modelBuilder) =>
+        modelBuilder.HasDefaultSchema("andril_social");
+
     protected override void Up(MigrationBuilder migrationBuilder)
     {
         migrationBuilder.Sql("""
@@ -29,7 +33,7 @@ public partial class SocialContextualAiRuntimeAuthority : Migration
                     p.id,
                     e.epoch,
                     (d.date_of_birth <= (timezone('UTC', statement_timestamp())::date - interval '18 years')),
-                    (s.id IS NOT NULL),
+                    (s.account_id IS NOT NULL),
                     (l.state = 'active'),
                     EXISTS (
                         SELECT 1 FROM andril_social.social_profile_restrictions r
