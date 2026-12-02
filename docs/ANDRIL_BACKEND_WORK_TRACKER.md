@@ -101,16 +101,16 @@ Repository: `Thulaanchan/Andril-Backend` | Working branch: `Member-5` | Target: 
 | `B03-T13` | C | Mentorship, Circles & Pacts via Shared Groups integration (`GroupKind.Circle` / bindings) | Yes | Yes | Yes | Merged PR `#840` (`697cf27`); `LearningCircleActivityPersistence` + RLS Shared Group bridge |
 | `B03-T14` | C | Learning development tools (CV, Portfolio, Diary, Imports) parity | Yes | Yes | Yes | Merged PR `#840` (`697cf27`); CV, structured sections, PDF, Portfolio, Diary & Imports verified |
 | `B03-T15` | C | Learning AI (500-char limit for Free & Premium) & XP read/award boundary | Yes | Yes | Yes | Merged PR `#840` (`697cf27`); `LearningAiRuntimeExtensions` + 500-char cap + fail-closed LLM |
-| `B03-T16` | D | Hobbies preferences domain, persistence, RLS & API | Yes | In Progress | Pending CI | `HobbiesPreferences`, `HobbiesCommunityDbContext`, FORCE RLS & `/api/v1/hobbies/preferences` |
-| `B03-T17` | D | Hobbies people discovery & connections (excluding Events) | Yes | In Progress | Pending CI | `discover_hobby_people`, `hobby_connections` & `/api/v1/hobbies/people` + `/connections` |
-| `B03-T18` | D | Hobbies Clubs runtime enforcing C04 completion & zero Event features | Yes | In Progress | Pending CI | `AddVerifiedHobbiesClubs`, `HobbiesClubC04Options` in `GroupActorContext`/`GroupsPostgresScope` |
-| `B03-T19` | D | Map discovery visibility & contribution moderation lifecycle wiring | Yes | In Progress | Pending CI | `PostgresMapAttractionDiscoveryVisibilityReader` & M6-backed Map moderation/lifecycle runtime |
-| `B03-T20` | D | Flight Points producer & ledger endpoints strictly separate from XP & Coins | Yes | In Progress | Pending CI | `FlightPointsRewardProducerService` (+5/+10) & `/api/v1/hobbies/flight-points/*` |
-| `B03-T21` | E | Dating eligibility/discovery (`social`, 18+, explicit opt-in) runtime verification | Pending | No | No | Explicit SQL eligibility projection |
-| `B03-T22` | E | Personality Smart Matching optionality & config/runtime parity | Pending | No | No | Home stays independent of questionnaire |
-| `B03-T23` | E | Likes, matches, unmatch, block & Social abuse reporting runtime | Pending | No | No | Connects `ModerationReportSubmissionService` cleanly |
-| `B03-T24` | E | Shared Groups runtime & lifecycle/dormancy completeness | Pending | No | No | Preserves existing contracts & holds |
-| `B03-T25` | E | Contextual AI consent/revocation readiness (confirming zero AI Document Discovery) | Pending | No | No | Fails closed without live LLM dispatch grant |
+| `B03-T16` | D | Hobbies preferences domain, persistence, RLS & API | Yes | Yes | Yes | Merged PR `#841` (`7f98d0c`); `HobbiesPreferences`, `HobbiesCommunityDbContext`, FORCE RLS & `/api/v1/hobbies/preferences` |
+| `B03-T17` | D | Hobbies people discovery & connections (excluding Events) | Yes | Yes | Yes | Merged PR `#841` (`7f98d0c`); `discover_hobby_people`, `hobby_connections` & `/api/v1/hobbies/people` + `/connections` |
+| `B03-T18` | D | Hobbies Clubs runtime enforcing C04 completion & zero Event features | Yes | Yes | Yes | Merged PR `#841` (`7f98d0c`); `AddVerifiedHobbiesClubs`, `HobbiesClubC04Options` in `GroupActorContext`/`GroupsPostgresScope` |
+| `B03-T19` | D | Map discovery visibility & contribution moderation lifecycle wiring | Yes | Yes | Yes | Merged PR `#841` (`7f98d0c`); `PostgresMapAttractionDiscoveryVisibilityReader` & M6-backed Map moderation/lifecycle runtime |
+| `B03-T20` | D | Flight Points producer & ledger endpoints strictly separate from XP & Coins | Yes | Yes | Yes | Merged PR `#841` (`7f98d0c`); `FlightPointsRewardProducerService` (+5/+10) & `/api/v1/hobbies/flight-points/*` |
+| `B03-T21` | E | Dating eligibility/discovery (`social`, 18+, explicit opt-in) runtime verification | Yes | In Progress | Pending CI | `SocialExplicitEligibilityProjection` + `PostgresSocialMatchingEvidenceReader`/`Provider` |
+| `B03-T22` | E | Personality Smart Matching optionality & config/runtime parity | Yes | In Progress | Pending CI | `EnablePersonality` optionality verified; Home stays independent of questionnaire |
+| `B03-T23` | E | Likes, matches, unmatch, block & Social abuse reporting runtime | Yes | In Progress | Pending CI | `SocialAbuseReporting`, `PostgresSocialAbuseReportRepository`, `/api/v1/social/safety/reports` |
+| `B03-T24` | E | Shared Groups runtime & lifecycle/dormancy completeness | Yes | In Progress | Pending CI | `FixLearningApplicantProfileEvidence` (`FORCE RLS` host review) + deletion hold preserved |
+| `B03-T25` | E | Contextual AI consent/revocation readiness (confirming zero AI Document Discovery) | Yes | In Progress | Pending CI | `SocialContextualAiRuntimeExtensions` + `PostgresSocialConsentTransactionAuthority`; fail-closed dispatch |
 | `B03-T26` | F | Persistent Chat runtime wiring behind verified opt-in & authorization | Pending | No | No | Preserves RLS & participant bounds |
 | `B03-T27` | F | MoodTone validation & realtime SignalR hub composition | Pending | No | No | Unapproved Social MoodTone remains fail-closed |
 | `B03-T28` | F | Notifications runtime PostgreSQL repository & fail-closed push dispatch | Pending | No | No | Keeps FCM/APNs fail-closed when unconfigured |
