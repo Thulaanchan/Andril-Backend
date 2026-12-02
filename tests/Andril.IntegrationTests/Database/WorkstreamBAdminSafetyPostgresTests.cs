@@ -70,6 +70,15 @@ public sealed class WorkstreamBAdminSafetyPostgresTests
                 GRANT EXECUTE ON FUNCTION andril_moderation.decide_ai_safety_flag(uuid, uuid, text, uuid, text, timestamptz) TO "{roleName}";
                 GRANT SELECT ON andril_moderation.ai_safety_flags TO "{roleName}";
 
+                -- Ensure active owner states for canonical standing & admin_permission_current checks:
+                INSERT INTO andril_identity.account_owner_states(account_id, state, revision, changed_at_utc)
+                VALUES
+                    (@opAcc, 'Active', 1, @now),
+                    (@tgtAcc, 'Active', 1, @now),
+                    (@ordAcc, 'Active', 1, @now),
+                    (@revAcc, 'Active', 1, @now)
+                ON CONFLICT (account_id) DO NOTHING;
+
                 -- Grant users.standing.read to operatorActor only:
                 INSERT INTO andril_identity.admin_permission_grants(
                     subject_id, permission, module_scope, active, revision, granted_at_utc, expires_at_utc, revoked_at_utc)
@@ -93,7 +102,9 @@ public sealed class WorkstreamBAdminSafetyPostgresTests
                     @flagId, @tgtAcc, @convId, @msgId, 'social', 1, 'SHA256:DIGEST',
                     @evRev, true, true, true, true, true, 'PendingHumanReview', @now);
                 """, owner);
+            cmd.Parameters.AddWithValue("opAcc", operatorActor.Account);
             cmd.Parameters.AddWithValue("opSub", operatorActor.Subject);
+            cmd.Parameters.AddWithValue("ordAcc", ordinaryAdmin.Account);
             cmd.Parameters.AddWithValue("ordSub", ordinaryAdmin.Subject);
             cmd.Parameters.AddWithValue("revAcc", humanReviewer.Account);
             cmd.Parameters.AddWithValue("revGrantRev", Guid.NewGuid());
