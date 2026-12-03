@@ -164,14 +164,18 @@ public sealed class FlightPointsGrantAtomicityPostgresTests
         await using var conn = new NpgsqlConnection(connectionString);
         await conn.OpenAsync();
         var sessionId = Guid.NewGuid();
+        var mediaId = Guid.NewGuid();
+        var decisionId = Guid.NewGuid();
+        var reviewerId = Guid.NewGuid();
+        var now = DateTimeOffset.UtcNow;
         await using var cmd = new NpgsqlCommand("""
             INSERT INTO andril_hobbies.map_attractions(attraction_id, name, latitude, longitude)
             VALUES (@attr, 'Attraction', 7.0, 80.0)
             ON CONFLICT (attraction_id) DO NOTHING;
 
             INSERT INTO andril_hobbies.map_contribution_capture_sessions(
-                capture_session_id, owner_hobbies_module_profile_id, attraction_id, started_at_utc, completed_at_utc)
-            VALUES (@sess, @owner, @attr, CURRENT_TIMESTAMP - interval '2 minutes', CURRENT_TIMESTAMP - interval '1 minute');
+                session_id, owner_hobbies_module_profile_id, attraction_id, started_at_utc, completed_at_utc)
+            VALUES (@sess, @owner, @attr, @started, @completed);
 
             INSERT INTO andril_hobbies.map_contributions(
                 contribution_id, attraction_id, owner_hobbies_module_profile_id, capture_session_id,
@@ -179,13 +183,38 @@ public sealed class FlightPointsGrantAtomicityPostgresTests
             VALUES (
                 @contrib, @attr, @owner, @sess,
                 '{"latitude":7.0,"longitude":80.0,"accuracyMeters":10.0,"capturedAtUtc":"2026-12-01T00:00:00Z"}'::jsonb,
-                @key, 'Approved photo', 2, CURRENT_TIMESTAMP);
+                @key, 'Approved photo', 1, @now);
+
+            INSERT INTO andril_hobbies.map_private_media(
+                media_id, subject_id, profile_id, attraction_id, session_id, capture_challenge,
+                reserved_at, upload_expires_at, private_reference, version, sha256, captured_at, finalized_at)
+            VALUES (
+                @media, @reviewer, @owner, @attr, @sess, @challenge,
+                @started, @expires, @key, 'v1', @sha, @completed, @now);
+
+            INSERT INTO andril_hobbies.map_moderation_receipts(
+                decision_id, contribution_id, attraction_id, profile_id, session_id,
+                reviewer_subject, action, expected_revision, revision, decided_at, media_id)
+            VALUES (
+                @decision, @contrib, @attr, @owner, @sess,
+                @reviewer, 1, 0, 1, @now, @media);
+
+            INSERT INTO andril_hobbies.map_moderation_audit(decision_id) VALUES (@decision);
             """, conn);
         cmd.Parameters.AddWithValue("attr", attraction);
         cmd.Parameters.AddWithValue("owner", owner);
         cmd.Parameters.AddWithValue("sess", sessionId);
         cmd.Parameters.AddWithValue("contrib", contribution);
         cmd.Parameters.AddWithValue("key", $"hobbies/map/{owner:N}/{sessionId:N}.jpg");
+        cmd.Parameters.AddWithValue("media", mediaId);
+        cmd.Parameters.AddWithValue("decision", decisionId);
+        cmd.Parameters.AddWithValue("reviewer", reviewerId);
+        cmd.Parameters.AddWithValue("challenge", Guid.NewGuid().ToString());
+        cmd.Parameters.AddWithValue("sha", new string('A', 64));
+        cmd.Parameters.AddWithValue("started", now.AddMinutes(-2));
+        cmd.Parameters.AddWithValue("completed", now.AddMinutes(-1));
+        cmd.Parameters.AddWithValue("expires", now.AddMinutes(5));
+        cmd.Parameters.AddWithValue("now", now);
         await cmd.ExecuteNonQueryAsync();
     }
 

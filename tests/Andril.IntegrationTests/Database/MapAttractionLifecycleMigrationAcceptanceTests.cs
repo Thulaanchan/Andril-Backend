@@ -77,7 +77,7 @@ public sealed partial class MapAttractionLifecycleMigrationAcceptanceTests
         {
             await using var map = CreateContext(connectionString);
             await map.Database.MigrateAsync();
-            Assert.Equal(new[] { InitialMap, UniqueSession, Lifecycle, PrivateMedia, Moderation, SecurityHardening },
+            Assert.Equal(new[] { InitialMap, UniqueSession, Lifecycle, PrivateMedia, Moderation, SecurityHardening, "20261203030000_FlightPointsGrantUniqueness" },
                 await map.Database.GetAppliedMigrationsAsync());
             await AssertCatalogIntegrityAsync(map);
             Assert.Equal(0L, await ScalarAsync(map,
@@ -90,7 +90,7 @@ public sealed partial class MapAttractionLifecycleMigrationAcceptanceTests
             Assert.Equal(3, galleryMigrations.Length);
             await gallery.Database.MigrateAsync();
             Assert.Equal(galleryMigrations, await gallery.Database.GetAppliedMigrationsAsync());
-            Assert.Equal(new[] { InitialMap, UniqueSession, Lifecycle, PrivateMedia, Moderation, SecurityHardening },
+            Assert.Equal(new[] { InitialMap, UniqueSession, Lifecycle, PrivateMedia, Moderation, SecurityHardening, "20261203030000_FlightPointsGrantUniqueness" },
                 await map.Database.GetAppliedMigrationsAsync());
         });
 
