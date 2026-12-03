@@ -2175,3 +2175,176 @@ paths:
       responses:
         '200':
           description: Reference M2 plans returned cleanly (does not grant entitlement).
+  /health/ready:
+    get:
+      summary: Deployment readiness check without secret disclosure
+      operationId: systemHealthReadyGet
+      security: []
+      responses:
+        '200':
+          description: Subsystem readiness report.
+        '503':
+          description: One or more mandatory subsystems unconfigured or unavailable.
+  /api/v1/admin/access-control/grants:
+    post:
+      summary: Grant approved scoped admin permission with mandatory current-session MFA
+      operationId: adminAccessControlGrantCreate
+      responses:
+        '200':
+          description: Grant applied or replayed cleanly.
+        '403':
+          description: Unauthorized, missing MFA, or unapproved permission.
+        '409':
+          description: Grant request conflict.
+  /api/v1/admin/access-control/revocations:
+    post:
+      summary: Revoke scoped admin permission with mandatory current-session MFA
+      operationId: adminAccessControlGrantRevoke
+      responses:
+        '200':
+          description: Revocation applied or replayed cleanly.
+        '403':
+          description: Unauthorized or missing MFA.
+  /api/v1/admin/access-control/me/permissions:
+    get:
+      summary: Check caller's approved admin permission within scope
+      operationId: adminAccessControlMePermissionGet
+      responses:
+        '200':
+          description: Permission evaluation result.
+  /api/v1/admin/access-control/audit:
+    get:
+      summary: List bounded admin grant/revocation audit trail
+      operationId: adminAccessControlAuditList
+      responses:
+        '200':
+          description: Audit entries returned cleanly.
+  /api/v1/admin/users/{accountId}/standing:
+    get:
+      summary: Read user account and module standing for Angular Admin
+      operationId: adminUserStandingGet
+      parameters:
+        - name: accountId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: User standing returned cleanly.
+        '404':
+          description: Account not found.
+  /api/v1/admin/system/health:
+    get:
+      summary: Authenticated admin system health summary
+      operationId: adminSystemHealthGet
+      responses:
+        '200':
+          description: Admin system health returned cleanly.
+  /api/v1/admin/ai-safety/flags:
+    get:
+      summary: List minimized pending AI safety flags for authorized human review
+      operationId: adminAiSafetyPendingFlagsList
+      parameters:
+        - name: moduleScope
+          in: query
+          required: true
+          schema:
+            type: string
+            enum: [learning, hobbies, social]
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+      responses:
+        '200':
+          description: Minimized pending flag summaries returned cleanly.
+        '403':
+          description: Missing MFA or reviewer authorization.
+  /api/v1/admin/ai-safety/flags/{flagId}/decisions:
+    post:
+      summary: Record human reviewer decision on an AI safety flag
+      operationId: adminAiSafetyFlagDecisionCreate
+      parameters:
+        - name: flagId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Decision recorded cleanly.
+        '403':
+          description: Missing MFA or reviewer authorization.
+        '409':
+          description: Flag already decided or revision conflict.
+  /api/v1/moderation/cases:
+    post:
+      summary: Open bound moderation case with mandatory reviewer MFA
+      operationId: moderationCaseOpen
+      responses:
+        '200':
+          description: Moderation case opened cleanly.
+        '403':
+          description: Missing MFA or reviewer authorization.
+  /api/v1/moderation/cases/{caseId}:
+    get:
+      summary: Inspect moderation case metadata with mandatory reviewer MFA
+      operationId: moderationCaseGet
+      parameters:
+        - name: caseId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Case summary returned cleanly.
+        '403':
+          description: Missing MFA or reviewer authorization.
+  /api/v1/moderation/cases/{caseId}/assign:
+    post:
+      summary: Assign moderation case reviewer with mandatory MFA
+      operationId: moderationCaseAssign
+      parameters:
+        - name: caseId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Reviewer assigned cleanly.
+  /api/v1/moderation/cases/{caseId}/evidence:
+    post:
+      summary: Inspect minimized moderation case evidence with mandatory MFA
+      operationId: moderationCaseEvidenceInspect
+      parameters:
+        - name: caseId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Minimized evidence returned cleanly.
+  /api/v1/moderation/cases/{caseId}/decisions:
+    post:
+      summary: Record moderation case decision with mandatory MFA
+      operationId: moderationCaseDecisionCreate
+      parameters:
+        - name: caseId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Decision recorded cleanly.

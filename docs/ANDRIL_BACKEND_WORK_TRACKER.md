@@ -262,3 +262,20 @@ Repository: `Thulaanchan/Andril-Backend` | Working branch: `Member-5` | Target: 
   - `GET /api/v1/onboarding/modules/{module}/admission` (`module` in `learning|hobbies|social`) -> `ModuleHomeAdmissionResponse` (`module`, `admitted`, `onboardingComplete`, `moduleHomeAuthorized`, `nextStep`, `blockingDependency`)
 - **Authorization Rules:** All responses `Cache-Control: no-store`, JWT + confirmed email + active `account_owner_states` + active `account_module_lifecycles` + module prerequisites + canonical profile + module evidence (`Learning`: persisted skill+goal against active published catalogue; `Hobbies`: C04 profile without requiring Gallery/Map/Club/FlightPoints; `Social`: 18+ opt-in without requiring questionnaire). No internal `accountId`/`profileId` exposed in response payloads.
 - **Required Frontend Notes (documented without modifying frontend source):** Remove client-side hardcoding expecting `moduleHomeAuthorized === false`; handle `nextStep` values `activate_module`, `reactivate_module`, `create_private_profile`, `complete_module_setup`, `onboarding_complete`, `account_restricted`; read `/api/v1/onboarding/modules/{module}/admission` for per-module entry verification rather than caching local flags.
+
+---
+
+## Batch 05 Workstreams C–F Completion & Handover (`B05-T11..T30`)
+
+- **Branch Cleanup (Verified):** Closed discontinued Codex PRs `#851`–`#854` unmerged after preserving unique evidence outside the repository; deleted all 15 temporary remote branches so only the 8 permanent branches remain (`main`, `Develop`, `Member-1`..`Member-6`).
+- **Workstream C (`B05-T11..T15` — PR `#855` merged at `f30a243f135e018c99a03e6512cf387e53b0ab43`):**
+  - Persistent private/group chat, receipts, MoodTone/SignalR/presence, notification preferences & FCM/APNs fail-closed transport, LiveKit calling token issuance & revocation, and Learning/Social contextual AI (`500`-char limit enforced).
+- **Workstream D (`B05-T16..T20` — PR `#856` merged at `b644a1c`):**
+  - Atomic single-transaction Flight Points rewards & First Explorer election (`20261203030000_FlightPointsGrantUniqueness`, `HobbiesMapDbContext` 7 migrations), `PostgresGroupMessageActivityAuthority` (`IGroupMessageActivityAuthority` + `IGroupArchivalActivityFence`) over `andril_chat`, and `PostgresGroupLifecycleTransactionAuthority` preserving permanent deletion holds.
+- **Workstream E (`B05-T21..T25` — PR `#857` merged at `d93cf03`):**
+  - Fail-closed mandatory current-session MFA across `BridgeAdminProviderSessionValidator`, `SupabaseCurrentMfaEvidenceReader` (including post-upstream session revalidation), `AdminPermissionBackedLearningCatalogueCurationAuthority`, `AdminAiSafetyRuntimeExtensions`, and `ModerationCaseRuntimeExtensions`.
+  - Added minimized AI safety pending queue endpoint `GET /api/v1/admin/ai-safety/flags` backed by `PostgresAiSafetyReviewGateway.ListPendingFlagsAsync` with `authorize_reviewer` and MFA enforcement.
+- **Workstream F (`B05-T26..T30`):**
+  - Updated `contracts/openapi/andril-api.v1.yaml` to 86 operations (131 total across all 6 contracts) covering Admin Access Control, Users Standing, System Health, AI Safety Review, Moderation Cases, and `/health/ready`.
+  - Operational & External Integrations Register: Supabase Auth/Storage, PostgreSQL 17.12, LiveKit RTC, FCM/APNs Push, OpenAI Responses, and Mapbox (Flutter client-side rendering/tokens; server stores/validates attraction coordinates & evidence) all remain strictly fail-closed when credentials are absent in non-production.
+  - External Governance/Infra Pending Outside Code: `B02-T02` GitHub branch protection ruleset on `Develop`/`main` and production provider credentials/secrets provisioning.
