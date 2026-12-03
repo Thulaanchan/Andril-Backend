@@ -1,6 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk.Web">
   <PropertyGroup>
     <AssemblyName>Andril.API</AssemblyName>
+    <UserSecretsId>andril-backend-api-dev</UserSecretsId>
   </PropertyGroup>
   <PropertyGroup Condition="'$(SixLaborsLicenseFile)' != '' or '$(SixLaborsLicenseKey)' != ''">
     <DefineConstants>$(DefineConstants);ANDRIL_PROFILE_PHOTO_PROCESSOR</DefineConstants>

@@ -33,6 +33,15 @@ internal sealed class FailClosedPhase04PaymentAdapter : IPhase04PaymentAdapter
     }
 }
 
+internal sealed class FailClosedProviderCurrentSessionReader : IProviderCurrentSessionReader
+{
+    public Task<ProviderCurrentSession> ReadAsync(Guid subject, Guid session, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        return Task.FromResult(new ProviderCurrentSession(subject, session, false, null, "unconfigured"));
+    }
+}
+
 public static class EconomyRuntimeExtensions
 {
     private sealed record EconomyRuntimeEnabled;
@@ -63,6 +72,10 @@ public static class EconomyRuntimeExtensions
         if (PostgresProviderCurrentSessionReader.IsConfigured(configuration, isDevelopment))
         {
             services.TryAddScoped<IProviderCurrentSessionReader, PostgresProviderCurrentSessionReader>();
+        }
+        else
+        {
+            services.TryAddScoped<IProviderCurrentSessionReader, FailClosedProviderCurrentSessionReader>();
         }
 
         services.TryAddScoped<IWalletAccountResolver, ReadonlyFinancialAccountResolver>();
