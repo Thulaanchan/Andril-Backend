@@ -60,7 +60,7 @@ public sealed class AdminPermissionBackedLearningCatalogueCurationAuthority(
 
         try
         {
-            if (mfa is not null && !await mfa.HasCurrentMfaAsync(subject, cancellationToken))
+            if (mfa is null || !await mfa.HasCurrentMfaAsync(subject, cancellationToken))
                 return null;
 
             var granted = await permissions.HasPermissionAsync(
@@ -71,7 +71,7 @@ public sealed class AdminPermissionBackedLearningCatalogueCurationAuthority(
             if (!granted)
                 return null;
 
-            if (mfa is not null && !await mfa.HasCurrentMfaAsync(subject, cancellationToken))
+            if (mfa is null || !await mfa.HasCurrentMfaAsync(subject, cancellationToken))
                 return null;
 
             return currentUser.IsAuthenticated &&

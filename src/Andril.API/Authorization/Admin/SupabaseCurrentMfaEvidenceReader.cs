@@ -51,7 +51,7 @@ internal sealed class BridgeAdminProviderSessionValidator(
         CancellationToken cancellationToken)
     {
         if (sessionReader is null)
-            return true;
+            return false;
 
         try
         {
@@ -242,7 +242,7 @@ public sealed class SupabaseCurrentMfaEvidenceReader(
             return false;
         }
 
-        if (sessionValidator is not null &&
+        if (sessionValidator is null ||
             !await sessionValidator.IsCurrentSessionActiveAsync(verifiedSubject, sessionId, cancellationToken))
         {
             return false;
@@ -254,6 +254,9 @@ public sealed class SupabaseCurrentMfaEvidenceReader(
             methods,
             cancellationToken);
         if (upstream != SupabaseMfaFactorVerification.Verified)
+            return false;
+
+        if (!await sessionValidator.IsCurrentSessionActiveAsync(verifiedSubject, sessionId, cancellationToken))
             return false;
 
         // Revalidate identity, token expiry, MFA freshness, and session binding after upstream I/O.
