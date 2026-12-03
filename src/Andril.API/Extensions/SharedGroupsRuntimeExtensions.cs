@@ -101,8 +101,8 @@ public static class SharedGroupsRuntimeExtensions
         services.AddGroupDiscoveryServices();
         services.AddGroupPersonalParticipationServices();
         services.TryAddSingleton<GroupDormancyCoordinator>();
-        services.TryAddScoped<IGroupLifecycleTransactionAuthority, UnavailableGroupLifecycleTransactionAuthority>();
-        services.TryAddScoped<IGroupMessageActivityAuthority, UnavailableGroupMessageActivityAuthority>();
+        services.TryAddScoped<IGroupLifecycleTransactionAuthority, PostgresGroupLifecycleTransactionAuthority>();
+        services.TryAddScoped<IGroupMessageActivityAuthority, PostgresGroupMessageActivityAuthority>();
         services.TryAddScoped<PostgresGroupLifecycleRepository>();
 
         if (configuration.GetValue<bool>("SharedGroups:EnableDormancyWorker"))

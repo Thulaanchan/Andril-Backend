@@ -24,19 +24,30 @@ internal sealed record FlightPointsGrantResult(
     long? NetBalance = null);
 
 /// <summary>
-/// Server-authoritative Flight Points grant producer and owner balance/history reader.
-/// Awards +5 first-contribution points and +10 First Explorer bonus strictly from durable
-/// approved Map contribution evidence. Completely separate from Learning XP and Economy Coins.
+/// Server-authoritative Flight Points grant producer and owner balance/history reader (<c>B05-T20</c>).
+/// Awards +5 first-contribution points and +10 First Explorer bonus atomically in one transaction
+/// using database-wide partial unique indexes and conflict-safe inserts without reading foreign ledger rows.
+/// Completely separate from Learning XP and Economy Coins.
 /// </summary>
 internal sealed class FlightPointsRewardProducerService(
     IDbContextFactory<HobbiesMapDbContext> contexts,
     IMapSubmissionTransactionAuthorization authorization,
-    IFlightPointsLedgerRepository ledger,
+    IFlightPointsLedgerRepository? ledger,
     IGalleryActorContext actors,
     TimeProvider? clock = null)
 {
     private readonly TimeProvider _clock = clock ?? TimeProvider.System;
+    private readonly IFlightPointsLedgerRepository? _ledger = ledger;
     private readonly MapContributionRewardEligibilityReader _eligibility = new(contexts, authorization);
+
+    public FlightPointsRewardProducerService(
+        IDbContextFactory<HobbiesMapDbContext> contexts,
+        IMapSubmissionTransactionAuthorization authorization,
+        IGalleryActorContext actors,
+        TimeProvider? clock = null)
+        : this(contexts, authorization, null, actors, clock)
+    {
+    }
 
     public async Task<FlightPointsGrantResult> ClaimApprovedContributionRewardAsync(
         Guid attractionId,
@@ -55,69 +66,106 @@ internal sealed class FlightPointsRewardProducerService(
         if (source is not { } verified || verified.HobbiesProfileId != actor.ModuleProfileId)
             return new(FlightPointsGrantOutcome.Ineligible);
 
-        // Fresh authorization & check whether a grant was already recorded for this approved contribution.
         if (actors.Current is not { IsActive: true, Module: "Hobbies" } refreshed || refreshed.ModuleProfileId != actor.ModuleProfileId)
             return new(FlightPointsGrantOutcome.Denied);
 
-        var grantCheck = await ExecuteScopedReadAsync(async (readDb, readLedger, ct) =>
-        {
-            var priorContributionGrant = await readDb.FlightPointsLedgerEntries.AsNoTracking()
-                .AnyAsync(x => x.OwnerHobbiesModuleProfileId == verified.HobbiesProfileId
-                    && x.ContributionId == verified.ContributionId
-                    && x.EntryType == FlightPointsLedgerEntryType.Grant, ct);
-            if (priorContributionGrant)
-            {
-                var currentBalance = await readLedger.GetNetPointsAsync(verified.HobbiesProfileId, ct);
-                return (PriorGrant: true, ExplorerExists: true, CurrentBalance: currentBalance);
-            }
+        await using var db = await contexts.CreateDbContextAsync(cancellationToken);
+        await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
 
-            // First Explorer bonus (+10) applies only if no prior Grant exists on this attraction.
-            var attractionHasPriorExplorer = await readDb.FlightPointsLedgerEntries.AsNoTracking()
-                .AnyAsync(x => x.AttractionId == verified.AttractionId
-                    && x.RewardType == FlightPointsRewardType.FirstExplorer
-                    && x.EntryType == FlightPointsLedgerEntryType.Grant, ct);
-            return (PriorGrant: false, ExplorerExists: attractionHasPriorExplorer, CurrentBalance: 0L);
-        }, cancellationToken);
-        if (grantCheck.PriorGrant)
-            return new(FlightPointsGrantOutcome.AlreadyGranted, NetBalance: grantCheck.CurrentBalance);
+        var baseEntryId = Guid.NewGuid();
+        var explorerEntryId = Guid.NewGuid();
+        var baseKey = $"contrib:{verified.ContributionId:N}:first";
+        var explorerKey = $"attraction:{verified.AttractionId:N}:first-explorer";
+        var now = _clock.GetUtcNow().ToUniversalTime();
 
-        var attractionHasPriorExplorer = grantCheck.ExplorerExists;
+        var baseInserted = await db.Database.SqlQuery<int>($"""
+            WITH ins AS (
+                INSERT INTO andril_hobbies.flight_point_ledger(
+                    ledger_entry_id,
+                    owner_hobbies_module_profile_id,
+                    contribution_id,
+                    attraction_id,
+                    entry_type,
+                    reward_type,
+                    points_delta,
+                    idempotency_key,
+                    reversed_entry_id,
+                    created_at_utc)
+                VALUES (
+                    {baseEntryId},
+                    {verified.HobbiesProfileId},
+                    {verified.ContributionId},
+                    {verified.AttractionId},
+                    {(int)FlightPointsLedgerEntryType.Grant},
+                    {(int)FlightPointsRewardType.FirstEligibleContribution},
+                    {FlightPointsRewardPolicy.FirstEligibleContributionPoints},
+                    {baseKey},
+                    NULL,
+                    {now})
+                ON CONFLICT DO NOTHING
+                RETURNING 1
+            )
+            SELECT COUNT(*)::int AS "Value" FROM ins
+            """).SingleAsync(cancellationToken);
 
-        var now = _clock.GetUtcNow();
-        var batch = new List<FlightPointsLedgerEntry>(2)
+        if (baseInserted == 0)
         {
-            FlightPointsLedgerEntry.CreateGrant(
-                ledgerEntryId: Guid.NewGuid(),
-                ownerHobbiesModuleProfileId: verified.HobbiesProfileId,
-                contributionId: verified.ContributionId,
-                attractionId: verified.AttractionId,
-                rewardType: FlightPointsRewardType.FirstEligibleContribution,
-                idempotencyKey: $"contrib:{verified.ContributionId:N}:first",
-                createdAt: now)
-        };
-        var awarded = FlightPointsRewardPolicy.FirstEligibleContributionPoints;
-        if (!attractionHasPriorExplorer)
-        {
-            batch.Add(FlightPointsLedgerEntry.CreateGrant(
-                ledgerEntryId: Guid.NewGuid(),
-                ownerHobbiesModuleProfileId: verified.HobbiesProfileId,
-                contributionId: verified.ContributionId,
-                attractionId: verified.AttractionId,
-                rewardType: FlightPointsRewardType.FirstExplorer,
-                idempotencyKey: $"attraction:{verified.AttractionId:N}:first-explorer",
-                createdAt: now));
-            awarded += FlightPointsRewardPolicy.FirstExplorerBonusPoints;
+            var existingBalance = await new FlightPointsLedgerRepository<HobbiesMapDbContext>(db)
+                .GetNetPointsAsync(verified.HobbiesProfileId, cancellationToken);
+            await tx.RollbackAsync(cancellationToken);
+            return new(FlightPointsGrantOutcome.AlreadyGranted, NetBalance: existingBalance);
         }
 
-        await ledger.AppendAsync(batch, cancellationToken);
-        var updatedBalance = await ExecuteScopedReadAsync(
-            (_, readLedger, ct) => readLedger.GetNetPointsAsync(verified.HobbiesProfileId, ct),
-            cancellationToken);
+        var explorerInserted = await db.Database.SqlQuery<int>($"""
+            WITH ins AS (
+                INSERT INTO andril_hobbies.flight_point_ledger(
+                    ledger_entry_id,
+                    owner_hobbies_module_profile_id,
+                    contribution_id,
+                    attraction_id,
+                    entry_type,
+                    reward_type,
+                    points_delta,
+                    idempotency_key,
+                    reversed_entry_id,
+                    created_at_utc)
+                VALUES (
+                    {explorerEntryId},
+                    {verified.HobbiesProfileId},
+                    {verified.ContributionId},
+                    {verified.AttractionId},
+                    {(int)FlightPointsLedgerEntryType.Grant},
+                    {(int)FlightPointsRewardType.FirstExplorer},
+                    {FlightPointsRewardPolicy.FirstExplorerBonusPoints},
+                    {explorerKey},
+                    NULL,
+                    {now})
+                ON CONFLICT DO NOTHING
+                RETURNING 1
+            )
+            SELECT COUNT(*)::int AS "Value" FROM ins
+            """).SingleAsync(cancellationToken);
+
+        // Revalidate actor and eligibility immediately before commit.
+        if (actors.Current is not { IsActive: true, Module: "Hobbies" } preCommit || preCommit.ModuleProfileId != actor.ModuleProfileId)
+        {
+            await tx.RollbackAsync(cancellationToken);
+            return new(FlightPointsGrantOutcome.Denied);
+        }
+
+        var netBalance = await new FlightPointsLedgerRepository<HobbiesMapDbContext>(db)
+            .GetNetPointsAsync(verified.HobbiesProfileId, cancellationToken);
+
+        await tx.CommitAsync(cancellationToken);
+
+        var awarded = FlightPointsRewardPolicy.FirstEligibleContributionPoints
+            + (explorerInserted > 0 ? FlightPointsRewardPolicy.FirstExplorerBonusPoints : 0);
+
         return new(
             FlightPointsGrantOutcome.Granted,
             PointsAwarded: awarded,
-            IncludesFirstExplorerBonus: !attractionHasPriorExplorer,
-            NetBalance: updatedBalance);
+            IncludesFirstExplorerBonus: explorerInserted > 0,
+            NetBalance: netBalance);
     }
 
     public async Task<long?> ReadBalanceAsync(CancellationToken cancellationToken = default)
