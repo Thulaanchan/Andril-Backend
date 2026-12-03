@@ -48,7 +48,16 @@ public static class SocialContextualAiRuntimeExtensions
         services.AddHostedService<SocialContextualAiPrivilegeCheck>();
 
         Andril.API.Integrations.AI.AiProviderReadinessInspector.AddVerifiedAiProviderHttpClient(services, configuration);
-        services.TryAddScoped<IAiProviderDispatchBoundary, UnavailableAiProviderDispatchBoundary>();
+        if (Andril.API.Integrations.AI.AiProviderReadinessInspector.Inspect(configuration).Configured)
+        {
+            services.TryAddScoped<IAiProviderDispatchBoundary, Andril.API.Integrations.AI.OpenAiResponsesDispatchBoundary>();
+            services.TryAddScoped<IAiContextualRecommendationGenerator, Andril.API.Integrations.AI.OpenAiSocialContextualRecommendationGenerator>();
+        }
+        else
+        {
+            services.TryAddScoped<IAiProviderDispatchBoundary, UnavailableAiProviderDispatchBoundary>();
+            services.TryAddScoped<IAiContextualRecommendationGenerator, FailClosedSocialContextualRecommendationGenerator>();
+        }
         services.TryAddScoped<IAiActorAuthorization, PostgresSocialContextualAiActorAuthorization>();
         services.TryAddScoped<IAiPrivacyNoticeGate, SocialContextualAiPrivacyNoticeGate>();
         services.TryAddScoped<ISocialConsentTransactionAuthority>(sp =>
@@ -72,7 +81,6 @@ public static class SocialContextualAiRuntimeExtensions
             new PostgresSocialContextualConsentRepository(
                 sp.GetRequiredService<DbContextOptions<SocialDbContext>>(),
                 sp.GetRequiredService<ISocialConsentTransactionAuthority>()));
-        services.TryAddScoped<IAiContextualRecommendationGenerator, FailClosedSocialContextualRecommendationGenerator>();
         services.AddSocialContextualAiServices();
 
         return services;
