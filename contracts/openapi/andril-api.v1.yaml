@@ -2348,3 +2348,910 @@ paths:
       responses:
         '200':
           description: Decision recorded cleanly.
+  /api/v1/admin/learning/catalogue/publications:
+    post:
+      summary: Publish approved Learning catalogue revision (requires M6 permission, MFA, and Product approval)
+      operationId: adminLearningCataloguePublicationCreate
+      responses:
+        '204':
+          description: Catalogue revision published cleanly.
+        '403':
+          description: Unauthorized, missing MFA, or missing approval.
+        '409':
+          description: Revision or idempotency conflict.
+  /api/v1/account/lifecycle:
+    get:
+      summary: Read account and module lifecycle state
+      operationId: accountLifecycleGet
+      responses:
+        '200':
+          description: Account lifecycle summary returned cleanly.
+  /api/v1/account/lifecycle/deactivate:
+    post:
+      summary: Deactivate account owner state
+      operationId: accountLifecycleDeactivate
+      responses:
+        '200':
+          description: Account deactivated cleanly.
+  /api/v1/account/lifecycle/delete:
+    post:
+      summary: Request account deletion
+      operationId: accountLifecycleDelete
+      responses:
+        '200':
+          description: Account deletion requested cleanly.
+  /api/v1/account/lifecycle/reactivate:
+    post:
+      summary: Reactivate account owner state
+      operationId: accountLifecycleReactivate
+      responses:
+        '200':
+          description: Account reactivated cleanly.
+  /api/v1/account/profiles/{module}/photos/additional:
+    get:
+      summary: List additional profile photo slots for a module
+      operationId: additionalProfilePhotosList
+      parameters:
+        - name: module
+          in: path
+          required: true
+          schema:
+            type: string
+            enum: [learning, hobbies, social]
+      responses:
+        '200':
+          description: Additional photo slots returned cleanly.
+  /api/v1/account/profiles/{module}/photos/additional/{slotIndex}:
+    parameters:
+      - name: module
+        in: path
+        required: true
+        schema:
+          type: string
+          enum: [learning, hobbies, social]
+      - name: slotIndex
+        in: path
+        required: true
+        schema:
+          type: integer
+    get:
+      summary: Read additional profile photo slot metadata
+      operationId: additionalProfilePhotoSlotGet
+      responses:
+        '200':
+          description: Slot metadata returned cleanly.
+    post:
+      summary: Upload additional profile photo into slot
+      operationId: additionalProfilePhotoSlotUpload
+      responses:
+        '200':
+          description: Additional photo uploaded cleanly.
+    delete:
+      summary: Delete additional profile photo in slot
+      operationId: additionalProfilePhotoSlotDelete
+      responses:
+        '204':
+          description: Additional photo deleted cleanly.
+  /api/v1/account/profiles/{module}/photos/additional/{slotIndex}/content:
+    get:
+      summary: Download additional profile photo bytes
+      operationId: additionalProfilePhotoSlotContentGet
+      parameters:
+        - name: module
+          in: path
+          required: true
+          schema:
+            type: string
+            enum: [learning, hobbies, social]
+        - name: slotIndex
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        '200':
+          description: Photo content stream returned cleanly.
+  /api/learning/activities/{kind}:
+    parameters:
+      - name: kind
+        in: path
+        required: true
+        schema:
+          type: string
+    get:
+      summary: List Learning activities by kind
+      operationId: learningActivitiesList
+      responses:
+        '200':
+          description: Activities returned cleanly.
+    post:
+      summary: Create Learning activity by kind
+      operationId: learningActivitiesCreate
+      responses:
+        '200':
+          description: Activity created cleanly.
+  /api/learning/activities/{kind}/{id}:
+    get:
+      summary: Get Learning activity details
+      operationId: learningActivityGet
+      parameters:
+        - name: kind
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Activity details returned cleanly.
+  /api/learning/activities/{kind}/{id}/commands:
+    post:
+      summary: Execute command on Learning activity
+      operationId: learningActivityCommandExecute
+      parameters:
+        - name: kind
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Command applied cleanly.
+  /api/learning/classrooms:
+    get:
+      summary: Discover Learning classrooms
+      operationId: learningClassroomsList
+      responses:
+        '200':
+          description: Classrooms returned cleanly.
+  /api/learning/cvs:
+    get:
+      summary: List private Learning CVs
+      operationId: learningCvsList
+      responses:
+        '200':
+          description: CVs returned cleanly.
+    post:
+      summary: Create private Learning CV
+      operationId: learningCvsCreate
+      responses:
+        '200':
+          description: CV created cleanly.
+  /api/learning/cvs/{id}:
+    get:
+      summary: Get private Learning CV
+      operationId: learningCvGet
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: CV returned cleanly.
+  /api/learning/cvs/{id}/pdf:
+    get:
+      summary: Export private Learning CV as PDF
+      operationId: learningCvPdfGet
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: CV PDF bytes returned cleanly.
+  /api/learning/cvs/{id}/preview:
+    get:
+      summary: Preview private Learning CV
+      operationId: learningCvPreviewGet
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: CV preview returned cleanly.
+  /api/learning/cvs/{id}/sections/{category}/structured:
+    post:
+      summary: Save structured Learning CV section
+      operationId: learningCvStructuredSectionSave
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: category
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Structured section saved cleanly.
+  /api/learning/cvs/{id}/contact-consent:
+    put:
+      summary: Update Learning CV contact consent
+      operationId: learningCvContactConsentUpdate
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Contact consent updated cleanly.
+  /api/learning/cvs/{id}/template:
+    put:
+      summary: Update Learning CV template
+      operationId: learningCvTemplateUpdate
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Template updated cleanly.
+  /api/learning/diary:
+    get:
+      summary: List private Learning diary entries
+      operationId: learningDiaryList
+      responses:
+        '200':
+          description: Diary entries returned cleanly.
+  /api/learning/diary/{date}:
+    parameters:
+      - name: date
+        in: path
+        required: true
+        schema:
+          type: string
+          format: date
+    get:
+      summary: Get private Learning diary entry for date
+      operationId: learningDiaryEntryGet
+      responses:
+        '200':
+          description: Diary entry returned cleanly.
+    post:
+      summary: Create private Learning diary entry for date
+      operationId: learningDiaryEntryCreate
+      responses:
+        '200':
+          description: Diary entry created cleanly.
+    put:
+      summary: Update private Learning diary entry for date
+      operationId: learningDiaryEntryUpdate
+      responses:
+        '200':
+          description: Diary entry updated cleanly.
+    delete:
+      summary: Delete private Learning diary entry for date
+      operationId: learningDiaryEntryDelete
+      responses:
+        '204':
+          description: Diary entry deleted cleanly.
+  /api/learning/disclosure:
+    get:
+      summary: Read Learning profile disclosure preferences
+      operationId: learningDisclosureGet
+      responses:
+        '200':
+          description: Disclosure settings returned cleanly.
+    put:
+      summary: Update Learning profile disclosure preferences
+      operationId: learningDisclosureUpdate
+      responses:
+        '200':
+          description: Disclosure settings updated cleanly.
+  /api/learning/mentorship-offers/{offerId}/publication:
+    parameters:
+      - name: offerId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      summary: Read Learning mentorship offer publication state
+      operationId: learningMentorshipPublicationGet
+      responses:
+        '200':
+          description: Publication state returned cleanly.
+    put:
+      summary: Update Learning mentorship offer publication state
+      operationId: learningMentorshipPublicationUpdate
+      responses:
+        '200':
+          description: Publication state updated cleanly.
+  /api/learning/people:
+    get:
+      summary: Discover Learning peers and mentors
+      operationId: learningPeopleDiscover
+      responses:
+        '200':
+          description: Learning people returned cleanly.
+  /api/learning/portfolios:
+    get:
+      summary: List private Learning portfolios
+      operationId: learningPortfoliosList
+      responses:
+        '200':
+          description: Portfolios returned cleanly.
+    post:
+      summary: Create private Learning portfolio
+      operationId: learningPortfoliosCreate
+      responses:
+        '200':
+          description: Portfolio created cleanly.
+  /api/learning/portfolios/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      summary: Get private Learning portfolio
+      operationId: learningPortfolioGet
+      responses:
+        '200':
+          description: Portfolio returned cleanly.
+    delete:
+      summary: Delete private Learning portfolio
+      operationId: learningPortfolioDelete
+      responses:
+        '204':
+          description: Portfolio deleted cleanly.
+  /api/learning/portfolios/{id}/preview:
+    get:
+      summary: Preview private Learning portfolio
+      operationId: learningPortfolioPreviewGet
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Portfolio preview returned cleanly.
+  /api/learning/portfolios/{id}/projects:
+    post:
+      summary: Add project to private Learning portfolio
+      operationId: learningPortfolioProjectAdd
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Project added cleanly.
+  /api/learning/portfolios/{id}/projects/{projectId}:
+    put:
+      summary: Update project in private Learning portfolio
+      operationId: learningPortfolioProjectUpdate
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: projectId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Project updated cleanly.
+  /api/learning/portfolios/{id}/project-order:
+    put:
+      summary: Reorder projects in private Learning portfolio
+      operationId: learningPortfolioProjectOrderUpdate
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Project order updated cleanly.
+  /api/learning/portfolios/{id}/template:
+    put:
+      summary: Update private Learning portfolio template
+      operationId: learningPortfolioTemplateUpdate
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Portfolio template updated cleanly.
+  /api/learning/xp:
+    get:
+      summary: Read Learning XP summary
+      operationId: learningXpGet
+      responses:
+        '200':
+          description: XP summary returned cleanly.
+  /api/v1/learning/setup:
+    get:
+      summary: Read Learning onboarding setup state
+      operationId: learningSetupGet
+      responses:
+        '200':
+          description: Setup state returned cleanly.
+  /api/v1/learning/cv-imports/reviews:
+    post:
+      summary: Create Learning CV import review
+      operationId: learningCvImportReviewCreate
+      responses:
+        '200':
+          description: Import review created cleanly.
+  /api/v1/learning/cv-imports/{reviewId}/confirm:
+    post:
+      summary: Confirm Learning CV import review
+      operationId: learningCvImportReviewConfirm
+      parameters:
+        - name: reviewId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Import confirmed cleanly.
+  /api/v1/economy/gifts/catalog:
+    get:
+      summary: Read virtual gifts catalog
+      operationId: economyGiftsCatalogGet
+      responses:
+        '200':
+          description: Gifts catalog returned cleanly.
+  /api/v1/economy/modules/{module}/transactions:
+    get:
+      summary: List module-scoped coin transactions
+      operationId: economyModuleTransactionsList
+      parameters:
+        - name: module
+          in: path
+          required: true
+          schema:
+            type: string
+            enum: [learning, hobbies, social]
+      responses:
+        '200':
+          description: Transactions returned cleanly.
+  /api/v1/economy/purchases/{id}:
+    get:
+      summary: Read economy purchase status
+      operationId: economyPurchaseGet
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Purchase returned cleanly.
+  /api/v1/economy/purchases/{id}/recover:
+    post:
+      summary: Recover pending economy purchase
+      operationId: economyPurchaseRecover
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Recovery evaluated cleanly.
+  /api/v1/economy/purchases/{id}/verify:
+    post:
+      summary: Verify economy purchase with provider
+      operationId: economyPurchaseVerify
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Purchase verified cleanly.
+  /api/v1/economy/premium/upgrade-quotes:
+    post:
+      summary: Compute premium upgrade quote
+      operationId: economyPremiumUpgradeQuoteCreate
+      responses:
+        '200':
+          description: Quote returned cleanly.
+  /api/v1/economy/premium/{purchase}/cancel-renewal:
+    post:
+      summary: Cancel premium auto-renewal
+      operationId: economyPremiumCancelRenewal
+      parameters:
+        - name: purchase
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Renewal cancelled cleanly.
+  /api/v1/economy/reconciliation:
+    get:
+      summary: Read economy reconciliation summary
+      operationId: economyReconciliationGet
+      responses:
+        '200':
+          description: Reconciliation summary returned cleanly.
+  /api/v1/economy/webhooks/stripe:
+    post:
+      summary: Stripe signed webhook receiver
+      operationId: economyStripeWebhookReceive
+      security: []
+      responses:
+        '200':
+          description: Webhook processed cleanly.
+        '400':
+          description: Invalid Stripe signature or payload.
+  /api/v1/hobbies/connections:
+    get:
+      summary: List Hobbies peer connections
+      operationId: hobbiesConnectionsList
+      responses:
+        '200':
+          description: Connections returned cleanly.
+    post:
+      summary: Create Hobbies peer connection request
+      operationId: hobbiesConnectionsCreate
+      responses:
+        '200':
+          description: Connection request created cleanly.
+  /api/v1/hobbies/connections/{connectionId}/action:
+    post:
+      summary: Act on Hobbies peer connection request
+      operationId: hobbiesConnectionAction
+      parameters:
+        - name: connectionId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Action applied cleanly.
+  /api/v1/hobbies/people:
+    get:
+      summary: Discover Hobbies peers
+      operationId: hobbiesPeopleDiscover
+      responses:
+        '200':
+          description: Peers returned cleanly.
+  /api/v1/hobbies/preferences:
+    get:
+      summary: Read Hobbies preferences
+      operationId: hobbiesPreferencesGet
+      responses:
+        '200':
+          description: Preferences returned cleanly.
+    put:
+      summary: Update Hobbies preferences
+      operationId: hobbiesPreferencesUpdate
+      responses:
+        '200':
+          description: Preferences updated cleanly.
+  /api/v1/hobbies/flight-points/balance:
+    get:
+      summary: Read Flight Points balance
+      operationId: hobbiesFlightPointsBalanceGet
+      responses:
+        '200':
+          description: Balance returned cleanly.
+  /api/v1/hobbies/flight-points/history:
+    get:
+      summary: Read Flight Points ledger history
+      operationId: hobbiesFlightPointsHistoryGet
+      responses:
+        '200':
+          description: Ledger history returned cleanly.
+  /api/v1/hobbies/flight-points/contributions/{contributionId}/claim:
+    post:
+      summary: Claim atomic Flight Points reward for approved Map contribution
+      operationId: hobbiesFlightPointsContributionClaim
+      parameters:
+        - name: contributionId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Reward claimed or replayed cleanly.
+  /api/v1/hobbies/gallery/photos:
+    post:
+      summary: Upload private Hobbies Gallery photo
+      operationId: hobbiesGalleryPhotoUpload
+      responses:
+        '200':
+          description: Photo uploaded cleanly.
+  /api/v1/hobbies/gallery/{mediaId}/access:
+    get:
+      summary: Read signed access descriptor for Hobbies Gallery photo
+      operationId: hobbiesGalleryPhotoAccessGet
+      parameters:
+        - name: mediaId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Access descriptor returned cleanly.
+  /api/v1/hobbies/gallery/{mediaId}/replace:
+    put:
+      summary: Replace private Hobbies Gallery photo
+      operationId: hobbiesGalleryPhotoReplace
+      parameters:
+        - name: mediaId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Photo replaced cleanly.
+  /api/v1/hobbies/map/capture-sessions/{sessionId}/photos:
+    post:
+      summary: Reserve fresh camera capture photo slot for Map session
+      operationId: hobbiesMapCaptureSessionPhotoReserve
+      parameters:
+        - name: sessionId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Photo slot reserved cleanly.
+  /api/v1/hobbies/map/capture-sessions/{sessionId}/photos/{mediaId}:
+    delete:
+      summary: Cancel reserved Map capture photo slot
+      operationId: hobbiesMapCaptureSessionPhotoDelete
+      parameters:
+        - name: sessionId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: mediaId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '204':
+          description: Photo slot cancelled cleanly.
+  /api/v1/hobbies/map/capture-sessions/{sessionId}/photos/{mediaId}/complete:
+    post:
+      summary: Finalize uploaded Map capture photo
+      operationId: hobbiesMapCaptureSessionPhotoComplete
+      parameters:
+        - name: sessionId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: mediaId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Capture photo finalized cleanly.
+  /api/v1/hobbies/map/contributions/{contributionId}/photos/{mediaId}:
+    get:
+      summary: Read private Map contribution photo
+      operationId: hobbiesMapContributionPhotoGet
+      parameters:
+        - name: contributionId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: mediaId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Private contribution photo returned cleanly.
+  /api/v1/hobbies/map/moderation/attractions/{attractionId}/contributions/{contributionId}/pending:
+    get:
+      summary: Inspect pending Map contribution for moderation
+      operationId: hobbiesMapModerationPendingGet
+      parameters:
+        - name: attractionId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: contributionId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Pending contribution returned cleanly.
+  /api/v1/hobbies/map/moderation/attractions/{attractionId}/contributions/{contributionId}/decide:
+    post:
+      summary: Decide Map contribution moderation status
+      operationId: hobbiesMapModerationDecide
+      parameters:
+        - name: attractionId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: contributionId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Moderation decision recorded cleanly.
+  /api/v1/hobbies/map/moderation/attractions/{attractionId}/lifecycle:
+    post:
+      summary: Update Map attraction moderation lifecycle
+      operationId: hobbiesMapAttractionLifecycleUpdate
+      parameters:
+        - name: attractionId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Attraction lifecycle updated cleanly.
+  /api/v1/notifications/{module}/devices:
+    post:
+      summary: Register push device token for module
+      operationId: notificationsDeviceRegister
+      parameters:
+        - name: module
+          in: path
+          required: true
+          schema:
+            type: string
+            enum: [learning, hobbies, social]
+      responses:
+        '200':
+          description: Device registered cleanly.
+  /api/v1/notifications/{module}/devices/{registrationId}:
+    delete:
+      summary: Unregister push device token for module
+      operationId: notificationsDeviceUnregister
+      parameters:
+        - name: module
+          in: path
+          required: true
+          schema:
+            type: string
+            enum: [learning, hobbies, social]
+        - name: registrationId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '204':
+          description: Device unregistered cleanly.
+  /api/v1/social/ai/contextual/consent/apply:
+    post:
+      summary: Apply Social contextual AI consent
+      operationId: socialContextualAiConsentApply
+      responses:
+        '200':
+          description: Consent applied cleanly.
+  /api/v1/social/ai/contextual/consent/status:
+    post:
+      summary: Read Social contextual AI consent status
+      operationId: socialContextualAiConsentStatus
+      responses:
+        '200':
+          description: Consent status returned cleanly.
+  /api/v1/social/ai/contextual/recommendations/evaluate:
+    post:
+      summary: Evaluate privacy-controlled Social contextual AI recommendations
+      operationId: socialContextualAiRecommendationsEvaluate
+      responses:
+        '200':
+          description: Recommendations evaluated cleanly.
+  /api/v1/social/safety/reports:
+    post:
+      summary: Submit Social abuse report
+      operationId: socialSafetyReportCreate
+      responses:
+        '200':
+          description: Report submitted cleanly.
+  /api/v1/social/safety/reports/{reportId}:
+    get:
+      summary: Read submitted Social abuse report receipt
+      operationId: socialSafetyReportGet
+      parameters:
+        - name: reportId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Report receipt returned cleanly.
