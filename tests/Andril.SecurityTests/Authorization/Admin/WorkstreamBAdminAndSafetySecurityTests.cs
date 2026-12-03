@@ -129,8 +129,8 @@ public sealed class WorkstreamBAdminAndSafetySecurityTests
         var aiSafetyEndpoints = endpoints
             .Where(e => (e.RoutePattern.RawText ?? string.Empty).StartsWith("/api/v1/admin/ai-safety", StringComparison.Ordinal))
             .ToArray();
-        Assert.Single(aiSafetyEndpoints);
-        Assert.NotNull(aiSafetyEndpoints[0].Metadata.GetMetadata<ConfirmedIdentityRequired>());
+        Assert.Equal(2, aiSafetyEndpoints.Length);
+        Assert.All(aiSafetyEndpoints, e => Assert.NotNull(e.Metadata.GetMetadata<ConfirmedIdentityRequired>()));
     }
 
     private sealed class StubCurrentUser(Guid subject) : ICurrentUser

@@ -200,6 +200,53 @@ public sealed class PostgresAiSafetyReviewGateway(
         bool EvidenceHandlingPermissionVerified,
         bool LifecyclePermits);
 
+    public async Task<IReadOnlyList<AiSafetyPendingFlagSummary>> ListPendingFlagsAsync(
+        Guid reviewerAccountId,
+        string moduleScope,
+        int limit,
+        CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (reviewerAccountId == Guid.Empty || moduleScope is not ("learning" or "hobbies" or "social"))
+            return [];
+
+        var authorized = await db.Database.SqlQuery<bool>($"""
+            SELECT COALESCE((
+                SELECT ar.is_authorized
+                FROM andril_moderation.authorize_reviewer({reviewerAccountId}, {moduleScope}, {Guid.Empty}, 1) ar
+                LIMIT 1
+            ), false) AS "Value"
+            """).SingleAsync(cancellationToken);
+
+        if (!authorized)
+            return [];
+
+        var bound = Math.Clamp(limit, 1, 50);
+        return await db.Database.SqlQuery<AiSafetyPendingFlagSummary>($"""
+            SELECT f.flag_id AS "FlagId",
+                   f.module AS "ModuleScope",
+                   f.stage AS "Stage",
+                   f.content_digest AS "ContentDigest",
+                   f.evidence_revision AS "EvidenceRevision",
+                   f.decision_status AS "DecisionStatus",
+                   f.created_at_utc AS "CreatedAtUtc"
+              FROM andril_moderation.ai_safety_flags f
+             WHERE f.module = {moduleScope}
+               AND f.decision_status = 'PendingHumanReview'
+             ORDER BY f.created_at_utc ASC, f.flag_id ASC
+             LIMIT {bound}
+            """).ToListAsync(cancellationToken);
+    }
+
+    public sealed record AiSafetyPendingFlagSummary(
+        Guid FlagId,
+        string ModuleScope,
+        int Stage,
+        string ContentDigest,
+        Guid EvidenceRevision,
+        string DecisionStatus,
+        DateTimeOffset CreatedAtUtc);
+
     public sealed record AiSafetyHumanDecisionResult(string Outcome, Guid FlagId, string? DecisionStatus);
 
     private sealed record DecisionRow(string Outcome, Guid FlagId, string? DecisionStatus);

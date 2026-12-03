@@ -7,6 +7,7 @@ using Andril.Persistence.DbContexts;
 using Andril.Persistence.Repositories.Moderation;
 using Andril.Shared.Authentication;
 using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 
@@ -74,15 +75,61 @@ public static class AdminAiSafetyRuntimeExtensions
             .RequireAuthorization()
             .WithMetadata(new ConfirmedIdentityRequired());
 
+        group.MapGet("/flags", async (
+            string moduleScope,
+            int? limit,
+            HttpContext httpContext,
+            [FromServices] ICurrentUser currentUser,
+            [FromServices] IOnboardingIdentity onboardingIdentity,
+            [FromServices] IAuthorizationService authorization,
+            [FromServices] IAccountRepository accounts,
+            [FromServices] PostgresAiSafetyReviewGateway gateway,
+            CancellationToken cancellationToken) =>
+        {
+            if (VerifiedUserSubject.GetId(httpContext.User) is not { } subject ||
+                !currentUser.IsAuthenticated ||
+                currentUser.UserId != subject ||
+                !onboardingIdentity.IsConfirmedFor(subject))
+            {
+                return Results.Unauthorized();
+            }
+
+            if (moduleScope is not ("learning" or "hobbies" or "social"))
+                return Results.BadRequest(new { error = "invalid_ai_safety_module_scope" });
+
+            var mfa = httpContext.RequestServices.GetService<IAdminCurrentMfaEvidenceReader>();
+            if (mfa is null || !await mfa.HasCurrentMfaAsync(subject, cancellationToken))
+                return Results.Forbid();
+
+            var modulePolicy = PolicyPrefix + moduleScope;
+            if (!(await authorization.AuthorizeAsync(httpContext.User, null, modulePolicy)).Succeeded)
+                return Results.Forbid();
+
+            var account = await accounts.FindBySubjectAsync(subject, cancellationToken);
+            if (account is null)
+                return Results.Forbid();
+
+            var flags = await gateway.ListPendingFlagsAsync(account.Id, moduleScope, limit ?? 25, cancellationToken);
+
+            // Re-verify MFA and module grant after async I/O before releasing minimized queue items.
+            if (!await mfa.HasCurrentMfaAsync(subject, cancellationToken) ||
+                !(await authorization.AuthorizeAsync(httpContext.User, null, modulePolicy)).Succeeded)
+            {
+                return Results.Forbid();
+            }
+
+            return Results.Ok(new { flags });
+        });
+
         group.MapPost("/flags/{flagId:guid}/decisions", async (
             Guid flagId,
             AiSafetyHumanDecisionHttpRequest request,
             HttpContext httpContext,
-            ICurrentUser currentUser,
-            IOnboardingIdentity onboardingIdentity,
-            IAuthorizationService authorization,
-            IAccountRepository accounts,
-            PostgresAiSafetyReviewGateway gateway,
+            [FromServices] ICurrentUser currentUser,
+            [FromServices] IOnboardingIdentity onboardingIdentity,
+            [FromServices] IAuthorizationService authorization,
+            [FromServices] IAccountRepository accounts,
+            [FromServices] PostgresAiSafetyReviewGateway gateway,
             CancellationToken cancellationToken) =>
         {
             if (VerifiedUserSubject.GetId(httpContext.User) is not { } subject ||
@@ -103,7 +150,7 @@ public static class AdminAiSafetyRuntimeExtensions
             }
 
             var mfa = httpContext.RequestServices.GetService<IAdminCurrentMfaEvidenceReader>();
-            if (mfa is not null && !await mfa.HasCurrentMfaAsync(subject, cancellationToken))
+            if (mfa is null || !await mfa.HasCurrentMfaAsync(subject, cancellationToken))
                 return Results.Forbid();
 
             var modulePolicy = PolicyPrefix + request.ModuleScope;
@@ -116,7 +163,7 @@ public static class AdminAiSafetyRuntimeExtensions
                 return Results.Forbid();
 
             // Re-verify MFA and module grant immediately before persistence.
-            if ((mfa is not null && !await mfa.HasCurrentMfaAsync(subject, cancellationToken)) ||
+            if (!await mfa.HasCurrentMfaAsync(subject, cancellationToken) ||
                 !(await authorization.AuthorizeAsync(httpContext.User, null, modulePolicy)).Succeeded)
             {
                 return Results.Forbid();
