@@ -182,7 +182,7 @@ public sealed class FlightPointsGrantAtomicityPostgresTests
                 location_evidence, private_photo_storage_object_key, description, moderation_status, submitted_at_utc)
             VALUES (
                 @contrib, @attr, @owner, @sess,
-                '{"latitude":7.0,"longitude":80.0,"accuracyMeters":10.0,"capturedAtUtc":"2026-12-01T00:00:00Z"}'::jsonb,
+                '{"userLatitude":7.0,"userLongitude":80.0,"attractionLatitude":7.0,"attractionLongitude":80.0,"horizontalAccuracyMetres":10.0,"captureStartedAt":"2026-12-01T00:00:00Z","captureCompletedAt":"2026-12-01T00:01:00Z"}'::jsonb,
                 @key, 'Approved photo', 1, @now);
 
             INSERT INTO andril_hobbies.map_private_media(

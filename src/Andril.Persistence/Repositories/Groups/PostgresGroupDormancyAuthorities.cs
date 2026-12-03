@@ -120,19 +120,50 @@ public sealed class PostgresGroupMessageActivityAuthority : IGroupMessageActivit
 /// </summary>
 public sealed class PostgresGroupLifecycleTransactionAuthority : IGroupLifecycleTransactionAuthority
 {
-    public Task<bool> PrepareAsync(
+    public async Task<bool> PrepareAsync(
         GroupsDbContext database,
         GroupLifecycleScope group,
         GroupLifecycleOperation operation,
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        return Task.FromResult(
-            database is not null &&
-            group is not null &&
-            group.GroupId != Guid.Empty &&
-            group.Scope.Module is "learning" or "hobbies" or "social");
+        if (database is null ||
+            group is null ||
+            group.GroupId == Guid.Empty ||
+            group.Scope.Module is not ("learning" or "hobbies" or "social"))
+        {
+            return false;
+        }
+
+        if (operation == GroupLifecycleOperation.Restore)
+        {
+            var binding = await database.Database.SqlQuery<OwnerSessionBinding>($"""
+                SELECT a.id AS "AccountId", a.supabase_subject AS "SubjectId"
+                FROM andril_groups.groups g
+                JOIN andril_accounts.module_profiles mp
+                  ON mp.id = g.creator_profile_id AND lower(mp.module_name) = lower(g.module)
+                JOIN andril_accounts.accounts a
+                  ON a.id = mp.account_id
+                WHERE g.id = {group.GroupId}
+                  AND g.module = {group.Scope.Module}
+                  AND g.kind = {(int)group.Scope.GroupKind}
+                LIMIT 1
+                """).FirstOrDefaultAsync(cancellationToken);
+
+            if (binding is null)
+                return false;
+
+            await database.Database.ExecuteSqlInterpolatedAsync($"""
+                SELECT set_config('andril.account', {binding.AccountId.ToString()}, true),
+                       set_config('andril.subject', {binding.SubjectId.ToString()}, true),
+                       set_config('andril.module', {group.Scope.Module}, true)
+                """, cancellationToken);
+        }
+
+        return true;
     }
+
+    private sealed record OwnerSessionBinding(Guid AccountId, Guid SubjectId);
 
     public Task<GroupLifecycleAuthorization?> ReadAsync(
         GroupsDbContext database,
