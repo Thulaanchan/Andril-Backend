@@ -1,13 +1,15 @@
 ﻿{
-    "schemaVersion":  "1.0",
-    "verifiedAtUtc":  "2026-12-03T08:00:00Z",
+    "schemaVersion":  "1.1",
+    "verifiedAtUtc":  "2026-12-03T09:15:00Z",
     "summary":  {
-                    "applicationHttpOperations":  191,
+                    "activeApplicationHttpOperations":  191,
                     "administrativeHttpOperations":  17,
                     "providerWebhooks":  2,
                     "healthReadinessOperations":  2,
-                    "totalDocumentedOperations":  212,
-                    "uniqueRuntimeHttpOperations":  211,
+                    "policyBlockedLearningAiOperations":  8,
+                    "totalDocumentedOperations":  220,
+                    "uniqueActiveRuntimeHttpOperations":  211,
+                    "uniqueAllHttpOperationsIncludingPolicyBlocked":  219,
                     "signalRHubs":  1
                 },
     "applicationHttpApis":  [
@@ -1290,6 +1292,64 @@
                                     "module":  "System"
                                 }
                             ],
+    "policyBlockedOperations":  [
+                                    {
+                                        "contract":  "andril-api.v1.yaml",
+                                        "method":  "GET",
+                                        "route":  "/api/v1/ai/learning/acknowledgement",
+                                        "module":  "M1-Learning",
+                                        "blocker":  "No approved Learning IAiPrivacyNoticeGate processing/consent authority (AI-PRIV-02 / TD-03); fail-closed by default"
+                                    },
+                                    {
+                                        "contract":  "andril-api.v1.yaml",
+                                        "method":  "POST",
+                                        "route":  "/api/v1/ai/learning/acknowledgement",
+                                        "module":  "M1-Learning",
+                                        "blocker":  "No approved Learning IAiPrivacyNoticeGate processing/consent authority (AI-PRIV-02 / TD-03); fail-closed by default"
+                                    },
+                                    {
+                                        "contract":  "andril-api.v1.yaml",
+                                        "method":  "POST",
+                                        "route":  "/api/v1/ai/learning/acknowledgement/revoke",
+                                        "module":  "M1-Learning",
+                                        "blocker":  "No approved Learning IAiPrivacyNoticeGate processing/consent authority (AI-PRIV-02 / TD-03); fail-closed by default"
+                                    },
+                                    {
+                                        "contract":  "andril-api.v1.yaml",
+                                        "method":  "POST",
+                                        "route":  "/api/v1/ai/learning/tools/{tool}",
+                                        "module":  "M1-Learning",
+                                        "blocker":  "No approved Learning IAiPrivacyNoticeGate processing/consent authority (AI-PRIV-02 / TD-03); fail-closed by default"
+                                    },
+                                    {
+                                        "contract":  "andril-api.v1.yaml",
+                                        "method":  "GET",
+                                        "route":  "/api/v1/ai/learning/conversations",
+                                        "module":  "M1-Learning",
+                                        "blocker":  "No approved Learning IAiPrivacyNoticeGate processing/consent authority (AI-PRIV-02 / TD-03); fail-closed by default"
+                                    },
+                                    {
+                                        "contract":  "andril-api.v1.yaml",
+                                        "method":  "GET",
+                                        "route":  "/api/v1/ai/learning/conversations/{conversationId}",
+                                        "module":  "M1-Learning",
+                                        "blocker":  "No approved Learning IAiPrivacyNoticeGate processing/consent authority (AI-PRIV-02 / TD-03); fail-closed by default"
+                                    },
+                                    {
+                                        "contract":  "andril-api.v1.yaml",
+                                        "method":  "GET",
+                                        "route":  "/api/v1/ai/learning/conversations/{conversationId}/messages",
+                                        "module":  "M1-Learning",
+                                        "blocker":  "No approved Learning IAiPrivacyNoticeGate processing/consent authority (AI-PRIV-02 / TD-03); fail-closed by default"
+                                    },
+                                    {
+                                        "contract":  "andril-api.v1.yaml",
+                                        "method":  "POST",
+                                        "route":  "/api/v1/ai/learning/conversations/{conversationId}/messages",
+                                        "module":  "M1-Learning",
+                                        "blocker":  "No approved Learning IAiPrivacyNoticeGate processing/consent authority (AI-PRIV-02 / TD-03); fail-closed by default"
+                                    }
+                                ],
     "signalRHubs":  [
                         {
                             "hub":  "/hubs/chat",
@@ -1331,11 +1391,11 @@
     "dormantOrInternalFunctionality":  [
                                            {
                                                "feature":  "Learning:AiHistory",
-                                               "reason":  "Requires authoritative IAiPrivacyNoticeGate pre-registered before Program composition"
+                                               "reason":  "Fail-closed: requires authoritative Learning IAiPrivacyNoticeGate (AI-PRIV-02 / TD-03)"
                                            },
                                            {
                                                "feature":  "Learning:AiRuntime",
-                                               "reason":  "Requires authoritative IAiPrivacyNoticeGate pre-registered before Program composition"
+                                               "reason":  "Fail-closed: requires authoritative Learning IAiPrivacyNoticeGate (AI-PRIV-02 / TD-03)"
                                            },
                                            {
                                                "feature":  "InternalOnlyServices",

@@ -1,9 +1,15 @@
+using System.Net;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using Andril.AI.Interfaces;
+using Andril.API.Extensions;
+using Andril.API.Integrations.AI;
+using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.Routing;
+using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -14,6 +20,18 @@ namespace Andril.SecurityTests;
 
 public sealed class WorkstreamFRuntimeContractParityTests(ITestOutputHelper output)
 {
+    private static readonly string[] PolicyBlockedLearningAiOperations =
+    [
+        "GET /api/v1/ai/learning/acknowledgement",
+        "GET /api/v1/ai/learning/conversations",
+        "GET /api/v1/ai/learning/conversations/{param}",
+        "GET /api/v1/ai/learning/conversations/{param}/messages",
+        "POST /api/v1/ai/learning/acknowledgement",
+        "POST /api/v1/ai/learning/acknowledgement/revoke",
+        "POST /api/v1/ai/learning/conversations/{param}/messages",
+        "POST /api/v1/ai/learning/tools/{param}"
+    ];
+
     private static readonly Dictionary<string, string?> FullProductionFlags = new(StringComparer.Ordinal)
     {
         ["ConnectionStrings:AndrilAccounts"] = "Host=127.0.0.1;Port=5432;Database=andril_parity;Username=andril_app;Password=parity-unused",
@@ -49,6 +67,7 @@ public sealed class WorkstreamFRuntimeContractParityTests(ITestOutputHelper outp
         ["Hobbies:Map:FlightPoints:Enabled"] = "true",
         ["Hobbies:Map:Moderation:Enabled"] = "true",
         ["Hobbies:Map:Moderation:Permission"] = "hobbies.map.moderate",
+        // Default Program.cs keeps Learning AI Runtime/History disabled until an approved Learning IAiPrivacyNoticeGate exists.
         ["Learning:AiHistory:Enabled"] = "false",
         ["Learning:AiHistory:RuntimeRole"] = "andril_learning_runtime",
         ["Learning:AiRuntime:Enabled"] = "false",
@@ -109,7 +128,7 @@ public sealed class WorkstreamFRuntimeContractParityTests(ITestOutputHelper outp
     };
 
     [Fact]
-    public void FullRuntimeEndpoints_MatchOpenApiContracts_AndEnumerateInventory()
+    public void FullRuntimeEndpoints_MatchOpenApiContracts_WhenLearningAiGatedOff()
     {
         using var factory = new WebApplicationFactory<Program>();
         using var host = factory.WithWebHostBuilder(b =>
@@ -128,16 +147,89 @@ public sealed class WorkstreamFRuntimeContractParityTests(ITestOutputHelper outp
             });
         });
 
-        var dataSource = host.Services.GetRequiredService<EndpointDataSource>();
-        var runtimeOps = new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
+        var runtimeOps = ExtractRuntimeHttpOperations(host.Services.GetRequiredService<EndpointDataSource>());
+        var openApiOps = LoadAllOpenApiOperations();
 
+        var missingFromOpenApi = runtimeOps.Except(openApiOps, StringComparer.OrdinalIgnoreCase).OrderBy(x => x).ToArray();
+        var documentedNotRegistered = openApiOps.Except(runtimeOps, StringComparer.OrdinalIgnoreCase).OrderBy(x => x).ToArray();
+
+        output.WriteLine($"RUNTIME_HTTP_OPS={runtimeOps.Count}");
+        output.WriteLine($"OPENAPI_OPS={openApiOps.Count}");
+        Assert.Empty(missingFromOpenApi);
+        Assert.Equal(PolicyBlockedLearningAiOperations, documentedNotRegistered);
+    }
+
+    [Fact]
+    public async Task LearningAiEndpoints_FailClosedWithoutApprovedGate_AndMatchOpenApiWhenEnabledWithGate()
+    {
+        // 1. Enabling Learning:AiRuntime or Learning:AiHistory without IAiPrivacyNoticeGate fails closed at startup.
+        var emptyServices = new ServiceCollection();
+        var enabledConfig = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["Learning:AiHistory:Enabled"] = "true",
+            ["Learning:AiHistory:RuntimeRole"] = "andril_learning_runtime",
+            ["Learning:AiRuntime:Enabled"] = "true",
+            ["Learning:AiRuntime:RuntimeRole"] = "andril_learning_runtime"
+        }).Build();
+
+        Assert.Throws<InvalidOperationException>(() => emptyServices.AddVerifiedLearningAiHistory(enabledConfig));
+        Assert.Throws<InvalidOperationException>(() => emptyServices.AddVerifiedLearningAiRuntime(enabledConfig));
+
+        // 2. When IAiPrivacyNoticeGate is supplied (even fail-closed DenyAllAiPrivacyNoticeGate),
+        //    all 8 Learning AI routes register cleanly, match OpenAPI, and reject unauthenticated HTTP requests (401).
+        var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = Environments.Production });
+        builder.WebHost.UseTestServer();
+        builder.Configuration.AddInMemoryCollection(FullProductionFlags);
+        builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["Learning:AiHistory:Enabled"] = "true",
+            ["Learning:AiRuntime:Enabled"] = "true"
+        });
+        builder.Services.AddAuthentication().AddJwtBearer();
+        builder.Services.AddAuthorization();
+        builder.Services.AddAccounts(builder.Configuration);
+        builder.Services.AddSingleton<IAiPrivacyNoticeGate, DenyAllAiPrivacyNoticeGate>();
+        builder.Services.AddVerifiedLearningAiHistory(builder.Configuration);
+        builder.Services.AddVerifiedLearningAiRuntime(builder.Configuration);
+
+        await using var app = builder.Build();
+        app.UseAuthentication();
+        app.UseAuthorization();
+        app.MapVerifiedLearningAiHistory();
+        app.MapVerifiedLearningAiRuntime();
+        await app.StartAsync();
+
+        var learningAiRuntimeOps = ExtractRuntimeHttpOperations(app.Services.GetRequiredService<EndpointDataSource>());
+        Assert.Equal(PolicyBlockedLearningAiOperations, learningAiRuntimeOps.ToArray());
+
+        var client = app.GetTestClient();
+        foreach (var (method, path) in new (HttpMethod, string)[]
+        {
+            (HttpMethod.Get, "/api/v1/ai/learning/acknowledgement"),
+            (HttpMethod.Post, "/api/v1/ai/learning/acknowledgement"),
+            (HttpMethod.Post, "/api/v1/ai/learning/acknowledgement/revoke"),
+            (HttpMethod.Post, "/api/v1/ai/learning/tools/classrooms"),
+            (HttpMethod.Post, $"/api/v1/ai/learning/conversations/{Guid.NewGuid():D}/messages"),
+            (HttpMethod.Get, "/api/v1/ai/learning/conversations?limit=10"),
+            (HttpMethod.Get, $"/api/v1/ai/learning/conversations/{Guid.NewGuid():D}"),
+            (HttpMethod.Get, $"/api/v1/ai/learning/conversations/{Guid.NewGuid():D}/messages?limit=10")
+        })
+        {
+            using var req = new HttpRequestMessage(method, path);
+            using var res = await client.SendAsync(req);
+            Assert.Equal(HttpStatusCode.Unauthorized, res.StatusCode);
+        }
+    }
+
+    private SortedSet<string> ExtractRuntimeHttpOperations(EndpointDataSource dataSource)
+    {
+        var runtimeOps = new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var endpoint in dataSource.Endpoints.OfType<RouteEndpoint>())
         {
             var raw = "/" + (endpoint.RoutePattern.RawText ?? string.Empty).TrimStart('/');
             var normalized = NormalizeRouteTemplate(raw);
             var methods = endpoint.Metadata.GetMetadata<HttpMethodMetadata>()?.HttpMethods ?? [];
 
-            // SignalR hub endpoints and internal auth-test endpoints are tracked separately from REST OpenAPI ops.
             if (raw.StartsWith("/hubs/", StringComparison.OrdinalIgnoreCase) ||
                 raw.StartsWith("/auth-test/", StringComparison.OrdinalIgnoreCase))
             {
@@ -151,22 +243,7 @@ public sealed class WorkstreamFRuntimeContractParityTests(ITestOutputHelper outp
             }
         }
 
-        var openApiOps = LoadAllOpenApiOperations();
-
-        var missingFromOpenApi = runtimeOps.Except(openApiOps, StringComparer.OrdinalIgnoreCase).OrderBy(x => x).ToArray();
-        var documentedNotRegistered = openApiOps.Except(runtimeOps, StringComparer.OrdinalIgnoreCase).OrderBy(x => x).ToArray();
-
-        output.WriteLine($"RUNTIME_HTTP_OPS={runtimeOps.Count}");
-        output.WriteLine($"OPENAPI_OPS={openApiOps.Count}");
-        output.WriteLine($"MISSING_FROM_OPENAPI={missingFromOpenApi.Length}");
-        foreach (var op in missingFromOpenApi)
-            output.WriteLine($"  MISSING_DOC: {op}");
-        output.WriteLine($"DOCUMENTED_NOT_REGISTERED={documentedNotRegistered.Length}");
-        foreach (var op in documentedNotRegistered)
-            output.WriteLine($"  NOT_REGISTERED: {op}");
-
-        Assert.Empty(missingFromOpenApi);
-        Assert.Empty(documentedNotRegistered);
+        return runtimeOps;
     }
 
     private static HashSet<string> LoadAllOpenApiOperations()

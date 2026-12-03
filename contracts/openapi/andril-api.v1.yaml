@@ -3255,3 +3255,152 @@ paths:
       responses:
         '200':
           description: Report receipt returned cleanly.
+  /api/v1/ai/learning/acknowledgement:
+    get:
+      summary: Read Learning AI privacy notice acknowledgement state (policy-gated by Learning:AiRuntime:Enabled and authoritative IAiPrivacyNoticeGate)
+      operationId: learningAiAcknowledgementGet
+      responses:
+        '200':
+          description: Current AI notice acknowledgement state returned cleanly.
+        '403':
+          description: Denied by actor authorization or privacy boundary.
+        '503':
+          description: Learning AI runtime or privacy authority unavailable.
+    post:
+      summary: Record Learning AI privacy notice acknowledgement (does not by itself satisfy processing-consent IAiPrivacyNoticeGate)
+      operationId: learningAiAcknowledgementCreate
+      responses:
+        '200':
+          description: Acknowledgement state recorded cleanly.
+        '400':
+          description: Invalid acknowledgement request or revision.
+        '403':
+          description: Denied by actor authorization.
+        '409':
+          description: Revision or idempotency conflict.
+        '503':
+          description: Learning AI runtime or privacy authority unavailable.
+  /api/v1/ai/learning/acknowledgement/revoke:
+    post:
+      summary: Revoke Learning AI privacy notice acknowledgement
+      operationId: learningAiAcknowledgementRevoke
+      responses:
+        '200':
+          description: Acknowledgement revoked cleanly.
+        '400':
+          description: Invalid revocation request.
+        '403':
+          description: Denied by actor authorization.
+        '409':
+          description: Revision or idempotency conflict.
+        '503':
+          description: Learning AI runtime or privacy authority unavailable.
+  /api/v1/ai/learning/tools/{tool}:
+    post:
+      summary: Execute read-only Learning AI classroom or partner search tool (requires satisfied IAiPrivacyNoticeGate)
+      operationId: learningAiToolExecute
+      parameters:
+        - name: tool
+          in: path
+          required: true
+          schema:
+            type: string
+            enum: [classrooms, partners]
+      responses:
+        '200':
+          description: Tool search result returned cleanly.
+        '400':
+          description: Invalid tool request.
+        '403':
+          description: Privacy gate or actor authorization denied.
+        '503':
+          description: Learning AI runtime or privacy authority unavailable.
+  /api/v1/ai/learning/conversations:
+    get:
+      summary: List private Learning AI conversations (policy-gated by Learning:AiHistory:Enabled and satisfied IAiPrivacyNoticeGate)
+      operationId: learningAiConversationsList
+      parameters:
+        - name: limit
+          in: query
+          required: true
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 50
+      responses:
+        '200':
+          description: Paginated AI conversation summaries returned cleanly.
+        '400':
+          description: Invalid limit parameter.
+        '403':
+          description: Privacy gate or actor authorization denied.
+        '503':
+          description: AI history or privacy authority unavailable.
+  /api/v1/ai/learning/conversations/{conversationId}:
+    get:
+      summary: Read single private Learning AI conversation summary (requires satisfied IAiPrivacyNoticeGate)
+      operationId: learningAiConversationGet
+      parameters:
+        - name: conversationId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Conversation summary returned cleanly.
+        '400':
+          description: Invalid conversationId.
+        '403':
+          description: Privacy gate or actor authorization denied.
+        '503':
+          description: AI history or privacy authority unavailable.
+  /api/v1/ai/learning/conversations/{conversationId}/messages:
+    get:
+      summary: Read private Learning AI conversation messages (requires satisfied IAiPrivacyNoticeGate)
+      operationId: learningAiConversationMessagesList
+      parameters:
+        - name: conversationId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: limit
+          in: query
+          required: true
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 50
+      responses:
+        '200':
+          description: Paginated AI messages returned cleanly.
+        '400':
+          description: Invalid conversationId or limit.
+        '403':
+          description: Privacy gate or actor authorization denied.
+        '503':
+          description: AI history or privacy authority unavailable.
+    post:
+      summary: Submit Learning AI prompt (enforces 500-character maximum and satisfied IAiPrivacyNoticeGate)
+      operationId: learningAiConversationMessageSend
+      parameters:
+        - name: conversationId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '204':
+          description: AI turn processed and persisted cleanly.
+        '400':
+          description: Input exceeds 500 characters or invalid request.
+        '403':
+          description: Privacy gate or actor authorization denied.
+        '409':
+          description: Dispatch idempotency or state conflict.
+        '503':
+          description: AI provider or privacy authority unavailable.
