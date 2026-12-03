@@ -213,7 +213,7 @@ public sealed class FlightPointsGrantAtomicityPostgresTests
         cmd.Parameters.AddWithValue("sha", new string('A', 64));
         cmd.Parameters.AddWithValue("started", now.AddMinutes(-2));
         cmd.Parameters.AddWithValue("completed", now.AddMinutes(-1));
-        cmd.Parameters.AddWithValue("expires", now.AddMinutes(5));
+        cmd.Parameters.AddWithValue("expires", now.AddMinutes(-1));
         cmd.Parameters.AddWithValue("now", now);
         await cmd.ExecuteNonQueryAsync();
     }

@@ -13,23 +13,17 @@ public sealed class WorkstreamDGroupDormancyPostgresTests
     [LocalPostgresFact]
     public async Task GroupDormancyAuthorities_ReadChatActivity_ArchiveAndRestore_WhileHoldingPermanentDeletion()
     {
-        await using var store = await SocialLifecycleDatabase.CreateAsync();
-        await using (var groups = new GroupsDbContext(
-            new DbContextOptionsBuilder<GroupsDbContext>().UseNpgsql(store.Database.ConnectionString).Options))
-        {
-            await groups.Database.MigrateAsync();
-        }
+        await using var f = await SharedGroupsDatabase.CreateAsync();
         await using (var messaging = new MessagingStoreDbContext(
-            new DbContextOptionsBuilder<MessagingStoreDbContext>().UseNpgsql(store.Database.ConnectionString).Options))
+            new DbContextOptionsBuilder<MessagingStoreDbContext>().UseNpgsql(f.Database.ConnectionString).Options))
         {
             await messaging.Database.MigrateAsync();
         }
 
-        var actor = await SocialQuestionnaireHttpPostgresTests.SeedAsync(store, active: true, minor: false, module: "hobbies");
+        var actor = await f.SeedAsync("hobbies");
         var groupId = Guid.NewGuid();
-        var groupOptions = new DbContextOptionsBuilder<GroupsDbContext>().UseNpgsql(store.Database.ConnectionString).Options;
 
-        await using (var groups = new GroupsDbContext(groupOptions))
+        await using (var groups = f.Open())
         {
             await groups.Database.ExecuteSqlInterpolatedAsync($"""
                 INSERT INTO andril_groups.groups(id, module, kind, name, creator_profile_id, visibility, is_discoverable, is_active, is_open, revision)
@@ -38,7 +32,7 @@ public sealed class WorkstreamDGroupDormancyPostgresTests
         }
 
         var repo = new PostgresGroupLifecycleRepository(
-            groupOptions,
+            f.Options(),
             new PostgresGroupLifecycleTransactionAuthority(),
             new PostgresGroupMessageActivityAuthority());
 
