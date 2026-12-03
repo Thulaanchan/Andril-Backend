@@ -104,6 +104,19 @@ public sealed class WorkstreamECommsPushAiSecurityTests
             new StringContent("{}", System.Text.Encoding.UTF8, "application/json"));
         Assert.True(unauthDeviceResponse.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden);
 
+        var unauthPrefsResponse = await client.GetAsync("/api/v1/notifications/social/preferences");
+        Assert.True(unauthPrefsResponse.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden);
+
+        using (var scope = app.Services.CreateScope())
+        {
+            Assert.IsType<Andril.Persistence.Repositories.Communication.PostgresNotificationChannelPreferenceStore>(
+                scope.ServiceProvider.GetRequiredService<INotificationChannelPreferenceReader>());
+            Assert.IsType<Andril.Persistence.Repositories.Communication.PostgresNotificationChannelPreferenceStore>(
+                scope.ServiceProvider.GetRequiredService<INotificationChannelPreferenceWriter>());
+            Assert.IsType<Andril.Persistence.Repositories.Communication.PostgresNotificationEventPublisher>(
+                scope.ServiceProvider.GetRequiredService<INotificationEventPublisher>());
+        }
+
         // B04-T22: MoodTone continues failing closed across all modules without approved Social vocabulary.
         var conversationId = Guid.NewGuid();
         Assert.Throws<ArgumentException>(() => ChatTextMessageDraft.Create(ChatModule.Learning, conversationId, "hi", "calm"));
@@ -158,7 +171,7 @@ public sealed class WorkstreamECommsPushAiSecurityTests
     }
 
     [Fact]
-    public void AiProviderReadiness_FailsClosedByDefault_Enforces500GraphemeLimit_AndWiresHardenedHttpClientWhenValid()
+    public async Task AiProviderReadiness_FailsClosedByDefault_Enforces500GraphemeLimit_AndWiresHardenedHttpClientWhenValid()
     {
         var emptyReport = AiProviderReadinessInspector.Inspect(new ConfigurationBuilder().Build());
         Assert.False(emptyReport.Enabled);
@@ -203,6 +216,65 @@ public sealed class WorkstreamECommsPushAiSecurityTests
 
         var redacted = new AiExternalProviderOptions { ApiKey = "secret-bearer-token" }.ToString();
         Assert.DoesNotContain("secret-bearer-token", redacted, StringComparison.Ordinal);
+
+        // B05-T15: Configured AI provider wires OpenAiResponsesDispatchBoundary and OpenAiLearningResponseProvider
+        // while still enforcing the 500-grapheme limit for both Free and Premium.
+        var aiServices = new ServiceCollection();
+        aiServices.AddSingleton<IConfiguration>(validConfig);
+        aiServices.AddSingleton<IAiPrivacyNoticeGate>(new AllowAllAiPrivacyGate());
+        aiServices.AddVerifiedLearningAiRuntime(new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["Learning:AiRuntime:Enabled"] = "true",
+                ["Learning:AiRuntime:RuntimeRole"] = "learning_ai_role",
+                ["Ai:Provider:Enabled"] = "true",
+                ["Ai:Provider:Provider"] = "OpenAiResponses",
+                ["Ai:Provider:ApiKey"] = "sk_test_synthetic_valid_key_value_012345"
+            })
+            .Build());
+        using var aiProvider = aiServices.BuildServiceProvider();
+        Assert.IsType<OpenAiResponsesDispatchBoundary>(aiProvider.GetRequiredService<IAiProviderDispatchBoundary>());
+        var responseProvider = Assert.IsType<OpenAiLearningResponseProvider>(aiProvider.GetRequiredService<IAiResponseProvider>());
+        await Assert.ThrowsAsync<ArgumentException>(() =>
+            responseProvider.GenerateAsync(new AiProviderPrompt(Andril.AI.ChatBox.AiModule.Learning, new string('x', 501))));
+    }
+
+    [Fact]
+    public void LiveKitCallingClient_MintsParticipantToken_AndVerifiesSignedWebhook_WhileFailingClosedWhenTampered()
+    {
+        var config = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["Communication:LiveKit:Enabled"] = "true",
+                ["Communication:LiveKit:ApiEndpoint"] = "https://rtc.andril.example/",
+                ["Communication:LiveKit:RtcEndpoint"] = "wss://rtc.andril.example/",
+                ["Communication:LiveKit:ApiKey"] = "LKAPI_SYNTHETIC_KEY_01",
+                ["Communication:LiveKit:ApiSecret"] = "SYNTHETIC_LIVEKIT_SECRET_AT_LEAST_32_BYTES_LONG_0123456789"
+            })
+            .Build();
+
+        var services = new ServiceCollection();
+        LiveKitCallingClient.AddHttpClient(services, config);
+        using var sp = services.BuildServiceProvider();
+        var client = new LiveKitCallingClient(sp.GetRequiredService<IHttpClientFactory>(), config);
+
+        Assert.True(client.IsConfigured);
+        var cred = client.IssueParticipantToken("room-1", "actor-1", "video");
+        Assert.Equal("room-1", cred.RoomName);
+        Assert.Equal("actor-1", cred.Identity);
+        Assert.Equal(3, cred.Token.Split('.').Length);
+        Assert.DoesNotContain(cred.Token, cred.ToString(), StringComparison.Ordinal);
+
+        // Tampered or missing webhook authorization strictly fails closed:
+        var body = System.Text.Encoding.UTF8.GetBytes("{\"id\":\"evt_1\",\"event\":\"room_started\",\"room\":{\"name\":\"room-1\"}}");
+        Assert.Null(client.VerifyWebhook(body, null));
+        Assert.Null(client.VerifyWebhook(body, "Bearer invalid.jwt.token"));
+    }
+
+    private sealed class AllowAllAiPrivacyGate : IAiPrivacyNoticeGate
+    {
+        public Task<AiPrivacyNoticeGateOutcome> EvaluateAsync(AiAuthorizedActor actor, CancellationToken cancellationToken = default) =>
+            Task.FromResult(AiPrivacyNoticeGateOutcome.Satisfied);
     }
 
     private sealed class DenyByDefaultAccountService : IAccountService

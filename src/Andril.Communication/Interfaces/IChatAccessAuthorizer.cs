@@ -21,6 +21,8 @@ public sealed record ChatAuthorizedActor(
     ChatModule Module,
     Guid ConversationId)
 {
+    public Guid? DirectPeerProfileId { get; init; }
+
     public override string ToString() => nameof(ChatAuthorizedActor);
 }
 
@@ -57,6 +59,14 @@ public interface IChatAccessAuthorizer
         ChatModule module,
         Guid conversationId,
         CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Authorizes module-level operations (such as listing conversations) without a conversation target.
+    /// </summary>
+    Task<ChatAuthorizedActor?> AuthorizeModuleAsync(
+        ChatModule module,
+        CancellationToken cancellationToken = default) =>
+        Task.FromResult<ChatAuthorizedActor?>(null);
 }
 
 public enum ChatOperation

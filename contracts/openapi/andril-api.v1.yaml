@@ -594,6 +594,231 @@ components:
         and top-level email_confirmed_at through the configured Auth endpoint. This
         does not establish onboarding completion, module eligibility or instant revocation.
 paths:
+  /api/v1/communication/chat/conversations:
+    get:
+      operationId: listChatConversations
+      summary: List module-scoped conversations for the active caller
+      description: Requires Communication:Chat:Enabled, confirmed identity, and active module standing. No-store response.
+      parameters:
+        - { name: module, in: query, required: true, schema: { type: string, enum: [learning, hobbies, social] } }
+        - { name: limit, in: query, required: false, schema: { type: integer, minimum: 1, maximum: 100 } }
+      responses:
+        '200': { description: Authorized conversation summaries for this module. }
+        '400': { description: Invalid query parameters. }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: Active module authorization denied. }
+    post:
+      operationId: createChatConversation
+      summary: Create or retrieve a Social direct match conversation
+      description: Requires Communication:Chat:Enabled, confirmed identity, active Social match, and exact direct peer binding.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [module, conversationId, peerProfileId]
+              properties:
+                module: { type: string, enum: [learning, hobbies, social] }
+                conversationId: { type: string, format: uuid }
+                peerProfileId: { type: string, format: uuid }
+      responses:
+        '200': { description: Conversation created or retrieved. }
+        '400': { description: Invalid request. }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: Match or peer authorization denied. }
+  /api/v1/communication/chat/conversations/group:
+    post:
+      operationId: syncGroupChatConversation
+      summary: Create or synchronize a group chat conversation with active group memberships
+      description: Requires Communication:Chat:Enabled, confirmed identity, and active group membership.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [module, conversationId, groupId]
+              properties:
+                module: { type: string, enum: [learning, hobbies, social] }
+                conversationId: { type: string, format: uuid }
+                groupId: { type: string, format: uuid }
+      responses:
+        '200': { description: Group conversation synchronized. }
+        '400': { description: Invalid request. }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: Group membership authorization denied. }
+  /api/v1/communication/chat/conversations/{conversationId}/messages:
+    parameters:
+      - { name: conversationId, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      operationId: listChatMessages
+      summary: Read cursor-paginated chat messages in an authorized conversation
+      parameters:
+        - { name: module, in: query, required: true, schema: { type: string, enum: [learning, hobbies, social] } }
+        - { name: beforeUtc, in: query, required: false, schema: { type: string, format: date-time } }
+        - { name: limit, in: query, required: false, schema: { type: integer, minimum: 1, maximum: 100 } }
+      responses:
+        '200': { description: Authorized conversation message history. }
+        '400': { description: Invalid query. }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: Conversation authorization denied. }
+    post:
+      operationId: appendChatMessage
+      summary: Append a chat message with canonical messageId idempotency and MoodTone policy
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [module, messageId, text]
+              properties:
+                module: { type: string, enum: [learning, hobbies, social] }
+                messageId: { type: string, format: uuid }
+                text: { type: string, minLength: 1 }
+                moodTone: { type: string, nullable: true }
+      responses:
+        '201': { description: Message persisted or idempotently replayed. }
+        '400': { description: Invalid message or unapproved MoodTone. }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: Conversation authorization denied. }
+  /api/v1/communication/chat/conversations/{conversationId}/messages/{messageId}/receipts:
+    parameters:
+      - { name: conversationId, in: path, required: true, schema: { type: string, format: uuid } }
+      - { name: messageId, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      operationId: acknowledgeChatMessage
+      summary: Persist the recipient's delivery or read acknowledgement
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [module, read]
+              properties:
+                module: { type: string, enum: [learning, hobbies, social] }
+                read: { type: boolean }
+      responses:
+        '204': { description: Recipient acknowledgement persisted or already recorded. }
+        '400': { description: Invalid module or UUID. }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: Current authority or message acknowledgement denied. }
+    get:
+      operationId: getChatMessageReceipts
+      summary: Read persisted acknowledgements within an authorized conversation
+      parameters:
+        - { name: module, in: query, required: true, schema: { type: string, enum: [learning, hobbies, social] } }
+      responses:
+        '200': { description: Persisted acknowledgements for this exact module, conversation and message. }
+        '400': { description: Invalid module or UUID. }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: Current conversation authority denied. }
+  /api/v1/communication/calls:
+    post:
+      operationId: initiateCall
+      summary: Initiate a LiveKit voice or video call for an authorized conversation
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [module, conversationId, callId, calleeProfileId, callType]
+              properties:
+                module: { type: string, enum: [learning, hobbies, social] }
+                conversationId: { type: string, format: uuid }
+                callId: { type: string, format: uuid }
+                calleeProfileId: { type: string, format: uuid }
+                callType: { type: string, enum: [audio, video] }
+      responses:
+        '201': { description: Call initiated and LiveKit room created. }
+        '400': { description: Invalid call request. }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: Conversation authorization denied. }
+        '503': { description: LiveKit calling provider unavailable. }
+  /api/v1/communication/calls/{callId}:
+    parameters:
+      - { name: callId, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      operationId: getCallSession
+      summary: Read current call session state for an authorized participant
+      parameters:
+        - { name: module, in: query, required: true, schema: { type: string, enum: [learning, hobbies, social] } }
+      responses:
+        '200': { description: Call session state. }
+        '400': { description: Invalid query. }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: Authorization denied. }
+        '404': { description: Call not found. }
+  /api/v1/communication/calls/{callId}/accept:
+    parameters:
+      - { name: callId, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      operationId: acceptCall
+      summary: Callee accepts a ringing call
+      responses:
+        '200': { description: Call accepted. }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: Authorization denied. }
+        '409': { description: Version or state conflict. }
+  /api/v1/communication/calls/{callId}/reject:
+    parameters:
+      - { name: callId, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      operationId: rejectCall
+      summary: Callee rejects a ringing call and closes LiveKit room
+      responses:
+        '200': { description: Call rejected. }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: Authorization denied. }
+        '409': { description: Version or state conflict. }
+  /api/v1/communication/calls/{callId}/cancel:
+    parameters:
+      - { name: callId, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      operationId: cancelCall
+      summary: Caller cancels an initiated/ringing call and closes LiveKit room
+      responses:
+        '200': { description: Call cancelled. }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: Authorization denied. }
+        '409': { description: Version or state conflict. }
+  /api/v1/communication/calls/{callId}/end:
+    parameters:
+      - { name: callId, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      operationId: endCall
+      summary: Participant ends a call and closes LiveKit room
+      responses:
+        '200': { description: Call ended. }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: Authorization denied. }
+        '409': { description: Version or state conflict. }
+  /api/v1/communication/calls/{callId}/token:
+    parameters:
+      - { name: callId, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      operationId: issueCallParticipantToken
+      summary: Issue short-lived LiveKit participant token after revalidating conversation authority
+      parameters:
+        - { name: module, in: query, required: true, schema: { type: string, enum: [learning, hobbies, social] } }
+      responses:
+        '200': { description: Short-lived LiveKit room credential. }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: Conversation authorization denied or revoked. }
+        '409': { description: Call not in joinable state. }
+        '503': { description: LiveKit calling provider unavailable. }
+  /api/v1/communication/calls/webhooks/livekit:
+    post:
+      operationId: ingestLiveKitWebhook
+      summary: Verify and deduplicate signed LiveKit webhook events
+      security: []
+      responses:
+        '200': { description: Webhook verified and recorded. }
+        '401': { description: Invalid LiveKit webhook signature or SHA-256 digest. }
+        '503': { description: LiveKit calling provider unavailable. }
   /api/v1/account/profiles/{module}/photos/{photoId}:
     parameters:
       - { name: module, in: path, required: true, schema: { type: string, enum: [learning, hobbies, social] } }
@@ -1179,6 +1404,50 @@ paths:
                 $ref: '#/components/schemas/AccountProblem'
         '503':
           $ref: '#/components/responses/AccountUnavailable'
+  /api/v1/notifications/{module}/preferences:
+    parameters:
+      - name: module
+        in: path
+        required: true
+        schema:
+          type: string
+          enum: [learning, hobbies, social]
+    get:
+      operationId: NotificationsGetChannelPreferencesV1
+      summary: Read explicit notification channel choices for the owned active module
+      description: >-
+        Requires Notifications:EnablePersistence, bearer and confirmed identity.
+        Server resolves the owned profile; no stored choice returns 404.
+        Responses are Cache-Control no-store.
+      responses:
+        '200': { description: Explicit persisted channel choices. }
+        '400': { description: Unsupported module. }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: Owned active eligible scope unavailable. }
+        '404': { description: No explicit preferences stored. }
+    put:
+      operationId: NotificationsSetChannelPreferencesV1
+      summary: Persist explicit channel choices for the owned active module
+      description: >-
+        Requires Notifications:EnablePersistence, bearer and confirmed identity.
+        All three booleans are required; unknown fields are rejected.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [inAppEnabled, pushEnabled, emailEnabled]
+              properties:
+                inAppEnabled: { type: boolean }
+                pushEnabled: { type: boolean }
+                emailEnabled: { type: boolean }
+      responses:
+        '204': { description: Explicit preferences persisted; no-store. }
+        '400': { description: Invalid module or missing/invalid channel choices. }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: Owned active eligible scope unavailable. }
   /api/v1/notifications/{module}:
     parameters:
       - name: module

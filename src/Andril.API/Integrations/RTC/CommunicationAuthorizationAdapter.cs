@@ -234,6 +234,7 @@ public sealed class CommunicationAuthorizationAdapter : IChatAccessAuthorizer
             int callerAge = AgeEligibilityPolicy.CalculateAge(demographics.DateOfBirth, today);
 
             // 5. Module-specific communication authorization
+            Guid? directPeerProfileId = null;
             if (module == ChatModule.Social)
             {
                 // Social age-gate: 18+ strictly required
@@ -355,6 +356,8 @@ public sealed class CommunicationAuthorizationAdapter : IChatAccessAuthorizer
                     {
                         return null;
                     }
+
+                    directPeerProfileId = recipientProfileId;
                 }
             }
             else
@@ -414,7 +417,10 @@ public sealed class CommunicationAuthorizationAdapter : IChatAccessAuthorizer
                 return null;
             }
 
-            return new ChatAuthorizedActor(subjectId, account.Id, profile.ProfileId, module, conversationId);
+            return new ChatAuthorizedActor(subjectId, account.Id, profile.ProfileId, module, conversationId)
+            {
+                DirectPeerProfileId = directPeerProfileId
+            };
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -426,6 +432,43 @@ public sealed class CommunicationAuthorizationAdapter : IChatAccessAuthorizer
             cancellationToken.ThrowIfCancellationRequested();
             return null;
         }
+    }
+
+    /// <inheritdoc />
+    public async Task<ChatAuthorizedActor?> AuthorizeModuleAsync(
+        ChatModule module,
+        CancellationToken cancellationToken = default)
+    {
+        var outcome = await AuthorizeAsync(
+            new ChatAuthorizationRequest(ChatOperation.ListConversations, module, null),
+            cancellationToken);
+        if (outcome != ChatAuthorizationOutcome.Allowed ||
+            _currentUser.UserId is not Guid subjectId ||
+            _accountsDb is null)
+        {
+            return null;
+        }
+
+        var moduleName = module switch
+        {
+            ChatModule.Learning => GroupParticipationAuthorizationPolicy.LearningModule,
+            ChatModule.Hobbies => GroupParticipationAuthorizationPolicy.HobbiesModule,
+            ChatModule.Social => GroupParticipationAuthorizationPolicy.SocialModule,
+            _ => null
+        };
+        if (moduleName is null)
+            return null;
+
+        var profile = await _profileService.GetAsync(moduleName, cancellationToken);
+        var account = await _accountsDb.Accounts.AsNoTracking()
+            .Where(a => a.SupabaseUserId == subjectId)
+            .Select(a => new { a.Id })
+            .FirstOrDefaultAsync(cancellationToken);
+
+        if (profile is null || profile.ProfileId == Guid.Empty || account is null || account.Id == Guid.Empty)
+            return null;
+
+        return new ChatAuthorizedActor(subjectId, account.Id, profile.ProfileId, module, Guid.Empty);
     }
 
     /// <inheritdoc />

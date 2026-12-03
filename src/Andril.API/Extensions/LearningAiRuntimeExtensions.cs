@@ -38,11 +38,19 @@ public static class LearningAiRuntimeExtensions
         services.TryAddScoped<IAiActorAuthorization, AccountBackedAiActorAuthorization>();
         services.TryAddScoped<AiPrivacyNoticeGuard>();
 
-        // Register hardened OpenAI Responses HttpClient only when explicitly enabled & valid,
-        // while still failing closed on dispatch/provider boundaries without explicit dispatch authority.
-        Andril.API.Integrations.AI.AiProviderReadinessInspector.AddVerifiedAiProviderHttpClient(services, configuration);
-        services.TryAddSingleton<IAiProviderDispatchBoundary, UnconfiguredAiProviderDispatchBoundary>();
-        services.TryAddSingleton<IAiResponseProvider, UnconfiguredAiResponseProvider>();
+        // Register hardened OpenAI Responses HttpClient & provider adapters only when explicitly enabled & valid,
+        // while failing closed on dispatch/provider boundaries when unconfigured.
+        AiProviderReadinessInspector.AddVerifiedAiProviderHttpClient(services, configuration);
+        if (AiProviderReadinessInspector.Inspect(configuration).Configured)
+        {
+            services.TryAddScoped<IAiProviderDispatchBoundary, OpenAiResponsesDispatchBoundary>();
+            services.TryAddScoped<IAiResponseProvider, OpenAiLearningResponseProvider>();
+        }
+        else
+        {
+            services.TryAddSingleton<IAiProviderDispatchBoundary, UnconfiguredAiProviderDispatchBoundary>();
+            services.TryAddSingleton<IAiResponseProvider, UnconfiguredAiResponseProvider>();
+        }
 
         if (services.Any(d => d.ServiceType == typeof(IAiPrivacyAcknowledgementRepository))
             && services.Any(d => d.ServiceType == typeof(IAiDispatchOperationRepository))
