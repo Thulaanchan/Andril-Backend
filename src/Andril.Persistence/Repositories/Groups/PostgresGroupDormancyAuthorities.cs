@@ -138,11 +138,11 @@ public sealed class PostgresGroupLifecycleTransactionAuthority : IGroupLifecycle
         if (operation == GroupLifecycleOperation.Restore)
         {
             var binding = await database.Database.SqlQuery<OwnerSessionBinding>($"""
-                SELECT a.id AS "AccountId", a.supabase_subject AS "SubjectId"
+                SELECT a.id AS "AccountId", a.supabase_user_id AS "SubjectId"
                 FROM andril_groups.groups g
-                JOIN andril_accounts.module_profiles mp
-                  ON mp.id = g.creator_profile_id AND lower(mp.module_name) = lower(g.module)
-                JOIN andril_accounts.accounts a
+                JOIN andril_identity.private_module_profiles mp
+                  ON mp.id = g.creator_profile_id AND lower(mp.module) = lower(g.module)
+                JOIN andril_identity.accounts a
                   ON a.id = mp.account_id
                 WHERE g.id = {group.GroupId}
                   AND g.module = {group.Scope.Module}
