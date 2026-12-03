@@ -20,6 +20,12 @@ public sealed record CreateLearningActivityRequest(Guid[]? TargetProfiles = null
     Guid WantedSkillId = default, string[]? Commitments = null, Guid[]? SkillIds = null,
     Guid? RelatedOfferId = null, Guid? CircleId = null)
 {
+    [JsonConstructor]
+    public CreateLearningActivityRequest()
+        : this(null, Guid.Empty, Guid.Empty, null, null, null, null)
+    {
+    }
+
     public override string ToString() => "Private Learning creation [content and references omitted]";
 }
 

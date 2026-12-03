@@ -51,7 +51,18 @@ The four solution test projects are `Andril.UnitTests`, `Andril.IntegrationTests
 | Onboarding | `GET /api/v1/onboarding/status` |
 | Notifications | `GET /api/v1/notifications/{module}`; `GET /api/v1/notifications/{module}/{notificationId:guid}`; `PATCH /api/v1/notifications/{module}/{notificationId:guid}/read` |
 
-These are 21 shared operations plus health. There are no active Learning, Diary or AI feature endpoints in the current API composition. Test-only probe/prototype routes do not count as application APIs.
+These are 21 baseline shared operations plus health under default minimal settings. With the standardized team integration configuration (`src/Andril.API/appsettings.TeamIntegration.json`), all 211 canonical operations across M1–M6 are exposed (preserving the 8 policy-blocked Learning AI endpoints until `AI-PRIV-02` / `TD-03` is approved). Test-only probe/prototype routes do not count as application APIs.
+
+## Team Backend Startup
+
+All six team members can run the same canonical APIs locally for Flutter and Angular Admin integration without committing secrets:
+
+1. See [TEAM_BACKEND_SETUP.md](TEAM_BACKEND_SETUP.md) for `.NET User Secrets` setup, 20-track PostgreSQL migration via `scripts/database/Deploy-AndrilDatabase.ps1`, Flutter (`10.0.2.2:5080` / `-BindLan`), and Angular Admin (`localhost:4200` CORS).
+2. Start the backend with one command:
+   ```powershell
+   powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\development\Start-AndrilTeamBackend.ps1
+   ```
+3. Standard local endpoints: `http://localhost:5080`, `https://localhost:7080`, `/swagger`, `/openapi/v1.json`, `/health`, and `/health/ready`.
 
 The [OpenAPI contract](contracts/openapi/andril-api.v1.yaml) documents account, profile/photo, onboarding, health and the three existing Notification routes listed above. Notification access requires bearer authentication plus a matching server-established confirmed identity and is isolated to the caller's private module profile. The current default identity middleware excludes Notification paths from confirmed-identity feature establishment, so requests lacking that feature fail closed with 403 before account lookup. Recipient resolution and the Notification repository remain Deny-All. Documented success responses are conditional controller contracts; production Notification access, persistence, providers and delivery are not activated. M2 identity review and M5/M6 contract/client review remain required; **P-19 contract publication/versioning remains PENDING**.
 

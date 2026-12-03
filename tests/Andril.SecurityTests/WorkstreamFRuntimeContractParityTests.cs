@@ -221,6 +221,67 @@ public sealed class WorkstreamFRuntimeContractParityTests(ITestOutputHelper outp
         }
     }
 
+    [Fact]
+    public async Task TeamIntegrationConfig_Registers211CanonicalOps_AndExposesSwaggerAndOpenApiWithoutEnablingBlockedLearningAi()
+    {
+        using var factory = new WebApplicationFactory<Program>();
+        using var host = factory.WithWebHostBuilder(b =>
+        {
+            b.UseEnvironment(Environments.Development);
+            b.UseSetting("Andril:TeamIntegration:Enabled", "true");
+            b.UseSetting("ConnectionStrings:AndrilAccounts", "Host=127.0.0.1;Port=5432;Database=andril_parity;Username=andril_app;Password=parity-unused");
+            b.UseSetting("ConnectionStrings:DefaultConnection", "Host=127.0.0.1;Port=5432;Database=andril_parity;Username=andril_app;Password=parity-unused");
+            b.UseSetting("ConnectionStrings:AndrilEconomy", "Host=127.0.0.1;Port=5432;Database=andril_parity;Username=andril_app;Password=parity-unused");
+            b.UseSetting("ConnectionStrings:FinancialSessionAuthorityWriter", "Host=127.0.0.1;Port=5432;Database=andril_parity;Username=andril_app;Password=parity-unused");
+            b.UseSetting("SupabaseAuth:Url", "https://parity.supabase.co");
+            b.UseSetting("SupabaseAuth:Issuer", "https://parity.supabase.co/auth/v1");
+            b.UseSetting("SupabaseAuth:Audience", "authenticated");
+            b.UseSetting("SupabaseAuth:PublishableKey", "sb_publishable_parity_only");
+            b.ConfigureServices(services =>
+            {
+                foreach (var descriptor in services.Where(d => d.ServiceType == typeof(IHostedService)).ToList())
+                {
+                    services.Remove(descriptor);
+                }
+            });
+        });
+
+        var runtimeOps = ExtractRuntimeHttpOperations(host.Services.GetRequiredService<EndpointDataSource>());
+        foreach (var blocked in PolicyBlockedLearningAiOperations)
+        {
+            Assert.DoesNotContain(blocked, runtimeOps);
+        }
+        Assert.Contains("GET /api/v1/admin/ai-safety/flags", runtimeOps);
+        Assert.Contains("GET /api/v1/hobbies/map/attractions", runtimeOps);
+        Assert.Contains("GET /api/learning/home", runtimeOps);
+        Assert.True(runtimeOps.Count >= 211, $"Expected >= 211 TeamIntegration ops (including QA/OpenAPI), got {runtimeOps.Count}");
+
+        var server = host.Server;
+        var healthCtx = await server.SendAsync(http =>
+        {
+            http.Request.Method = "GET";
+            http.Request.Path = "/health";
+            http.Request.Scheme = "https";
+            http.Request.Host = new("localhost");
+        });
+        Assert.Equal(200, healthCtx.Response.StatusCode);
+
+        var openApiCtx = await server.SendAsync(http =>
+        {
+            http.Request.Method = "GET";
+            http.Request.Path = "/openapi/v1.json";
+            http.Request.Scheme = "https";
+            http.Request.Host = new("localhost");
+            http.Connection.LocalIpAddress = IPAddress.Loopback;
+            http.Connection.RemoteIpAddress = IPAddress.Loopback;
+        });
+        Assert.Equal(200, openApiCtx.Response.StatusCode);
+        var openApiJson = await new StreamReader(openApiCtx.Response.Body).ReadToEndAsync();
+        using var doc = JsonDocument.Parse(openApiJson);
+        Assert.True(doc.RootElement.TryGetProperty("paths", out var paths));
+        Assert.False(paths.TryGetProperty("/api/v1/ai/learning/conversations", out _));
+    }
+
     private SortedSet<string> ExtractRuntimeHttpOperations(EndpointDataSource dataSource)
     {
         var runtimeOps = new SortedSet<string>(StringComparer.OrdinalIgnoreCase);

@@ -10,6 +10,15 @@ if (args.Contains("--bootstrap-superadmin"))
 }
 
 var builder = WebApplication.CreateBuilder(args);
+if (builder.Environment.IsDevelopment() &&
+    (builder.Configuration.GetValue<bool>("Andril:TeamIntegration:Enabled") || args.Contains("--team-integration")))
+{
+    builder.Configuration
+        .AddJsonFile("appsettings.TeamIntegration.json", optional: false, reloadOnChange: false)
+        .AddUserSecrets<Program>(optional: true)
+        .AddEnvironmentVariables()
+        .AddCommandLine(args);
+}
 builder.Services.AddControllers()
     .AddControlledSocialQuestionnaireResponses(builder.Configuration)
     .AddControlledSocialMatching(builder.Configuration)
@@ -64,6 +73,21 @@ if (builder.Environment.IsDevelopment())
     builder.Services.AddM2RuntimeOpenApi();
     builder.Services.AddMainApplicationWalletRead(builder.Configuration, builder.Environment.IsDevelopment());
     builder.Services.AddControlledQaCombinedHost(builder.Configuration, builder.Environment.IsDevelopment());
+
+    var allowedOrigins = builder.Configuration.GetSection("Cors:AllowedOrigins").Get<string[]>() ?? [];
+    if (allowedOrigins.Length > 0)
+    {
+        builder.Services.AddCors(options =>
+        {
+            options.AddPolicy("AndrilTeamCors", policy =>
+            {
+                policy.WithOrigins(allowedOrigins)
+                    .AllowAnyHeader()
+                    .AllowAnyMethod()
+                    .AllowCredentials();
+            });
+        });
+    }
 }
 
 var app = builder.Build();
@@ -106,6 +130,11 @@ if (app.Environment.IsDevelopment())
 }
 
 app.UseAuthentication();
+if (app.Environment.IsDevelopment() &&
+    (app.Configuration.GetSection("Cors:AllowedOrigins").Get<string[]>()?.Length ?? 0) > 0)
+{
+    app.UseCors("AndrilTeamCors");
+}
 app.UseRateLimiter();
 app.UseMiddleware<Andril.API.Middleware.ConfirmedAccountIdentityMiddleware>();
 app.UseAuthorization();
