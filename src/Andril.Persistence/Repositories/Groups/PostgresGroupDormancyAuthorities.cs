@@ -9,9 +9,39 @@ namespace Andril.Persistence.Repositories.Groups;
 /// <see cref="GroupDormancyCoordinator"/> (<c>B05-T19</c>). Fails closed (<c>null</c>)
 /// when <c>andril_chat</c> schema is absent or unreadable.
 /// </summary>
-public sealed class PostgresGroupMessageActivityAuthority : IGroupMessageActivityAuthority
+public sealed class PostgresGroupMessageActivityAuthority : IGroupMessageActivityAuthority, IGroupArchivalActivityFence
 {
     private static readonly Guid ApprovedRulesId = new("b0519000-0000-4000-8000-000000000001");
+
+    public async Task<bool> AcquireForArchivalAsync(
+        GroupsDbContext database,
+        GroupLifecycleScope group,
+        CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        ArgumentNullException.ThrowIfNull(database);
+        ArgumentNullException.ThrowIfNull(group);
+
+        var chatReady = await database.Database.SqlQuery<bool>($"""
+            SELECT to_regclass('andril_chat.conversations') IS NOT NULL
+               AND to_regclass('andril_chat.messages') IS NOT NULL AS "Value"
+            """).SingleAsync(cancellationToken);
+
+        if (!chatReady)
+            return false;
+
+        // Fence any active group conversation row in the current transaction.
+        await database.Database.SqlQuery<int>($"""
+            SELECT 1 AS "Value"
+            FROM andril_chat.conversations
+            WHERE module = {group.Scope.Module}
+              AND conversation_kind = 'group'
+              AND group_id = {group.GroupId}
+            FOR UPDATE
+            """).ToListAsync(cancellationToken);
+
+        return true;
+    }
 
     public async Task<GroupMessageActivity?> ReadAsync(
         GroupsDbContext database,

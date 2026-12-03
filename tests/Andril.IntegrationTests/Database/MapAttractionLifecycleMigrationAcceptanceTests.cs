@@ -29,7 +29,7 @@ public sealed partial class MapAttractionLifecycleMigrationAcceptanceTests
     {
         using var map = new HobbiesMapDbContextFactory().CreateDbContext([]);
         var migrations = map.Database.GetMigrations().ToArray();
-        Assert.Equal(new[] { InitialMap, UniqueSession, Lifecycle, PrivateMedia, Moderation, SecurityHardening }, migrations);
+        Assert.Equal(new[] { InitialMap, UniqueSession, Lifecycle, PrivateMedia, Moderation, SecurityHardening, "20261203030000_FlightPointsGrantUniqueness" }, migrations);
         Assert.False(map.Database.HasPendingModelChanges());
 
         var migrator = map.GetService<IMigrator>();

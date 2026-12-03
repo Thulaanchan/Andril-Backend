@@ -209,7 +209,7 @@ public sealed class FlightPointsGrantAtomicityPostgresTests
         cmd.Parameters.AddWithValue("media", mediaId);
         cmd.Parameters.AddWithValue("decision", decisionId);
         cmd.Parameters.AddWithValue("reviewer", reviewerId);
-        cmd.Parameters.AddWithValue("challenge", Guid.NewGuid().ToString());
+        cmd.Parameters.AddWithValue("challenge", Guid.NewGuid());
         cmd.Parameters.AddWithValue("sha", new string('A', 64));
         cmd.Parameters.AddWithValue("started", now.AddMinutes(-2));
         cmd.Parameters.AddWithValue("completed", now.AddMinutes(-1));
