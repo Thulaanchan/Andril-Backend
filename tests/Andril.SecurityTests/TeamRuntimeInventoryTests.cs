@@ -137,6 +137,18 @@ public sealed class TeamRuntimeInventoryTests
         Assert.Equal(rows.Length, rows.Select(row => row.GetProperty("id").GetString()).Distinct().Count());
         Assert.Equal(expected, rows.Select(row => Key(row.GetProperty("method").GetString()!, row.GetProperty("route").GetString()!))
             .Order(StringComparer.Ordinal));
+        Assert.All(rows, row =>
+        {
+            var review = row.GetProperty("evidenceReview");
+            var state = review.GetProperty("state").GetString();
+            Assert.Contains(state, new[] { "SCOPED_HTTP_REVIEWED", "DIRECT_HTTP_REVIEW_REQUIRED" });
+            Assert.False(string.IsNullOrWhiteSpace(review.GetProperty("scope").GetString()));
+            if (state == "DIRECT_HTTP_REVIEW_REQUIRED")
+            {
+                Assert.False(string.IsNullOrWhiteSpace(row.GetProperty("remainingEvidence").GetString()));
+                Assert.NotEmpty(review.GetProperty("testClasses").EnumerateArray());
+            }
+        });
         // A claimed functional pass must have an auditable execution reference,
         // rather than merely the presence of a candidate test or OpenAPI path.
         foreach (var row in rows.Where(row => row.GetProperty("functionalAcceptance").GetString() == "PASS"))

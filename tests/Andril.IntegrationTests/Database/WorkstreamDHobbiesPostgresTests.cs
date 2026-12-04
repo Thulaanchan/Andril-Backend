@@ -188,6 +188,21 @@ public sealed class WorkstreamDHobbiesPostgresTests
             });
             Assert.Equal(HttpStatusCode.OK, putB.StatusCode);
 
+            // Verify the GET preference projection is independently scoped to
+            // the current Hobbies profile after both actors have written.
+            currentActor.Set(actorA);
+            using var readA = await client.GetAsync("/api/v1/hobbies/preferences");
+            Assert.Equal(HttpStatusCode.OK, readA.StatusCode);
+            using var prefA = JsonDocument.Parse(await readA.Content.ReadAsStringAsync());
+            Assert.Contains("Sketching", prefA.RootElement.GetRawText());
+            Assert.DoesNotContain("Watercolor", prefA.RootElement.GetRawText());
+            currentActor.Set(actorB);
+            using var readB = await client.GetAsync("/api/v1/hobbies/preferences");
+            Assert.Equal(HttpStatusCode.OK, readB.StatusCode);
+            using var prefB = JsonDocument.Parse(await readB.Content.ReadAsStringAsync());
+            Assert.Contains("Watercolor", prefB.RootElement.GetRawText());
+            Assert.DoesNotContain("Sketching", prefB.RootElement.GetRawText());
+
             // Actor A discovers B, never self (A) and never incomplete C04 profile.
             currentActor.Set(actorA);
             using var peopleRes = await client.GetAsync("/api/v1/hobbies/people");
@@ -211,6 +226,18 @@ public sealed class WorkstreamDHobbiesPostgresTests
             var acceptedConn = await accRes.Content.ReadFromJsonAsync<HobbiesConnectionDto>();
             Assert.NotNull(acceptedConn);
             Assert.Equal(HobbiesConnectionStatus.Accepted, acceptedConn.Status);
+
+            // Verify both participants can list the committed connection,
+            // with the exact committed connection identifier.
+            foreach (var participant in new[] { actorA, actorB })
+            {
+                currentActor.Set(participant);
+                using var list = await client.GetAsync("/api/v1/hobbies/connections");
+                Assert.Equal(HttpStatusCode.OK, list.StatusCode);
+                using var payload = JsonDocument.Parse(await list.Content.ReadAsStringAsync());
+                var connection = Assert.Single(payload.RootElement.GetProperty("connections").EnumerateArray());
+                Assert.Equal(createdConn.Id, connection.GetProperty("id").GetGuid());
+            }
 
             // Blocking B in Hobbies suppresses B from A's discovery.
             await using (var blkDb = groupsDb.Database.OpenAccounts())

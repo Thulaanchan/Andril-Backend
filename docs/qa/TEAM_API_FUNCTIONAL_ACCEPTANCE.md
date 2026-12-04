@@ -38,3 +38,17 @@ Use existing PostgreSQL HTTP suites for Learning, Shared Core/Economy, Hobbies, 
 ## Batch 2A — M5 scoped PostgreSQL evidence
 
 The previous exact-head CI run [47396820801](https://github.com/Thulaanchan/Andril-Backend/actions/runs/47396820801) passed all 286 required database tests with zero skips. All 43 M5 rows now link to exact manifest test methods and a description of the observed HTTP behavior; 41 rows have observed positive HTTP evidence and 28 have explicit negative HTTP evidence. These counts overlap. The recommendation evaluate route has only fail-closed HTTP evidence; no successful provider execution is claimed. POST group leave and DELETE relationship revocation have newly extended active-state tests, awaiting fresh CI. The register's overall functional acceptance remains PENDING; prior scoped evidence is not an approval of the hosted environment. Batch 1 anonymous checks were verified at 090cbfcc93850fa2c96d728ffea3298ab663a4cb.
+
+## Cross-owner evidence review — all 212 operations
+
+PR #868 passed all five workflows; [database run 47399860647](https://github.com/Thulaanchan/Andril-Backend/actions/runs/47399860647) passed 286/286 required tests with zero skips, including active group leave and active DELETE unmatch. All 212 register rows now have an evidence review disposition. 50 additional non-M5 rows have reviewed direct HTTP observations; 119 remaining rows require exact direct HTTP review/execution. The related test classes/manifests on those rows are candidates, not confirmed HTTP passes. System readiness 503 is not a healthy deployment result. Two additional Hobbies GET readback assertions are implemented and await fresh CI. Final functional acceptance and hosted Supabase remain pending.
+
+| Owner | Operations | Reviewed scoped HTTP | Further direct HTTP review |
+|---|---:|---:|---:|
+| M1-Learning | 45 | 12 | 33 |
+| M2-SharedCore-Economy | 58 | 17 | 41 |
+| M3-Hobbies | 29 | 19 | 10 |
+| M4-Communication | 22 | 0 | 22 |
+| M5-Social-Groups | 43 | 43 | 0 |
+| M6-Admin-Moderation | 13 | 0 | 13 |
+| System | 2 | 2 | 0 |
