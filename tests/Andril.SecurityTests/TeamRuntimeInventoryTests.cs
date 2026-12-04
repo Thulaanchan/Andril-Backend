@@ -1,4 +1,6 @@
 using System.Net;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Http;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Microsoft.AspNetCore.Hosting;
@@ -26,6 +28,12 @@ public sealed class TeamRuntimeInventoryTests
     public async Task TeamIntegration_RegistersAndDescribesEveryCanonicalOperation_WithoutDuplicateRoutes()
     {
         var root = FindRepositoryRoot();
+        using var factory = CreateTeamFactory(root);
+        await AssertCanonicalInventory(factory, root);
+    }
+
+    private static WebApplicationFactory<Program> CreateTeamFactory(string root)
+    {
         var teamSettings = new ConfigurationBuilder()
             .AddJsonFile(Path.Combine(root, "src", "Andril.API", "appsettings.TeamIntegration.json"))
             .Build().AsEnumerable().Where(pair => pair.Value is not null)
@@ -44,7 +52,7 @@ public sealed class TeamRuntimeInventoryTests
         teamSettings["SupabaseAuth:SigningAlgorithm"] = "ES256";
         teamSettings["SupabaseAuth:Audience"] = "authenticated";
 
-        using var factory = new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
+        return new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
         {
             builder.UseEnvironment("Development");
             foreach (var pair in teamSettings)
@@ -62,7 +70,10 @@ public sealed class TeamRuntimeInventoryTests
                 foreach (var descriptor in hosted) services.Remove(descriptor);
             });
         });
+    }
 
+    private static async Task AssertCanonicalInventory(WebApplicationFactory<Program> factory, string root)
+    {
         using var inventory = JsonDocument.Parse(File.ReadAllText(
             Path.Combine(root, "contracts", "openapi", "api-inventory.v1.json")));
         var expected = new HashSet<string>(StringComparer.Ordinal);
@@ -107,6 +118,141 @@ public sealed class TeamRuntimeInventoryTests
             Assert.DoesNotContain(blocked, described);
             Assert.DoesNotContain(blocked, endpoints);
         }
+    }
+
+    [Fact]
+    public void FunctionalRegister_CoversExactCanonicalOperationsAndRetainsEvidenceBoundaries()
+    {
+        var root = FindRepositoryRoot();
+        using var inventory = JsonDocument.Parse(File.ReadAllText(
+            Path.Combine(root, "contracts", "openapi", "api-inventory.v1.json")));
+        using var register = JsonDocument.Parse(File.ReadAllText(
+            Path.Combine(root, "docs", "qa", "team-api-functional-acceptance.v1.json")));
+        var rows = register.RootElement.GetProperty("operations").EnumerateArray().ToArray();
+        var expected = new[] { "applicationHttpApis", "administrativeApis", "providerWebhooks", "healthReadinessApis" }
+            .SelectMany(group => inventory.RootElement.GetProperty(group).EnumerateArray())
+            .Select(entry => Key(entry.GetProperty("method").GetString()!, entry.GetProperty("route").GetString()!))
+            .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
+        Assert.Equal(212, rows.Length);
+        Assert.Equal(rows.Length, rows.Select(row => row.GetProperty("id").GetString()).Distinct().Count());
+        Assert.Equal(expected, rows.Select(row => Key(row.GetProperty("method").GetString()!, row.GetProperty("route").GetString()!))
+            .Order(StringComparer.Ordinal));
+        // A claimed functional pass must have an auditable execution reference,
+        // rather than merely the presence of a candidate test or OpenAPI path.
+        foreach (var row in rows.Where(row => row.GetProperty("functionalAcceptance").GetString() == "PASS"))
+        {
+            Assert.True(row.TryGetProperty("functionalEvidence", out var evidence));
+            Assert.Equal(JsonValueKind.Array, evidence.ValueKind);
+            Assert.NotEmpty(evidence.EnumerateArray());
+        }
+    }
+
+    [Fact]
+    public async Task TeamIntegration_RejectsAnonymousRequestsAtEveryBearerOperation_AndChecksPublicReads()
+    {
+        var root = FindRepositoryRoot();
+        using var factory = CreateTeamFactory(root);
+        using var register = JsonDocument.Parse(File.ReadAllText(
+            Path.Combine(root, "docs", "qa", "team-api-functional-acceptance.v1.json")));
+        var routes = factory.Services.GetRequiredService<EndpointDataSource>().Endpoints
+            .OfType<RouteEndpoint>()
+            .SelectMany(endpoint => (endpoint.Metadata.GetMetadata<IHttpMethodMetadata>()?.HttpMethods ?? [])
+                .Select(method => (Key: Key(method, endpoint.RoutePattern.RawText ?? ""), Endpoint: endpoint)))
+            .ToLookup(pair => pair.Key, pair => pair.Endpoint, StringComparer.Ordinal);
+        var failures = new List<string>();
+        var bearerCount = 0;
+        var publicCount = 0;
+        var webhookCount = 0;
+        foreach (var row in register.RootElement.GetProperty("operations").EnumerateArray())
+        {
+            var method = row.GetProperty("method").GetString()!;
+            var route = row.GetProperty("route").GetString()!;
+            var key = Key(method, route);
+            var mode = row.GetProperty("access").GetString();
+            var endpoint = Assert.Single(routes[key]);
+            var anonymous = endpoint.Metadata.GetMetadata<IAllowAnonymous>() is not null;
+            if (mode == "provider-signature")
+            {
+                webhookCount++;
+                // Do not send a webhook or simulate a provider signature.
+                if (!anonymous) failures.Add(key + ": expected provider-specific authentication transport");
+                continue;
+            }
+
+            if (mode == "user-bearer")
+            {
+                bearerCount++;
+                // Never dispatch a mutation through an unexpectedly anonymous route.
+                if (anonymous)
+                {
+                    failures.Add(key + ": unexpected AllowAnonymous");
+                    continue;
+                }
+            }
+            else if (mode == "public-read")
+            {
+                publicCount++;
+                if (method != "GET" || !anonymous)
+                {
+                    failures.Add(key + ": public-read contract mismatch");
+                    continue;
+                }
+            }
+            else
+            {
+                failures.Add(key + ": unknown access classification");
+                continue;
+            }
+
+            var concrete = Regex.Replace(route, @"\{([^}]+)\}", match => match.Groups[1].Value switch
+            {
+                "module" => "learning",
+                "kind" => "courses",
+                "category" => "education",
+                "date" => "2026-12-04",
+                "slotIndex" => "1",
+                _ => "11111111-1111-4111-8111-111111111111"
+            });
+            try
+            {
+                var response = await factory.Server.SendAsync(context =>
+                {
+                    context.Request.Method = method;
+                    context.Request.Path = concrete;
+                    context.Request.Scheme = "https";
+                    context.Request.Host = new("localhost");
+                    context.Connection.LocalIpAddress = IPAddress.Loopback;
+                    context.Connection.RemoteIpAddress = IPAddress.Loopback;
+                });
+                var expectedStatus = mode == "user-bearer" ? 401 : route == "/health/ready" ? 503 : 200;
+                // The composite EndpointDataSource and routing matcher can
+                // materialize different RouteEndpoint instances for the same
+                // operation. Compare the selected route and HTTP method, not
+                // reference identity. Null/fallback/other routes still fail.
+                var selected = response.GetEndpoint() as RouteEndpoint;
+                if (selected is null
+                    || !string.Equals(key, Key(method, selected.RoutePattern.RawText ?? ""), StringComparison.Ordinal)
+                    || selected.Metadata.GetMetadata<IHttpMethodMetadata>()?.HttpMethods
+                        .Contains(method, StringComparer.OrdinalIgnoreCase) != true)
+                    failures.Add(key + ": selected route mismatch (" + (selected?.RoutePattern.RawText ?? "none") + ")");
+                if (response.Response.StatusCode != expectedStatus)
+                    failures.Add(key + ": expected HTTP " + expectedStatus + ", actual " + response.Response.StatusCode);
+                if (mode == "user-bearer" && response.Response.StatusCode == 401
+                    && !response.Response.Headers.WWWAuthenticate.ToString().Contains("Bearer", StringComparison.OrdinalIgnoreCase))
+                    failures.Add(key + ": missing Bearer challenge");
+                // No response payload is recorded: even an unexpected response
+                // must not put private content or configuration into CI logs.
+                await response.Response.Body.DisposeAsync();
+            }
+            catch (Exception error)
+            {
+                failures.Add(key + ": " + error.GetType().Name);
+            }
+        }
+        Assert.Equal(207, bearerCount);
+        Assert.Equal(3, publicCount);
+        Assert.Equal(2, webhookCount);
+        Assert.True(failures.Count == 0, string.Join(Environment.NewLine, failures));
     }
 
     private static string Key(string method, string route)
