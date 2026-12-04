@@ -1,0 +1,1405 @@
+﻿{
+    "schemaVersion":  "1.1",
+    "verifiedAtUtc":  "2026-12-03T09:15:00Z",
+    "summary":  {
+                    "activeApplicationHttpOperations":  191,
+                    "administrativeHttpOperations":  17,
+                    "providerWebhooks":  2,
+                    "healthReadinessOperations":  2,
+                    "policyBlockedLearningAiOperations":  8,
+                    "totalDocumentedOperations":  220,
+                    "uniqueActiveRuntimeHttpOperations":  211,
+                    "uniqueAllHttpOperationsIncludingPolicyBlocked":  219,
+                    "signalRHubs":  1
+                },
+    "applicationHttpApis":  [
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "GET",
+                                    "route":  "/api/v1/communication/chat/conversations",
+                                    "module":  "M4-Communication"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "POST",
+                                    "route":  "/api/v1/communication/chat/conversations",
+                                    "module":  "M4-Communication"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "POST",
+                                    "route":  "/api/v1/communication/chat/conversations/group",
+                                    "module":  "M4-Communication"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "GET",
+                                    "route":  "/api/v1/communication/chat/conversations/{conversationId}/messages",
+                                    "module":  "M4-Communication"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "POST",
+                                    "route":  "/api/v1/communication/chat/conversations/{conversationId}/messages",
+                                    "module":  "M4-Communication"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "POST",
+                                    "route":  "/api/v1/communication/chat/conversations/{conversationId}/messages/{messageId}/receipts",
+                                    "module":  "M4-Communication"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "GET",
+                                    "route":  "/api/v1/communication/chat/conversations/{conversationId}/messages/{messageId}/receipts",
+                                    "module":  "M4-Communication"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "POST",
+                                    "route":  "/api/v1/communication/calls",
+                                    "module":  "M4-Communication"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "GET",
+                                    "route":  "/api/v1/communication/calls/{callId}",
+                                    "module":  "M4-Communication"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "POST",
+                                    "route":  "/api/v1/communication/calls/{callId}/accept",
+                                    "module":  "M4-Communication"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "POST",
+                                    "route":  "/api/v1/communication/calls/{callId}/reject",
+                                    "module":  "M4-Communication"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "POST",
+                                    "route":  "/api/v1/communication/calls/{callId}/cancel",
+                                    "module":  "M4-Communication"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "POST",
+                                    "route":  "/api/v1/communication/calls/{callId}/end",
+                                    "module":  "M4-Communication"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "POST",
+                                    "route":  "/api/v1/communication/calls/{callId}/token",
+                                    "module":  "M4-Communication"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "POST",
+                                    "route":  "/api/v1/account/profiles/{module}/photos/{photoId}",
+                                    "module":  "M2-SharedCore-Economy"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "GET",
+                                    "route":  "/api/v1/account/profiles/{module}/photos/{photoId}",
+                                    "module":  "M2-SharedCore-Economy"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "GET",
+                                    "route":  "/api/v1/account/profiles/{module}/photos/current",
+                                    "module":  "M2-SharedCore-Economy"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "GET",
+                                    "route":  "/api/v1/account/profiles/{module}/photos/{uploadId}/content",
+                                    "module":  "M2-SharedCore-Economy"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "PUT",
+                                    "route":  "/api/v1/account/profiles/{module}",
+                                    "module":  "M2-SharedCore-Economy"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "GET",
+                                    "route":  "/api/v1/account/profiles/{module}",
+                                    "module":  "M2-SharedCore-Economy"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "POST",
+                                    "route":  "/api/v1/account/profiles/{module}",
+                                    "module":  "M2-SharedCore-Economy"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "GET",
+                                    "route":  "/api/v1/onboarding/status",
+                                    "module":  "M2-SharedCore-Economy"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "GET",
+                                    "route":  "/api/v1/onboarding/modules/{module}/admission",
+                                    "module":  "M2-SharedCore-Economy"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "GET",
+                                    "route":  "/api/v1/account/starter-module",
+                                    "module":  "M2-SharedCore-Economy"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "POST",
+                                    "route":  "/api/v1/account/starter-module",
+                                    "module":  "M2-SharedCore-Economy"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "GET",
+                                    "route":  "/api/v1/account/policies/status",
+                                    "module":  "M2-SharedCore-Economy"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "POST",
+                                    "route":  "/api/v1/account/policies/acknowledgments",
+                                    "module":  "M2-SharedCore-Economy"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "GET",
+                                    "route":  "/api/v1/account/eligibility",
+                                    "module":  "M2-SharedCore-Economy"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "PUT",
+                                    "route":  "/api/v1/account/eligibility",
+                                    "module":  "M2-SharedCore-Economy"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "GET",
+                                    "route":  "/api/v1/account/preferences/language",
+                                    "module":  "M2-SharedCore-Economy"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "PATCH",
+                                    "route":  "/api/v1/account/preferences/language",
+                                    "module":  "M2-SharedCore-Economy"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "POST",
+                                    "route":  "/api/v1/account/initialize",
+                                    "module":  "M2-SharedCore-Economy"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "GET",
+                                    "route":  "/api/v1/account/me",
+                                    "module":  "M2-SharedCore-Economy"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "GET",
+                                    "route":  "/api/v1/notifications/{module}/preferences",
+                                    "module":  "M4-Communication"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "PUT",
+                                    "route":  "/api/v1/notifications/{module}/preferences",
+                                    "module":  "M4-Communication"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "GET",
+                                    "route":  "/api/v1/notifications/{module}",
+                                    "module":  "M4-Communication"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "GET",
+                                    "route":  "/api/v1/notifications/{module}/{notificationId}",
+                                    "module":  "M4-Communication"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "PATCH",
+                                    "route":  "/api/v1/notifications/{module}/{notificationId}/read",
+                                    "module":  "M4-Communication"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "GET",
+                                    "route":  "/api/v1/social/questionnaires/active",
+                                    "module":  "M5-Social-Groups"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "GET",
+                                    "route":  "/api/v1/hobbies/gallery",
+                                    "module":  "M3-Hobbies"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "GET",
+                                    "route":  "/api/v1/hobbies/gallery/{mediaId}",
+                                    "module":  "M3-Hobbies"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "DELETE",
+                                    "route":  "/api/v1/hobbies/gallery/{mediaId}",
+                                    "module":  "M3-Hobbies"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "PATCH",
+                                    "route":  "/api/v1/hobbies/gallery/{mediaId}/title",
+                                    "module":  "M3-Hobbies"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "PUT",
+                                    "route":  "/api/v1/hobbies/gallery/{mediaId}/cover",
+                                    "module":  "M3-Hobbies"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "POST",
+                                    "route":  "/api/v1/hobbies/map/capture-sessions",
+                                    "module":  "M3-Hobbies"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "POST",
+                                    "route":  "/api/v1/hobbies/map/capture-sessions/{sessionId}/complete",
+                                    "module":  "M3-Hobbies"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "GET",
+                                    "route":  "/api/v1/hobbies/map/attractions",
+                                    "module":  "M3-Hobbies"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "POST",
+                                    "route":  "/api/v1/hobbies/map/contributions",
+                                    "module":  "M3-Hobbies"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "GET",
+                                    "route":  "/api/v1/hobbies/map/contributions/{contributionId}",
+                                    "module":  "M3-Hobbies"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "GET",
+                                    "route":  "/api/v1/account/sessions/current",
+                                    "module":  "M2-SharedCore-Economy"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "POST",
+                                    "route":  "/api/v1/account/sessions/revoke",
+                                    "module":  "M2-SharedCore-Economy"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "GET",
+                                    "route":  "/api/v1/account/modules/status",
+                                    "module":  "M2-SharedCore-Economy"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "POST",
+                                    "route":  "/api/v1/account/modules/{module}/activate",
+                                    "module":  "M2-SharedCore-Economy"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "POST",
+                                    "route":  "/api/v1/account/modules/{module}/reactivate",
+                                    "module":  "M2-SharedCore-Economy"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "POST",
+                                    "route":  "/api/v1/account/modules/{module}/deactivate",
+                                    "module":  "M2-SharedCore-Economy"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "GET",
+                                    "route":  "/api/v1/account/privacy",
+                                    "module":  "M2-SharedCore-Economy"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "PUT",
+                                    "route":  "/api/v1/account/privacy",
+                                    "module":  "M2-SharedCore-Economy"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "GET",
+                                    "route":  "/api/v1/account/locations",
+                                    "module":  "M2-SharedCore-Economy"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "GET",
+                                    "route":  "/api/v1/account/profiles/{module}/location",
+                                    "module":  "M2-SharedCore-Economy"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "PUT",
+                                    "route":  "/api/v1/account/profiles/{module}/location",
+                                    "module":  "M2-SharedCore-Economy"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "DELETE",
+                                    "route":  "/api/v1/account/profiles/{module}/location",
+                                    "module":  "M2-SharedCore-Economy"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "GET",
+                                    "route":  "/api/v1/economy/entitlements/me",
+                                    "module":  "M2-SharedCore-Economy"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "GET",
+                                    "route":  "/api/v1/economy/wallet",
+                                    "module":  "M2-SharedCore-Economy"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "GET",
+                                    "route":  "/api/v1/economy/wallet/history",
+                                    "module":  "M2-SharedCore-Economy"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "GET",
+                                    "route":  "/api/v1/economy/purchases",
+                                    "module":  "M2-SharedCore-Economy"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "POST",
+                                    "route":  "/api/v1/economy/purchases",
+                                    "module":  "M2-SharedCore-Economy"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "POST",
+                                    "route":  "/api/v1/economy/modules/{module}/gifts",
+                                    "module":  "M2-SharedCore-Economy"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "POST",
+                                    "route":  "/api/v1/economy/modules/{module}/transfers",
+                                    "module":  "M2-SharedCore-Economy"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "GET",
+                                    "route":  "/api/v1/economy/premium",
+                                    "module":  "M2-SharedCore-Economy"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "GET",
+                                    "route":  "/api/v1/economy/premium/catalogue",
+                                    "module":  "M2-SharedCore-Economy"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "GET",
+                                    "route":  "/api/v1/account/lifecycle",
+                                    "module":  "M2-SharedCore-Economy"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "POST",
+                                    "route":  "/api/v1/account/lifecycle/deactivate",
+                                    "module":  "M2-SharedCore-Economy"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "POST",
+                                    "route":  "/api/v1/account/lifecycle/delete",
+                                    "module":  "M2-SharedCore-Economy"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "POST",
+                                    "route":  "/api/v1/account/lifecycle/reactivate",
+                                    "module":  "M2-SharedCore-Economy"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "GET",
+                                    "route":  "/api/v1/account/profiles/{module}/photos/additional",
+                                    "module":  "M2-SharedCore-Economy"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "GET",
+                                    "route":  "/api/v1/account/profiles/{module}/photos/additional/{slotIndex}",
+                                    "module":  "M2-SharedCore-Economy"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "POST",
+                                    "route":  "/api/v1/account/profiles/{module}/photos/additional/{slotIndex}",
+                                    "module":  "M2-SharedCore-Economy"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "DELETE",
+                                    "route":  "/api/v1/account/profiles/{module}/photos/additional/{slotIndex}",
+                                    "module":  "M2-SharedCore-Economy"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "GET",
+                                    "route":  "/api/v1/account/profiles/{module}/photos/additional/{slotIndex}/content",
+                                    "module":  "M2-SharedCore-Economy"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "GET",
+                                    "route":  "/api/learning/activities/{kind}",
+                                    "module":  "M1-Learning"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "POST",
+                                    "route":  "/api/learning/activities/{kind}",
+                                    "module":  "M1-Learning"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "GET",
+                                    "route":  "/api/learning/activities/{kind}/{id}",
+                                    "module":  "M1-Learning"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "POST",
+                                    "route":  "/api/learning/activities/{kind}/{id}/commands",
+                                    "module":  "M1-Learning"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "GET",
+                                    "route":  "/api/learning/classrooms",
+                                    "module":  "M1-Learning"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "GET",
+                                    "route":  "/api/learning/cvs",
+                                    "module":  "M1-Learning"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "POST",
+                                    "route":  "/api/learning/cvs",
+                                    "module":  "M1-Learning"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "GET",
+                                    "route":  "/api/learning/cvs/{id}",
+                                    "module":  "M1-Learning"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "GET",
+                                    "route":  "/api/learning/cvs/{id}/pdf",
+                                    "module":  "M1-Learning"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "GET",
+                                    "route":  "/api/learning/cvs/{id}/preview",
+                                    "module":  "M1-Learning"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "POST",
+                                    "route":  "/api/learning/cvs/{id}/sections/{category}/structured",
+                                    "module":  "M1-Learning"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "PUT",
+                                    "route":  "/api/learning/cvs/{id}/contact-consent",
+                                    "module":  "M1-Learning"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "PUT",
+                                    "route":  "/api/learning/cvs/{id}/template",
+                                    "module":  "M1-Learning"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "GET",
+                                    "route":  "/api/learning/diary",
+                                    "module":  "M1-Learning"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "GET",
+                                    "route":  "/api/learning/diary/{date}",
+                                    "module":  "M1-Learning"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "POST",
+                                    "route":  "/api/learning/diary/{date}",
+                                    "module":  "M1-Learning"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "PUT",
+                                    "route":  "/api/learning/diary/{date}",
+                                    "module":  "M1-Learning"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "DELETE",
+                                    "route":  "/api/learning/diary/{date}",
+                                    "module":  "M1-Learning"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "GET",
+                                    "route":  "/api/learning/disclosure",
+                                    "module":  "M1-Learning"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "PUT",
+                                    "route":  "/api/learning/disclosure",
+                                    "module":  "M1-Learning"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "GET",
+                                    "route":  "/api/learning/mentorship-offers/{offerId}/publication",
+                                    "module":  "M1-Learning"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "PUT",
+                                    "route":  "/api/learning/mentorship-offers/{offerId}/publication",
+                                    "module":  "M1-Learning"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "GET",
+                                    "route":  "/api/learning/people",
+                                    "module":  "M1-Learning"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "GET",
+                                    "route":  "/api/learning/portfolios",
+                                    "module":  "M1-Learning"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "POST",
+                                    "route":  "/api/learning/portfolios",
+                                    "module":  "M1-Learning"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "GET",
+                                    "route":  "/api/learning/portfolios/{id}",
+                                    "module":  "M1-Learning"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "DELETE",
+                                    "route":  "/api/learning/portfolios/{id}",
+                                    "module":  "M1-Learning"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "GET",
+                                    "route":  "/api/learning/portfolios/{id}/preview",
+                                    "module":  "M1-Learning"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "POST",
+                                    "route":  "/api/learning/portfolios/{id}/projects",
+                                    "module":  "M1-Learning"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "PUT",
+                                    "route":  "/api/learning/portfolios/{id}/projects/{projectId}",
+                                    "module":  "M1-Learning"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "PUT",
+                                    "route":  "/api/learning/portfolios/{id}/project-order",
+                                    "module":  "M1-Learning"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "PUT",
+                                    "route":  "/api/learning/portfolios/{id}/template",
+                                    "module":  "M1-Learning"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "GET",
+                                    "route":  "/api/learning/xp",
+                                    "module":  "M1-Learning"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "GET",
+                                    "route":  "/api/v1/learning/setup",
+                                    "module":  "M1-Learning"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "POST",
+                                    "route":  "/api/v1/learning/cv-imports/reviews",
+                                    "module":  "M1-Learning"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "POST",
+                                    "route":  "/api/v1/learning/cv-imports/{reviewId}/confirm",
+                                    "module":  "M1-Learning"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "GET",
+                                    "route":  "/api/v1/economy/gifts/catalog",
+                                    "module":  "M2-SharedCore-Economy"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "GET",
+                                    "route":  "/api/v1/economy/modules/{module}/transactions",
+                                    "module":  "M2-SharedCore-Economy"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "GET",
+                                    "route":  "/api/v1/economy/purchases/{id}",
+                                    "module":  "M2-SharedCore-Economy"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "POST",
+                                    "route":  "/api/v1/economy/purchases/{id}/recover",
+                                    "module":  "M2-SharedCore-Economy"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "POST",
+                                    "route":  "/api/v1/economy/purchases/{id}/verify",
+                                    "module":  "M2-SharedCore-Economy"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "POST",
+                                    "route":  "/api/v1/economy/premium/upgrade-quotes",
+                                    "module":  "M2-SharedCore-Economy"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "POST",
+                                    "route":  "/api/v1/economy/premium/{purchase}/cancel-renewal",
+                                    "module":  "M2-SharedCore-Economy"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "GET",
+                                    "route":  "/api/v1/economy/reconciliation",
+                                    "module":  "M2-SharedCore-Economy"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "GET",
+                                    "route":  "/api/v1/hobbies/connections",
+                                    "module":  "M3-Hobbies"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "POST",
+                                    "route":  "/api/v1/hobbies/connections",
+                                    "module":  "M3-Hobbies"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "POST",
+                                    "route":  "/api/v1/hobbies/connections/{connectionId}/action",
+                                    "module":  "M3-Hobbies"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "GET",
+                                    "route":  "/api/v1/hobbies/people",
+                                    "module":  "M3-Hobbies"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "GET",
+                                    "route":  "/api/v1/hobbies/preferences",
+                                    "module":  "M3-Hobbies"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "PUT",
+                                    "route":  "/api/v1/hobbies/preferences",
+                                    "module":  "M3-Hobbies"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "GET",
+                                    "route":  "/api/v1/hobbies/flight-points/balance",
+                                    "module":  "M3-Hobbies"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "GET",
+                                    "route":  "/api/v1/hobbies/flight-points/history",
+                                    "module":  "M3-Hobbies"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "POST",
+                                    "route":  "/api/v1/hobbies/flight-points/contributions/{contributionId}/claim",
+                                    "module":  "M3-Hobbies"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "POST",
+                                    "route":  "/api/v1/hobbies/gallery/photos",
+                                    "module":  "M3-Hobbies"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "GET",
+                                    "route":  "/api/v1/hobbies/gallery/{mediaId}/access",
+                                    "module":  "M3-Hobbies"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "PUT",
+                                    "route":  "/api/v1/hobbies/gallery/{mediaId}/replace",
+                                    "module":  "M3-Hobbies"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "POST",
+                                    "route":  "/api/v1/hobbies/map/capture-sessions/{sessionId}/photos",
+                                    "module":  "M3-Hobbies"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "DELETE",
+                                    "route":  "/api/v1/hobbies/map/capture-sessions/{sessionId}/photos/{mediaId}",
+                                    "module":  "M3-Hobbies"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "POST",
+                                    "route":  "/api/v1/hobbies/map/capture-sessions/{sessionId}/photos/{mediaId}/complete",
+                                    "module":  "M3-Hobbies"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "GET",
+                                    "route":  "/api/v1/hobbies/map/contributions/{contributionId}/photos/{mediaId}",
+                                    "module":  "M3-Hobbies"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "POST",
+                                    "route":  "/api/v1/notifications/{module}/devices",
+                                    "module":  "M4-Communication"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "DELETE",
+                                    "route":  "/api/v1/notifications/{module}/devices/{registrationId}",
+                                    "module":  "M4-Communication"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "POST",
+                                    "route":  "/api/v1/social/ai/contextual/consent/apply",
+                                    "module":  "M5-Social-Groups"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "POST",
+                                    "route":  "/api/v1/social/ai/contextual/consent/status",
+                                    "module":  "M5-Social-Groups"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "POST",
+                                    "route":  "/api/v1/social/ai/contextual/recommendations/evaluate",
+                                    "module":  "M5-Social-Groups"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "POST",
+                                    "route":  "/api/v1/social/safety/reports",
+                                    "module":  "M5-Social-Groups"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "GET",
+                                    "route":  "/api/v1/social/safety/reports/{reportId}",
+                                    "module":  "M5-Social-Groups"
+                                },
+                                {
+                                    "contract":  "social-questionnaire.v1.yaml",
+                                    "method":  "GET",
+                                    "route":  "/api/v1/social/questionnaires/active",
+                                    "module":  "M5-Social-Groups"
+                                },
+                                {
+                                    "contract":  "social-questionnaire.v1.yaml",
+                                    "method":  "POST",
+                                    "route":  "/api/v1/social/questionnaires/responses",
+                                    "module":  "M5-Social-Groups"
+                                },
+                                {
+                                    "contract":  "social-questionnaire.v1.yaml",
+                                    "method":  "GET",
+                                    "route":  "/api/v1/social/questionnaires/responses/me",
+                                    "module":  "M5-Social-Groups"
+                                },
+                                {
+                                    "contract":  "social-matching.v1.yaml",
+                                    "method":  "GET",
+                                    "route":  "/api/v1/social/explore",
+                                    "module":  "M5-Social-Groups"
+                                },
+                                {
+                                    "contract":  "social-matching.v1.yaml",
+                                    "method":  "POST",
+                                    "route":  "/api/v1/social/relationships/interest",
+                                    "module":  "M5-Social-Groups"
+                                },
+                                {
+                                    "contract":  "social-matching.v1.yaml",
+                                    "method":  "GET",
+                                    "route":  "/api/v1/social/relationships/{targetProfileId}/status",
+                                    "module":  "M5-Social-Groups"
+                                },
+                                {
+                                    "contract":  "social-matching.v1.yaml",
+                                    "method":  "POST",
+                                    "route":  "/api/v1/social/relationships/{targetProfileId}/revoke",
+                                    "module":  "M5-Social-Groups"
+                                },
+                                {
+                                    "contract":  "social-matching.v1.yaml",
+                                    "method":  "DELETE",
+                                    "route":  "/api/v1/social/relationships/{targetProfileId}",
+                                    "module":  "M5-Social-Groups"
+                                },
+                                {
+                                    "contract":  "social-matching.v1.yaml",
+                                    "method":  "GET",
+                                    "route":  "/api/v1/social/relationships/sent-likes",
+                                    "module":  "M5-Social-Groups"
+                                },
+                                {
+                                    "contract":  "social-matching.v1.yaml",
+                                    "method":  "GET",
+                                    "route":  "/api/v1/social/relationships/mutual-connections",
+                                    "module":  "M5-Social-Groups"
+                                },
+                                {
+                                    "contract":  "social-matching.v1.yaml",
+                                    "method":  "PUT",
+                                    "route":  "/api/v1/social/matching/preferences",
+                                    "module":  "M5-Social-Groups"
+                                },
+                                {
+                                    "contract":  "social-matching.v1.yaml",
+                                    "method":  "PUT",
+                                    "route":  "/api/v1/social/location",
+                                    "module":  "M5-Social-Groups"
+                                },
+                                {
+                                    "contract":  "social-matching.v1.yaml",
+                                    "method":  "DELETE",
+                                    "route":  "/api/v1/social/location",
+                                    "module":  "M5-Social-Groups"
+                                },
+                                {
+                                    "contract":  "social-matching.v1.yaml",
+                                    "method":  "PUT",
+                                    "route":  "/api/v1/social/safety/blocks/{targetProfileId}",
+                                    "module":  "M5-Social-Groups"
+                                },
+                                {
+                                    "contract":  "social-matching.v1.yaml",
+                                    "method":  "DELETE",
+                                    "route":  "/api/v1/social/safety/blocks/{targetProfileId}",
+                                    "module":  "M5-Social-Groups"
+                                },
+                                {
+                                    "contract":  "social-matching.v1.yaml",
+                                    "method":  "PUT",
+                                    "route":  "/api/v1/social/safety/restrictions/{targetProfileId}",
+                                    "module":  "M5-Social-Groups"
+                                },
+                                {
+                                    "contract":  "social-matching.v1.yaml",
+                                    "method":  "GET",
+                                    "route":  "/api/v1/social/matching/interests/catalogue",
+                                    "module":  "M5-Social-Groups"
+                                },
+                                {
+                                    "contract":  "social-matching.v1.yaml",
+                                    "method":  "GET",
+                                    "route":  "/api/v1/social/matching/interests/me",
+                                    "module":  "M5-Social-Groups"
+                                },
+                                {
+                                    "contract":  "social-matching.v1.yaml",
+                                    "method":  "PUT",
+                                    "route":  "/api/v1/social/matching/interests/me",
+                                    "module":  "M5-Social-Groups"
+                                },
+                                {
+                                    "contract":  "social-matching.v1.yaml",
+                                    "method":  "GET",
+                                    "route":  "/api/v1/social/matching/personality/me",
+                                    "module":  "M5-Social-Groups"
+                                },
+                                {
+                                    "contract":  "social-matching.v1.yaml",
+                                    "method":  "PUT",
+                                    "route":  "/api/v1/social/matching/personality/preferences",
+                                    "module":  "M5-Social-Groups"
+                                },
+                                {
+                                    "contract":  "social-matching.v1.yaml",
+                                    "method":  "PUT",
+                                    "route":  "/api/v1/social/matching/personality/confirmation",
+                                    "module":  "M5-Social-Groups"
+                                },
+                                {
+                                    "contract":  "shared-groups.v1.yaml",
+                                    "method":  "POST",
+                                    "route":  "/api/v1/groups",
+                                    "module":  "M5-Social-Groups"
+                                },
+                                {
+                                    "contract":  "shared-groups.v1.yaml",
+                                    "method":  "GET",
+                                    "route":  "/api/v1/groups/discover",
+                                    "module":  "M5-Social-Groups"
+                                },
+                                {
+                                    "contract":  "shared-groups.v1.yaml",
+                                    "method":  "GET",
+                                    "route":  "/api/v1/groups/{groupId}",
+                                    "module":  "M5-Social-Groups"
+                                },
+                                {
+                                    "contract":  "shared-groups.v1.yaml",
+                                    "method":  "PUT",
+                                    "route":  "/api/v1/groups/{groupId}/configuration",
+                                    "module":  "M5-Social-Groups"
+                                },
+                                {
+                                    "contract":  "shared-groups.v1.yaml",
+                                    "method":  "GET",
+                                    "route":  "/api/v1/groups/{groupId}/participation/me",
+                                    "module":  "M5-Social-Groups"
+                                },
+                                {
+                                    "contract":  "shared-groups.v1.yaml",
+                                    "method":  "POST",
+                                    "route":  "/api/v1/groups/{groupId}/join-requests",
+                                    "module":  "M5-Social-Groups"
+                                },
+                                {
+                                    "contract":  "shared-groups.v1.yaml",
+                                    "method":  "DELETE",
+                                    "route":  "/api/v1/groups/{groupId}/join-requests",
+                                    "module":  "M5-Social-Groups"
+                                },
+                                {
+                                    "contract":  "shared-groups.v1.yaml",
+                                    "method":  "POST",
+                                    "route":  "/api/v1/groups/{groupId}/join-requests/cancel",
+                                    "module":  "M5-Social-Groups"
+                                },
+                                {
+                                    "contract":  "shared-groups.v1.yaml",
+                                    "method":  "GET",
+                                    "route":  "/api/v1/groups/{groupId}/admissions",
+                                    "module":  "M5-Social-Groups"
+                                },
+                                {
+                                    "contract":  "shared-groups.v1.yaml",
+                                    "method":  "POST",
+                                    "route":  "/api/v1/groups/{groupId}/admissions",
+                                    "module":  "M5-Social-Groups"
+                                },
+                                {
+                                    "contract":  "shared-groups.v1.yaml",
+                                    "method":  "POST",
+                                    "route":  "/api/v1/groups/{groupId}/leave",
+                                    "module":  "M5-Social-Groups"
+                                },
+                                {
+                                    "contract":  "shared-groups.v1.yaml",
+                                    "method":  "DELETE",
+                                    "route":  "/api/v1/groups/{groupId}/members/me",
+                                    "module":  "M5-Social-Groups"
+                                },
+                                {
+                                    "contract":  "shared-groups.v1.yaml",
+                                    "method":  "PUT",
+                                    "route":  "/api/v1/groups/safety/{module}/blocks/{profileId}",
+                                    "module":  "M5-Social-Groups"
+                                },
+                                {
+                                    "contract":  "shared-groups.v1.yaml",
+                                    "method":  "PUT",
+                                    "route":  "/api/v1/groups/safety/{module}/restrictions/{profileId}",
+                                    "module":  "M5-Social-Groups"
+                                },
+                                {
+                                    "contract":  "shared-groups.v1.yaml",
+                                    "method":  "PUT",
+                                    "route":  "/api/v1/groups/learning/educators/{profileId}",
+                                    "module":  "M1-Learning"
+                                },
+                                {
+                                    "contract":  "social-received-likes.v1.yaml",
+                                    "method":  "POST",
+                                    "route":  "/api/v1/social/relationships/disclosure-acknowledgements",
+                                    "module":  "M5-Social-Groups"
+                                },
+                                {
+                                    "contract":  "social-received-likes.v1.yaml",
+                                    "method":  "GET",
+                                    "route":  "/api/v1/social/relationships/received-likes",
+                                    "module":  "M5-Social-Groups"
+                                },
+                                {
+                                    "contract":  "learning-catalogue.v1.json",
+                                    "method":  "GET",
+                                    "route":  "/api/v1/learning/catalogue/skills",
+                                    "module":  "M1-Learning"
+                                },
+                                {
+                                    "contract":  "learning-catalogue.v1.json",
+                                    "method":  "GET",
+                                    "route":  "/api/learning/home",
+                                    "module":  "M1-Learning"
+                                },
+                                {
+                                    "contract":  "learning-catalogue.v1.json",
+                                    "method":  "PUT",
+                                    "route":  "/api/v1/learning/setup/selections",
+                                    "module":  "M1-Learning"
+                                },
+                                {
+                                    "contract":  "learning-catalogue.v1.json",
+                                    "method":  "POST",
+                                    "route":  "/api/v1/learning/setup/goals",
+                                    "module":  "M1-Learning"
+                                },
+                                {
+                                    "contract":  "learning-catalogue.v1.json",
+                                    "method":  "PUT",
+                                    "route":  "/api/v1/learning/setup/goals/{goalId}",
+                                    "module":  "M1-Learning"
+                                },
+                                {
+                                    "contract":  "learning-catalogue.v1.json",
+                                    "method":  "DELETE",
+                                    "route":  "/api/v1/learning/setup/goals/{goalId}",
+                                    "module":  "M1-Learning"
+                                }
+                            ],
+    "administrativeApis":  [
+                               {
+                                   "contract":  "andril-api.v1.yaml",
+                                   "method":  "POST",
+                                   "route":  "/api/v1/admin/access-control/grants",
+                                   "module":  "M6-Admin-Moderation"
+                               },
+                               {
+                                   "contract":  "andril-api.v1.yaml",
+                                   "method":  "POST",
+                                   "route":  "/api/v1/admin/access-control/revocations",
+                                   "module":  "M6-Admin-Moderation"
+                               },
+                               {
+                                   "contract":  "andril-api.v1.yaml",
+                                   "method":  "GET",
+                                   "route":  "/api/v1/admin/access-control/me/permissions",
+                                   "module":  "M6-Admin-Moderation"
+                               },
+                               {
+                                   "contract":  "andril-api.v1.yaml",
+                                   "method":  "GET",
+                                   "route":  "/api/v1/admin/access-control/audit",
+                                   "module":  "M6-Admin-Moderation"
+                               },
+                               {
+                                   "contract":  "andril-api.v1.yaml",
+                                   "method":  "GET",
+                                   "route":  "/api/v1/admin/users/{accountId}/standing",
+                                   "module":  "M6-Admin-Moderation"
+                               },
+                               {
+                                   "contract":  "andril-api.v1.yaml",
+                                   "method":  "GET",
+                                   "route":  "/api/v1/admin/system/health",
+                                   "module":  "M6-Admin-Moderation"
+                               },
+                               {
+                                   "contract":  "andril-api.v1.yaml",
+                                   "method":  "GET",
+                                   "route":  "/api/v1/admin/ai-safety/flags",
+                                   "module":  "M6-Admin-Moderation"
+                               },
+                               {
+                                   "contract":  "andril-api.v1.yaml",
+                                   "method":  "POST",
+                                   "route":  "/api/v1/admin/ai-safety/flags/{flagId}/decisions",
+                                   "module":  "M6-Admin-Moderation"
+                               },
+                               {
+                                   "contract":  "andril-api.v1.yaml",
+                                   "method":  "POST",
+                                   "route":  "/api/v1/moderation/cases",
+                                   "module":  "M6-Admin-Moderation"
+                               },
+                               {
+                                   "contract":  "andril-api.v1.yaml",
+                                   "method":  "GET",
+                                   "route":  "/api/v1/moderation/cases/{caseId}",
+                                   "module":  "M6-Admin-Moderation"
+                               },
+                               {
+                                   "contract":  "andril-api.v1.yaml",
+                                   "method":  "POST",
+                                   "route":  "/api/v1/moderation/cases/{caseId}/assign",
+                                   "module":  "M6-Admin-Moderation"
+                               },
+                               {
+                                   "contract":  "andril-api.v1.yaml",
+                                   "method":  "POST",
+                                   "route":  "/api/v1/moderation/cases/{caseId}/evidence",
+                                   "module":  "M6-Admin-Moderation"
+                               },
+                               {
+                                   "contract":  "andril-api.v1.yaml",
+                                   "method":  "POST",
+                                   "route":  "/api/v1/moderation/cases/{caseId}/decisions",
+                                   "module":  "M6-Admin-Moderation"
+                               },
+                               {
+                                   "contract":  "andril-api.v1.yaml",
+                                   "method":  "POST",
+                                   "route":  "/api/v1/admin/learning/catalogue/publications",
+                                   "module":  "M1-Learning"
+                               },
+                               {
+                                   "contract":  "andril-api.v1.yaml",
+                                   "method":  "GET",
+                                   "route":  "/api/v1/hobbies/map/moderation/attractions/{attractionId}/contributions/{contributionId}/pending",
+                                   "module":  "M3-Hobbies"
+                               },
+                               {
+                                   "contract":  "andril-api.v1.yaml",
+                                   "method":  "POST",
+                                   "route":  "/api/v1/hobbies/map/moderation/attractions/{attractionId}/contributions/{contributionId}/decide",
+                                   "module":  "M3-Hobbies"
+                               },
+                               {
+                                   "contract":  "andril-api.v1.yaml",
+                                   "method":  "POST",
+                                   "route":  "/api/v1/hobbies/map/moderation/attractions/{attractionId}/lifecycle",
+                                   "module":  "M3-Hobbies"
+                               }
+                           ],
+    "providerWebhooks":  [
+                             {
+                                 "contract":  "andril-api.v1.yaml",
+                                 "method":  "POST",
+                                 "route":  "/api/v1/communication/calls/webhooks/livekit",
+                                 "module":  "M4-Communication"
+                             },
+                             {
+                                 "contract":  "andril-api.v1.yaml",
+                                 "method":  "POST",
+                                 "route":  "/api/v1/economy/webhooks/stripe",
+                                 "module":  "M2-SharedCore-Economy"
+                             }
+                         ],
+    "healthReadinessApis":  [
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "GET",
+                                    "route":  "/health",
+                                    "module":  "System"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "GET",
+                                    "route":  "/health/ready",
+                                    "module":  "System"
+                                }
+                            ],
+    "policyBlockedOperations":  [
+                                    {
+                                        "contract":  "andril-api.v1.yaml",
+                                        "method":  "GET",
+                                        "route":  "/api/v1/ai/learning/acknowledgement",
+                                        "module":  "M1-Learning",
+                                        "blocker":  "No approved Learning IAiPrivacyNoticeGate processing/consent authority (AI-PRIV-02 / TD-03); fail-closed by default"
+                                    },
+                                    {
+                                        "contract":  "andril-api.v1.yaml",
+                                        "method":  "POST",
+                                        "route":  "/api/v1/ai/learning/acknowledgement",
+                                        "module":  "M1-Learning",
+                                        "blocker":  "No approved Learning IAiPrivacyNoticeGate processing/consent authority (AI-PRIV-02 / TD-03); fail-closed by default"
+                                    },
+                                    {
+                                        "contract":  "andril-api.v1.yaml",
+                                        "method":  "POST",
+                                        "route":  "/api/v1/ai/learning/acknowledgement/revoke",
+                                        "module":  "M1-Learning",
+                                        "blocker":  "No approved Learning IAiPrivacyNoticeGate processing/consent authority (AI-PRIV-02 / TD-03); fail-closed by default"
+                                    },
+                                    {
+                                        "contract":  "andril-api.v1.yaml",
+                                        "method":  "POST",
+                                        "route":  "/api/v1/ai/learning/tools/{tool}",
+                                        "module":  "M1-Learning",
+                                        "blocker":  "No approved Learning IAiPrivacyNoticeGate processing/consent authority (AI-PRIV-02 / TD-03); fail-closed by default"
+                                    },
+                                    {
+                                        "contract":  "andril-api.v1.yaml",
+                                        "method":  "GET",
+                                        "route":  "/api/v1/ai/learning/conversations",
+                                        "module":  "M1-Learning",
+                                        "blocker":  "No approved Learning IAiPrivacyNoticeGate processing/consent authority (AI-PRIV-02 / TD-03); fail-closed by default"
+                                    },
+                                    {
+                                        "contract":  "andril-api.v1.yaml",
+                                        "method":  "GET",
+                                        "route":  "/api/v1/ai/learning/conversations/{conversationId}",
+                                        "module":  "M1-Learning",
+                                        "blocker":  "No approved Learning IAiPrivacyNoticeGate processing/consent authority (AI-PRIV-02 / TD-03); fail-closed by default"
+                                    },
+                                    {
+                                        "contract":  "andril-api.v1.yaml",
+                                        "method":  "GET",
+                                        "route":  "/api/v1/ai/learning/conversations/{conversationId}/messages",
+                                        "module":  "M1-Learning",
+                                        "blocker":  "No approved Learning IAiPrivacyNoticeGate processing/consent authority (AI-PRIV-02 / TD-03); fail-closed by default"
+                                    },
+                                    {
+                                        "contract":  "andril-api.v1.yaml",
+                                        "method":  "POST",
+                                        "route":  "/api/v1/ai/learning/conversations/{conversationId}/messages",
+                                        "module":  "M1-Learning",
+                                        "blocker":  "No approved Learning IAiPrivacyNoticeGate processing/consent authority (AI-PRIV-02 / TD-03); fail-closed by default"
+                                    }
+                                ],
+    "signalRHubs":  [
+                        {
+                            "hub":  "/hubs/chat",
+                            "negotiate":  "/hubs/chat/negotiate",
+                            "featureFlag":  "Communication:Chat:RealtimeEnabled",
+                            "methods":  [
+                                            "JoinConversation",
+                                            "LeaveConversation",
+                                            "SendMessage",
+                                            "MarkDelivered",
+                                            "MarkRead",
+                                            "NotifyTyping",
+                                            "StopTyping",
+                                            "UpdatePresence",
+                                            "SyncConversation"
+                                        ]
+                        }
+                    ],
+    "controlledQaEndpoints":  [
+                                  {
+                                      "source":  "ControlledQaCombinedHostExtensions",
+                                      "environment":  "Development",
+                                      "featureFlag":  "ControlledQa:CombinedHost:Enabled"
+                                  },
+                                  {
+                                      "source":  "MainApplicationWalletReadExtensions",
+                                      "environment":  "Development",
+                                      "route":  "/api/v1/economy/wallet"
+                                  },
+                                  {
+                                      "source":  "M2OpenApiServiceCollectionExtensions",
+                                      "environment":  "Development",
+                                      "routes":  [
+                                                     "/openapi/v1.json",
+                                                     "/swagger"
+                                                 ]
+                                  }
+                              ],
+    "dormantOrInternalFunctionality":  [
+                                           {
+                                               "feature":  "Learning:AiHistory",
+                                               "reason":  "Fail-closed: requires authoritative Learning IAiPrivacyNoticeGate (AI-PRIV-02 / TD-03)"
+                                           },
+                                           {
+                                               "feature":  "Learning:AiRuntime",
+                                               "reason":  "Fail-closed: requires authoritative Learning IAiPrivacyNoticeGate (AI-PRIV-02 / TD-03)"
+                                           },
+                                           {
+                                               "feature":  "InternalOnlyServices",
+                                               "reason":  "Background workers (GroupDormancyWorker, SubscriptionExpiryHostedService, ProfilePhotoCleanupHostedService, OrphanCleanup) have no public HTTP exposure"
+                                           }
+                                       ]
+}

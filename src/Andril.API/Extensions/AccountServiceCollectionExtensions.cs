@@ -1,3 +1,4 @@
+using Andril.API.Authorization.Hobbies;
 using Andril.API.Middleware;
 using Andril.API.Configuration;
 using Andril.API.Integrations;
@@ -6,6 +7,8 @@ using Andril.Common.Interfaces;
 using Andril.Common.Accounts;
 using Andril.Common.Accounts.Preferences;
 using Andril.Common.Accounts.Eligibility;
+using Andril.Hobbies.Interfaces;
+using Andril.Persistence.Accounts;
 using Andril.Persistence.DbContexts;
 using Andril.Persistence.Repositories.Common;
 using Microsoft.EntityFrameworkCore;
@@ -23,7 +26,20 @@ public static class AccountServiceCollectionExtensions
         services.AddScoped<IProfilePhotoService, ProfilePhotoService>();
         services.AddScoped<IPrivateProfilePhotoStore, PrivateProfilePhotoStore>();
         services.AddSingleton<IPhotoUploadPolicy, ConfiguredPhotoUploadPolicy>();
+#if ANDRIL_PROFILE_PHOTO_PROCESSOR
+        if (configuration.GetValue<bool>("ProfilePhotos:Enabled")
+            && configuration.GetValue<bool>("ProfilePhotos:ProcessorApproved"))
+        {
+            services.AddSingleton<IProfileImageInspector>(_ =>
+                new Andril.ProfilePhotoProcessor.ProfileImageNormalizer(isApproved: true));
+        }
+        else
+        {
+            services.AddSingleton<IProfileImageInspector, UnavailableProfilePhotos>();
+        }
+#else
         services.AddSingleton<IProfileImageInspector, UnavailableProfilePhotos>();
+#endif
         services.AddHttpClient<IPrivateProfilePhotoObjectStorage, SupabaseProfilePhotoObjectStorage>()
             .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler
             {
@@ -43,6 +59,13 @@ public static class AccountServiceCollectionExtensions
         services.AddScoped<Andril.Common.Accounts.Profiles.IProfileLocationRepository, ProfileLocationRepository>();
         services.AddScoped<Andril.Common.Accounts.Profiles.IAdditionalProfilePhotoRepository, AdditionalProfilePhotoRepository>();
         services.AddScoped<Andril.Common.Accounts.Profiles.IProfileSetupService, Andril.Common.Accounts.Profiles.ProfileSetupService>();
+        services.TryAddScoped<ITrustedProfileTransactionExecutor, PostgresTrustedProfileTransactionExecutor>();
+        services.TryAddScoped<IHobbiesC04ProfileCompletionAuthority, HobbiesC04ProfileCompletionAuthority>();
+        services.TryAddScoped<ILearningProfileAdmissionAuthority, CanonicalLearningProfileAdmissionAuthority>();
+        services.TryAddScoped<IHobbiesGalleryProfileAccessReader, AccountBackedHobbiesProfileAccessReader>();
+        services.TryAddScoped<Andril.Common.Accounts.Onboarding.IModuleHomeStandingAndLifecycleReader, PostgresModuleHomeStandingAndLifecycleReader>();
+        services.TryAddScoped<Andril.Common.Accounts.Onboarding.ILearningSetupCompletionReader, PostgresLearningSetupCompletionReader>();
+        services.TryAddScoped<Andril.Common.Accounts.Onboarding.IModuleHomeAdmissionService, Andril.Common.Accounts.Onboarding.ModuleHomeAdmissionService>();
         services.AddExceptionHandler<PrivateProfileExceptionHandler>();
         services.AddScoped<Andril.Common.Accounts.Onboarding.IOnboardingIdentity, Andril.API.Authentication.OnboardingIdentity>();
         services.AddScoped<Andril.Common.Accounts.Onboarding.IOnboardingStatusService, Andril.Common.Accounts.Onboarding.OnboardingStatusService>();
@@ -55,6 +78,11 @@ public static class AccountServiceCollectionExtensions
         services.AddScoped<Andril.Common.Accounts.Policies.IAccountPolicyRepository, AccountPolicyRepository>();
         services.AddExceptionHandler<PolicyExceptionHandler>();
         services.AddScoped<IAccountService, AccountService>();
+        if (configuration.GetValue<bool>("ProfilePhotos:CleanupWorker:Enabled"))
+        {
+            services.AddScoped<IProfilePhotoCleanupBatchReconciler, ProfilePhotoCleanupBatchReconciler>();
+            services.AddHostedService<ProfilePhotoCleanupHostedService>();
+        }
         services.AddScoped<IAccountRepository, AccountRepository>();
         services.AddScoped<ILanguagePreferenceService, LanguagePreferenceService>();
         services.AddScoped<ILanguagePreferenceRepository, LanguagePreferenceRepository>();

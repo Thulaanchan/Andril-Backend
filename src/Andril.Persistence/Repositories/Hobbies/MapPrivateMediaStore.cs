@@ -197,3 +197,190 @@ internal sealed class MapPrivateMediaCleanup(MapPrivateMediaStore store,
             && await store.MarkCleanedAsync(scope, mediaId, claim, cancellationToken);
     }
 }
+
+public interface IMapOrphanCleanupBatchReconciler
+{
+    Task<int> CleanDueOrphansAsync(int maxCandidates, CancellationToken cancellationToken = default);
+    Task<int> CleanDueOrphansForActorAsync(Guid subjectId, Guid profileId, int maxCandidates, CancellationToken cancellationToken = default);
+}
+
+public sealed record MapOwnedMediaSummary(
+    Guid MediaId,
+    Guid AttractionId,
+    Guid SessionId,
+    string? PrivateReference,
+    string? Version,
+    string? Sha256,
+    DateTimeOffset? FinalizedAt);
+
+public interface IMapOwnerMediaManagement
+{
+    Task<MapOwnedMediaSummary?> FindOwnedContributionMediaAsync(
+        Guid subjectId,
+        Guid profileId,
+        Guid contributionId,
+        Guid mediaId,
+        CancellationToken cancellationToken = default);
+
+    Task<bool> DeleteUncommittedMediaAsync(
+        Guid subjectId,
+        Guid profileId,
+        Guid sessionId,
+        Guid mediaId,
+        CancellationToken cancellationToken = default);
+}
+
+internal sealed class PostgresMapOrphanCleanupBatchReconciler(
+    IDbContextFactory<HobbiesMapDbContext> contexts,
+    IMapPrivateMediaObjectWriter storage,
+    TimeProvider clock) : IMapOrphanCleanupBatchReconciler, IMapOwnerMediaManagement
+{
+    public async Task<int> CleanDueOrphansAsync(int maxCandidates, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (maxCandidates < 1)
+            return 0;
+
+        await using var db = await contexts.CreateDbContextAsync(cancellationToken);
+        return await CleanWithContextAsync(db, maxCandidates, cancellationToken);
+    }
+
+    public async Task<int> CleanDueOrphansForActorAsync(Guid subjectId, Guid profileId, int maxCandidates, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (subjectId == Guid.Empty || profileId == Guid.Empty || maxCandidates < 1)
+            return 0;
+
+        await using var db = await contexts.CreateDbContextAsync(cancellationToken);
+        await using var tx = await db.Database.BeginTransactionAsync(cancellationToken);
+        await db.Database.ExecuteSqlInterpolatedAsync($"""
+            SELECT set_config('andril.subject', {subjectId.ToString("D")}, true),
+                   set_config('andril.hobbies_profile', {profileId.ToString("D")}, true)
+            """, cancellationToken);
+
+        var cleaned = await CleanWithContextAsync(db, maxCandidates, cancellationToken);
+        await tx.CommitAsync(cancellationToken);
+        return cleaned;
+    }
+
+    private async Task<int> CleanWithContextAsync(HobbiesMapDbContext db, int maxCandidates, CancellationToken cancellationToken)
+    {
+        var cutoff = clock.GetUtcNow().ToUniversalTime().AddHours(-24);
+        var due = await db.Set<MapPrivateMediaRow>().AsNoTracking()
+            .Where(x => x.FinalizedAt == null && x.CleanedAt == null
+                && x.CleanupClaim == null && x.ReservedAt <= cutoff
+                && !db.MapContributions.Any(y => y.CaptureSessionId == x.SessionId))
+            .OrderBy(x => x.ReservedAt)
+            .ThenBy(x => x.MediaId)
+            .Take(Math.Min(maxCandidates, 100))
+            .ToListAsync(cancellationToken);
+
+        var cleaned = 0;
+        var now = clock.GetUtcNow().ToUniversalTime();
+        foreach (var row in due)
+        {
+            var claim = Guid.NewGuid();
+            var claimed = await db.Set<MapPrivateMediaRow>()
+                .Where(x => x.MediaId == row.MediaId && x.FinalizedAt == null && x.CleanedAt == null
+                    && x.CleanupClaim == null && x.ReservedAt <= cutoff
+                    && !db.MapContributions.Any(y => y.CaptureSessionId == x.SessionId))
+                .ExecuteUpdateAsync(u => u.SetProperty(x => x.CleanupClaim, claim), cancellationToken);
+            if (claimed != 1)
+                continue;
+
+            if (!await storage.DeleteOrphanAsync(row.Reservation(), cancellationToken))
+                continue;
+
+            var marked = await db.Set<MapPrivateMediaRow>()
+                .Where(x => x.MediaId == row.MediaId && x.CleanupClaim == claim
+                    && x.FinalizedAt == null && x.CleanedAt == null)
+                .ExecuteUpdateAsync(u => u.SetProperty(x => x.CleanedAt, now), cancellationToken);
+            if (marked == 1)
+                cleaned++;
+        }
+
+        return cleaned;
+    }
+
+    public async Task<MapOwnedMediaSummary?> FindOwnedContributionMediaAsync(
+        Guid subjectId,
+        Guid profileId,
+        Guid contributionId,
+        Guid mediaId,
+        CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (subjectId == Guid.Empty || profileId == Guid.Empty || contributionId == Guid.Empty || mediaId == Guid.Empty)
+            return null;
+
+        await using var db = await contexts.CreateDbContextAsync(cancellationToken);
+        await using var tx = await db.Database.BeginTransactionAsync(cancellationToken);
+        await db.Database.ExecuteSqlInterpolatedAsync($"""
+            SELECT set_config('andril.subject', {subjectId.ToString("D")}, true),
+                   set_config('andril.hobbies_profile', {profileId.ToString("D")}, true)
+            """, cancellationToken);
+
+        var sessionId = await db.MapContributions.AsNoTracking()
+            .Where(c => c.ContributionId == contributionId && c.OwnerHobbiesModuleProfileId == profileId)
+            .Select(c => c.CaptureSessionId)
+            .SingleOrDefaultAsync(cancellationToken);
+        if (sessionId == Guid.Empty)
+            return null;
+
+        var row = await db.Set<MapPrivateMediaRow>().AsNoTracking()
+            .Where(m => m.MediaId == mediaId && m.SubjectId == subjectId && m.ProfileId == profileId && m.SessionId == sessionId && m.CleanedAt == null)
+            .SingleOrDefaultAsync(cancellationToken);
+        await tx.CommitAsync(cancellationToken);
+
+        return row is null
+            ? null
+            : new MapOwnedMediaSummary(row.MediaId, row.AttractionId, row.SessionId, row.PrivateReference, row.Version, row.Sha256, row.FinalizedAt);
+    }
+
+    public async Task<bool> DeleteUncommittedMediaAsync(
+        Guid subjectId,
+        Guid profileId,
+        Guid sessionId,
+        Guid mediaId,
+        CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (subjectId == Guid.Empty || profileId == Guid.Empty || sessionId == Guid.Empty || mediaId == Guid.Empty)
+            return false;
+
+        await using var db = await contexts.CreateDbContextAsync(cancellationToken);
+        await using var tx = await db.Database.BeginTransactionAsync(cancellationToken);
+        await db.Database.ExecuteSqlInterpolatedAsync($"""
+            SELECT set_config('andril.subject', {subjectId.ToString("D")}, true),
+                   set_config('andril.hobbies_profile', {profileId.ToString("D")}, true)
+            """, cancellationToken);
+
+        var committed = await db.MapContributions.AsNoTracking()
+            .AnyAsync(c => c.CaptureSessionId == sessionId && c.OwnerHobbiesModuleProfileId == profileId, cancellationToken);
+        if (committed)
+            return false;
+
+        var row = await db.Set<MapPrivateMediaRow>().AsNoTracking()
+            .Where(m => m.MediaId == mediaId && m.SubjectId == subjectId && m.ProfileId == profileId && m.SessionId == sessionId && m.CleanedAt == null)
+            .SingleOrDefaultAsync(cancellationToken);
+        if (row is null)
+            return false;
+
+        var claim = Guid.NewGuid();
+        var claimed = await db.Set<MapPrivateMediaRow>()
+            .Where(m => m.MediaId == mediaId && m.SubjectId == subjectId && m.ProfileId == profileId && m.SessionId == sessionId && m.CleanupClaim == null && m.CleanedAt == null)
+            .ExecuteUpdateAsync(u => u.SetProperty(x => x.CleanupClaim, claim), cancellationToken);
+        if (claimed != 1)
+            return false;
+
+        if (!await storage.DeleteOrphanAsync(row.Reservation(), cancellationToken))
+            return false;
+
+        var now = clock.GetUtcNow().ToUniversalTime();
+        var marked = await db.Set<MapPrivateMediaRow>()
+            .Where(m => m.MediaId == mediaId && m.CleanupClaim == claim && m.CleanedAt == null)
+            .ExecuteUpdateAsync(u => u.SetProperty(x => x.CleanedAt, now), cancellationToken);
+        await tx.CommitAsync(cancellationToken);
+        return marked == 1;
+    }
+}

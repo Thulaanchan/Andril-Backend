@@ -73,7 +73,30 @@ internal sealed partial class Phase04FinancialStore
             {
                 fulfillment = "ReconciliationRequired";
                 await Reconcile(e.Account, e.Purchase, "verified_" + next.ToLowerInvariant(), ct);
-                // No policy for coin clawback, recipient recovery or entitlement refund allocation
+
+                if (p.PremiumPlan is not null)
+                {
+                    var revokedAt = clock.GetUtcNow();
+                    await sql.Execute(
+                        "UPDATE andril_economy.premium_coverages SET renewal_cancelled=true,revoked=true WHERE purchase_id=@p0 AND account_id=@p1",
+                        ct, e.Purchase, e.Account);
+
+                    var entitlementsTable = await sql.Scalar<string?>(
+                        "SELECT to_regclass('andril_economy.premium_entitlements')::text", ct);
+                    if (!string.IsNullOrEmpty(entitlementsTable))
+                    {
+                        var remainingActive = await sql.Scalar<long>(
+                            "SELECT count(*) FROM andril_economy.premium_coverages WHERE account_id=@p0 AND NOT revoked AND expires_at>@p1",
+                            ct, e.Account, revokedAt);
+                        if (remainingActive == 0)
+                        {
+                            await sql.Execute(
+                                "UPDATE andril_economy.premium_entitlements SET tier=0,is_active=false,expires_at_utc=NULL,updated_at_utc=GREATEST(updated_at_utc,@p1) WHERE account_id=@p0",
+                                ct, e.Account, revokedAt);
+                        }
+                    }
+                }
+                // No policy for coin clawback, recipient recovery or partial entitlement refund allocation
                 // is invented. Preserve lineage and route the verified obligation for review.
             }
             await sql.Execute("UPDATE andril_economy.purchase_orders SET verification=@p0,fulfillment=@p1,provider_transaction=@p2,effective_at=COALESCE(effective_at,@p3),expires_at=COALESCE(expires_at,@p4) WHERE id=@p5", ct, next, fulfillment, e.TransactionId, e.Outcome == PaymentOutcome.Successful ? e.EffectiveAt : null, e.Outcome == PaymentOutcome.Successful ? e.ExpiresAt : null, e.Purchase);
@@ -115,6 +138,25 @@ internal sealed partial class Phase04FinancialStore
                 }
                 else await RequireNoOverlap(account, plan.Coverage, ct, p.EffectiveAt, p.ExpiresAt);
                 await sql.Execute("INSERT INTO andril_economy.premium_coverages(purchase_id,account_id,coverage,effective_at,expires_at) VALUES(@p0,@p1,@p2,@p3,@p4)", ct, purchase, account, plan.Coverage, p.EffectiveAt.Value, p.ExpiresAt.Value);
+                var entitlementsTable = await sql.Scalar<string?>(
+                    "SELECT to_regclass('andril_economy.premium_entitlements')::text", ct);
+                if (!string.IsNullOrEmpty(entitlementsTable))
+                {
+                    var tier = plan.Coverage == "full" ? 2 : 1;
+                    await sql.Execute("""
+                        INSERT INTO andril_economy.premium_entitlements (
+                            account_id, tier, is_active, expires_at_utc,
+                            provider, external_subscription_id, created_at_utc, updated_at_utc)
+                        VALUES (@p0, @p1, true, @p2, @p3, @p4, @p5, @p5)
+                        ON CONFLICT (account_id) DO UPDATE SET
+                            tier = GREATEST(premium_entitlements.tier, EXCLUDED.tier),
+                            is_active = true,
+                            expires_at_utc = GREATEST(COALESCE(premium_entitlements.expires_at_utc, EXCLUDED.expires_at_utc), EXCLUDED.expires_at_utc),
+                            provider = EXCLUDED.provider,
+                            external_subscription_id = EXCLUDED.external_subscription_id,
+                            updated_at_utc = GREATEST(premium_entitlements.updated_at_utc, EXCLUDED.updated_at_utc)
+                        """, ct, account, tier, p.ExpiresAt.Value, p.Provider, p.ProviderTransaction, now);
+                }
             }
             await sql.Execute("UPDATE andril_economy.purchase_orders SET fulfillment='Complete' WHERE id=@p0", ct, purchase);
             return p.Receipt with { Fulfillment = "Complete" };

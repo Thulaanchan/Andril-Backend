@@ -31,6 +31,8 @@ public sealed class ProfilePhotoOptions
         && CleanupSettings() == PhotoCleanupSettings.Approved;
 
     internal PhotoCleanupSettings CleanupSettings() => new(CleanupBudgetSeconds, CleanupRetryDelaySeconds, MaximumCleanupCandidates);
+
+    public bool IsStorageReady() => Enabled && HasApprovedLimits() && Storage.TrustedOrigin() is not null;
 }
 
 public sealed class ProfilePhotoStorageOptions

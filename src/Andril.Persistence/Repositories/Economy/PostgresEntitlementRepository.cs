@@ -30,7 +30,9 @@ public sealed class PostgresEntitlementRepository(EconomyDbContext db) : IEntitl
 
         try
         {
-            await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
+            await using var tx = db.Database.CurrentTransaction is null
+                ? await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken)
+                : null;
 
             await db.Database.ExecuteSqlInterpolatedAsync($"""
                 INSERT INTO andril_economy.premium_entitlements (
@@ -51,7 +53,7 @@ public sealed class PostgresEntitlementRepository(EconomyDbContext db) : IEntitl
                 """, cancellationToken);
 
             var result = await db.PremiumEntitlements.AsNoTracking().SingleAsync(x => x.AccountId == record.AccountId, cancellationToken);
-            await tx.CommitAsync(cancellationToken);
+            if (tx is not null) await tx.CommitAsync(cancellationToken);
             return result;
         }
         catch (Exception ex) when (ex is DbException or TimeoutException)

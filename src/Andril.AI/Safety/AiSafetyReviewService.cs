@@ -55,6 +55,8 @@ public sealed class AiSafetyReviewService
         token.ThrowIfCancellationRequested();
         if (result is null || result.Subject != subject || result.ContentDigest != digest || result.AssessmentId == Guid.Empty ||
             !Enum.IsDefined(result.Outcome) || result.Outcome == AiSafetyOutcome.Unknown) throw Unverified();
+        if (result.Outcome == AiSafetyOutcome.ClearedForFurtherChecks)
+            await _privacy.RequireSameActorSatisfiedAsync(subject.Attempt.Operation.Actor, token);
         return result;
     }
 

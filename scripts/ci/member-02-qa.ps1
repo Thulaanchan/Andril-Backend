@@ -76,10 +76,8 @@ function Invoke-QaRestore([string]$Project, [string]$Gate, [string]$PackageCache
     if ($LASTEXITCODE -ne 0) { throw 'Could not inspect repository audit settings.' }
     $bypass = Select-String -LiteralPath $settings -Pattern 'NuGetAuditSuppress|<NuGetAudit>\s*false|<(NoWarn|WarningsNotAsErrors)>[^<]*NU190[0345]|RestoreAuditSources'
     if ($bypass) { throw 'Review repository settings that override the required NuGet audit.' }
-    # Separate from the safe report directory. This package cache lives until the job ends.
-    $packages = Join-Path $env:RUNNER_TEMP $PackageCache
     Invoke-CheckedDotnet @('restore', $Project, '--configfile', "$PSScriptRoot/NuGet.Member02.config",
-        '--packages', $packages, '--no-http-cache', '--force', '-p:NuGetAudit=true', '-p:NuGetAuditMode=all',
+        '--no-http-cache', '-p:NuGetAudit=true', '-p:NuGetAuditMode=all',
         '-p:NuGetAuditLevel=low', '-warnAsError:NU1900,NU1903,NU1904,NU1905', '-clp:NoSummary') $Gate -Audit
 }
 
@@ -333,7 +331,7 @@ function Invoke-GitleaksQa {
         if ($LASTEXITCODE -ne 0) { throw 'Could not export the tracked checkout for scanning.' }
         $dispositions = $null
         try {
-            $dispositions = Read-QaHistoryDispositions "$PSScriptRoot/member-02-gitleaks-dispositions.json"
+            $dispositions = Read-QaHistoryDispositions "$PSScriptRoot/member-02-gitleaks-dispositions.json" -RequireComplete
         } catch {
             Add-Detail '- Historical disposition evidence is missing or invalid.'
         }
@@ -342,21 +340,22 @@ function Invoke-GitleaksQa {
             $report = Join-Path $raw "$mode.json"
             $arguments = @($mode, '--redact=100', '--exit-code=42', '--no-banner', '--no-color',
                 '--report-format=json', "--report-path=$report", '--timeout=300')
-            if ($mode -eq 'git') { $arguments += @('--log-opts=--full-history --diff-merges=first-parent HEAD', $repo) }
+            $activeDispositions = $dispositions
+            if ($mode -eq 'git') {
+                $scope = Get-QaHistoryScope $repo HEAD $dispositions
+                $activeDispositions = $scope.expected
+                $arguments += @("--log-opts=$($scope.logOptions)", $repo)
+                [ordered]@{
+                    revision = $scope.revision
+                    logOptions = $scope.logOptions
+                    commitCount = $scope.commitCount
+                    expectedFingerprints = @($scope.expected.Keys | Sort-Object)
+                    outOfScopeFingerprints = @($scope.outside | Sort-Object)
+                } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $out 'gitleaks-scope.json') -Encoding utf8
+            }
             else { $arguments += $source }
             & $scanner @arguments *> $null
             $code = $LASTEXITCODE
-            $activeDispositions = $dispositions
-            if ($mode -eq 'git' -and $null -ne $dispositions) {
-                $activeDispositions = [Collections.Generic.Dictionary[string, object]]::new([StringComparer]::Ordinal)
-                foreach ($key in $dispositions.Keys) {
-                    $c = $dispositions[$key].commit
-                    & git merge-base --is-ancestor $c HEAD *> $null
-                    if ($LASTEXITCODE -eq 0) {
-                        $activeDispositions.Add($key, $dispositions[$key])
-                    }
-                }
-            }
             $result = Get-QaGitleaksResult $mode $code $report $activeDispositions
             $result | ConvertTo-Json -Depth 5 |
                 Set-Content -LiteralPath (Join-Path $out "gitleaks-$mode.json") -Encoding utf8
@@ -365,8 +364,16 @@ function Invoke-GitleaksQa {
                 $result.missingDispositions, $result.currentSource)
             $failed = $failed -or ($result.status -ne 'passed')
         }
+        $global:LASTEXITCODE = 0
         & "$PSScriptRoot/Test-Member02GitleaksQa.ps1"
+        $verifierSucceeded = $?
+        $verifierNativeExit = $LASTEXITCODE
         if ($failed) { throw 'Secret scanning failed. See the redacted reports.' }
+        if (!$verifierSucceeded) { throw 'Gitleaks verifier execution failed.' }
+        if ($verifierNativeExit -notin 0, 128, -1) {
+            throw "Unexpected native exit code during Gitleaks verifier: $verifierNativeExit."
+        }
+        $global:LASTEXITCODE = 0
     } catch {
         Add-Detail '- Gitleaks gate failed.'
         throw 'Gitleaks verification did not complete successfully.'

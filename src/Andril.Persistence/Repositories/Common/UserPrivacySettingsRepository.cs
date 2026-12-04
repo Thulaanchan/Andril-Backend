@@ -15,7 +15,8 @@ public sealed class UserPrivacySettingsRepository(AccountsDbContext db) : IUserP
         var defaults = UserPrivacySettings.CreateDefault(accountId, now);
         try
         {
-            await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
+            await using var transaction = db.Database.CurrentTransaction is null
+                ? await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken) : null;
             // A racing GET must never overwrite settings committed by a PUT.
             await db.Database.ExecuteSqlInterpolatedAsync($"""
                 INSERT INTO andril_identity.account_privacy_settings (
@@ -27,7 +28,7 @@ public sealed class UserPrivacySettingsRepository(AccountsDbContext db) : IUserP
                 ON CONFLICT (account_id) DO NOTHING
                 """, cancellationToken);
             var result = await db.PrivacySettings.AsNoTracking().SingleAsync(x => x.AccountId == accountId, cancellationToken);
-            await transaction.CommitAsync(cancellationToken);
+            if (transaction is not null) await transaction.CommitAsync(cancellationToken);
             return result;
         }
         catch (Exception ex) when (ex is DbException or TimeoutException) { throw new AccountStoreUnavailableException(); }
@@ -53,7 +54,8 @@ public sealed class UserPrivacySettingsRepository(AccountsDbContext db) : IUserP
 
         try
         {
-            await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
+            await using var transaction = db.Database.CurrentTransaction is null
+                ? await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken) : null;
 
             await db.Database.ExecuteSqlInterpolatedAsync($"""
                 INSERT INTO andril_identity.account_privacy_settings (
@@ -76,7 +78,7 @@ public sealed class UserPrivacySettingsRepository(AccountsDbContext db) : IUserP
                 """, cancellationToken);
 
             var result = await db.PrivacySettings.AsNoTracking().SingleAsync(x => x.AccountId == settings.AccountId, cancellationToken);
-            await transaction.CommitAsync(cancellationToken);
+            if (transaction is not null) await transaction.CommitAsync(cancellationToken);
             return result;
         }
         catch (Exception ex) when (ex is DbException or TimeoutException)

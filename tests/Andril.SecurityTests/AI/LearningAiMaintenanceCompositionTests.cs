@@ -34,6 +34,44 @@ public sealed class LearningAiMaintenanceCompositionTests
             => throw new InvalidOperationException("Unreachable without worker authorization.");
     }
 
+    private sealed class PendingWorkerAuthority : IAiCoreCleanupAuthority
+    {
+        public TaskCompletionSource<AiCoreCleanupScope> Scope { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public int Requests { get; private set; }
+
+        public async Task<T> WithWorkerScopeAsync<T>(Func<AiCoreCleanupScope, CancellationToken, Task<T>> action,
+            CancellationToken cancellationToken = default)
+        {
+            Requests++;
+            if (Requests > 1) throw new UnauthorizedAccessException();
+            return await action(await Scope.Task.WaitAsync(cancellationToken), cancellationToken);
+        }
+
+        public Task<bool> MayRemoveCoreAsync(AiConversationCleanupCandidate candidate, CancellationToken cancellationToken = default)
+            => throw new InvalidOperationException("Foreign scope reached the removal authority.");
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task DelayedForeignWorkerScopeIsRejectedBeforeStorageAndRetryReauthorizes(bool foreignAccount)
+    {
+        var authority = new PendingWorkerAuthority();
+        var store = new LearningAiCoreCleanupStore(new DbContextOptionsBuilder<LearningAiDbContext>().Options,
+            authority, TimeProvider.System);
+        var candidate = new AiConversationCleanupCandidate(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(),
+            AiModule.Learning, DateTimeOffset.UnixEpoch, DateTimeOffset.UnixEpoch.AddHours(24));
+
+        var pending = store.TryRemoveAsync(candidate);
+        Assert.False(pending.IsCompleted);
+        authority.Scope.SetResult(new(Guid.NewGuid(), foreignAccount ? Guid.NewGuid() : candidate.AccountId,
+            foreignAccount ? candidate.ModuleProfileId : Guid.NewGuid()));
+        Assert.Equal(AiCoreCleanupOutcome.NotEligibleOrMissing, await pending);
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => store.TryRemoveAsync(candidate));
+        Assert.Equal(2, authority.Requests);
+    }
+
     [Fact]
     public void CompositionDoesNotActivateDatabaseWorkersProvidersOrPrivacyAuthority()
     {

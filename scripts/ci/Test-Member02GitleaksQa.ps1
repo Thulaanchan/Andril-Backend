@@ -21,7 +21,9 @@ try {
     }
     function Assert-Result($Condition, [string]$Message) {
         if (!$Condition) { throw $Message }
+        $script:assertionCount++
     }
+    $script:assertionCount = 0
     $finding = @{
         Commit = $commit; File = $path; RuleID = $rule; StartLine = $entry.line; EndLine = $entry.endLine
         StartColumn = $entry.startColumn; EndColumn = $entry.endColumn; Fingerprint = $fingerprint; Secret = 'synthetic placeholder'
@@ -71,7 +73,7 @@ try {
     $invalid = $false
     try { $null = Read-QaHistoryDispositions $manifest } catch { $invalid = $true }
     Assert-Result $invalid 'A duplicate disposition was accepted.'
-    Assert-Result ($approved.Count -eq 19) 'Unexpected approved inventory.'
+    Assert-Result ($approved.Count -eq 20) 'Unexpected approved inventory.'
     $catalogue = @($approved | Where-Object decision -CEQ 'AND-M6-M1-M2-M3-CATALOGUE-SEC06-FULL-AUTHORIZATION-20261130')
     $expectedCatalogue = @('3238d4d28fc51eaebc9ba56443fe1d2e2abfb661:contracts/flutter/learning_catalogue_v1.g.dart:generic-api-key:2', '7acf83120a1b2bfcfc2f0e7e786c0680f6584d35:contracts/flutter/learning_catalogue_v1.g.dart:generic-api-key:2', 'f8f30f25cbb2501760d51e3b2a4941b9a4b45b2b:contracts/flutter/learning_catalogue_v1.g.dart:generic-api-key:2')
     Assert-Result ($catalogue.Count -eq 3 -and (@($catalogue.fingerprint | Sort-Object) -join "`n") -ceq (@($expectedCatalogue | Sort-Object) -join "`n")) 'Catalogue fingerprint inventory changed.'
@@ -87,6 +89,10 @@ try {
     )
     Assert-Result ($step54.Count -eq 2 -and (@($step54.fingerprint | Sort-Object) -join "`n") -ceq (@($expectedStep54 | Sort-Object) -join "`n")) 'STEP54 exact fingerprint inventory changed.'
     Assert-Result ((@($step54 | Where-Object classification -CEQ 'false-positive')).Count -eq 1 -and (@($step54 | Where-Object classification -CEQ 'synthetic-fixture')).Count -eq 1) 'STEP54 classifications changed.'
+    $pub06 = @($approved | Where-Object decision -CEQ 'ANDRIL-M6-M4-PUB06-2B-FINAL-INDEPENDENT-VERIFICATION-20261201')
+    $expectedPub06 = @('0fca296724e42f3cfb2be04835746ac296a9acfe:contracts/flutter/learning_catalogue_v1.g.dart:generic-api-key:2')
+    Assert-Result ($pub06.Count -eq 1 -and (@($pub06.fingerprint | Sort-Object) -join ([string][char]10)) -ceq (@($expectedPub06 | Sort-Object) -join ([string][char]10))) 'PUB-06 exact fingerprint inventory changed.'
+    Assert-Result ($pub06[0].classification -CEQ 'false-positive' -and $pub06[0].introducingCommit -CEQ 'f8f30f25cbb2501760d51e3b2a4941b9a4b45b2b') 'PUB-06 classification or provenance binding changed.'
     foreach ($record in $step54) {
         $single = @{} + $record
         Write-TestArray @($single) $manifest
@@ -103,7 +109,7 @@ try {
         Write-TestArray @($singleFinding, $singleFinding) $report
         Assert-Result ((Get-QaGitleaksResult git 42 $report $singleApproved).status -ceq 'findings') 'Duplicate STEP54 finding was accepted.'
     }
-    foreach ($record in @($approved[0], $catalogue[0], $catalogue[1], $f01[0], $step54[0], $step54[1])) {
+    foreach ($record in @($approved[0], $catalogue[0], $catalogue[1], $f01[0], $step54[0], $step54[1], $pub06[0])) {
         foreach ($field in @('commit', 'introducingCommit', 'rule', 'path', 'line', 'endLine', 'startColumn', 'endColumn', 'fingerprint', 'classification', 'evidence', 'decision')) {
             $changed = @{} + $record
             if ($field -in @('line', 'endLine', 'startColumn', 'endColumn')) { $changed[$field]++ }
@@ -119,17 +125,45 @@ try {
            StartColumn = $_.startColumn; EndColumn = $_.endColumn; Fingerprint = $_.fingerprint }
     })
     Write-TestArray $approved $manifest
-    $allDispositions = Read-QaHistoryDispositions $manifest
+    $allDispositions = Read-QaHistoryDispositions $manifest -RequireComplete
+    $pub06Finding = @{
+        Commit = $pub06[0].commit; File = $pub06[0].path; RuleID = $pub06[0].rule
+        StartLine = $pub06[0].line; EndLine = $pub06[0].endLine
+        StartColumn = $pub06[0].startColumn; EndColumn = $pub06[0].endColumn
+        Fingerprint = $pub06[0].fingerprint
+    }
+    Write-TestArray @($pub06[0]) $manifest
+    $pub06Dispositions = Read-QaHistoryDispositions $manifest
+    Write-TestArray @($pub06Finding) $report
+    $pub06Result = Get-QaGitleaksResult git 42 $report $pub06Dispositions
+    Assert-Result ($pub06Result.status -ceq 'passed' -and $pub06Result.acceptedHistory -eq 1) 'Exact PUB-06 occurrence was not accepted.'
+    foreach ($mismatch in @('commit','path','rule','line','span')) {
+        $wrong = @{} + $pub06Finding
+        switch ($mismatch) {
+            'commit' { $wrong.Commit = '0123456789abcdef0123456789abcdef01234567' }
+            'path' { $wrong.File = 'contracts/openapi/learning-catalogue.v1.json' }
+            'rule' { $wrong.RuleID = 'different-rule' }
+            'line' { $wrong.StartLine = 3; $wrong.EndLine = 3 }
+            'span' { $wrong.EndColumn++ }
+        }
+        $wrong.Fingerprint = '{0}:{1}:{2}:{3}' -f $wrong.Commit, $wrong.File, $wrong.RuleID, $wrong.StartLine
+        Write-TestArray @($wrong) $report
+        $wrongResult = Get-QaGitleaksResult git 42 $report $pub06Dispositions
+        Assert-Result ($wrongResult.status -ceq 'findings' -and $wrongResult.unresolvedHistory -eq 1) "Mismatched PUB-06 $mismatch was accepted."
+    }
     Write-TestArray $allFindings $report
     $result = Get-QaGitleaksResult git 42 $report $allDispositions
-    Assert-Result ($result.status -ceq 'passed' -and $result.acceptedHistory -eq 19 -and $result.missingDispositions -eq 0) 'Nineteen exact records did not pass.'
-    Write-TestArray @($allFindings[0..17]) $report
+    Assert-Result ($result.status -ceq 'passed' -and $result.acceptedHistory -eq 20 -and $result.missingDispositions -eq 0) 'Twenty exact records did not pass.'
+    Write-TestArray @($allFindings[0..18]) $report
     Assert-Result ((Get-QaGitleaksResult git 42 $report $allDispositions).missingDispositions -eq 1) 'Missing expected occurrence was accepted.'
-    Write-TestArray @($approved[0..17]) $manifest
+    Write-TestArray @($approved[0..18]) $manifest
     $incomplete = Read-QaHistoryDispositions $manifest
+    $invalid = $false
+    try { $null = Read-QaHistoryDispositions $manifest -RequireComplete } catch { $invalid = $true }
+    Assert-Result $invalid 'The mandatory gate accepted an incomplete manifest.'
     Write-TestArray $allFindings $report
     Assert-Result ((Get-QaGitleaksResult git 42 $report $incomplete).unresolvedHistory -eq 1) 'Missing expected disposition was accepted.'
-    foreach ($record in (@($catalogue) + @($f01) + @($step54))) {
+    foreach ($record in (@($catalogue) + @($f01) + @($step54) + @($pub06))) {
         $unknown = @{} + $record
         $unknown.commit = '0123456789abcdef0123456789abcdef01234567'
         $unknown.introducingCommit = $unknown.commit
@@ -142,7 +176,51 @@ try {
             Assert-Result $invalid 'An additional fingerprint or unauthorized decision was accepted.'
         }
     }
-    Write-Host 'Gitleaks disposition verifier tests passed (existing cases plus exact nineteen-record authorization and Catalogue fingerprint controls).'
+    $repo = Join-Path $PSScriptRoot '../..'
+    $scope = Get-QaHistoryScope $repo HEAD $allDispositions
+    Assert-Result ($scope.expected.Count + $scope.outside.Length -eq $allDispositions.Count) 'HEAD scope lost dispositions.'
+    Assert-Result ($scope.logOptions -ceq "--full-history --diff-merges=first-parent $($scope.revision)") 'HEAD scan was not pinned.'
+    $headRecords = @($allFindings | Where-Object { $scope.expected.ContainsKey($_.Fingerprint) })
+    Write-TestArray $headRecords $report
+    Assert-Result ((Get-QaGitleaksResult git 42 $report $scope.expected).status -ceq 'passed') 'Derived HEAD inventory was rejected.'
+
+    # Reuse only safe metadata. Bind the F01/F04 shapes to actual fixture boundaries
+    # within this checkout so these controls do not require the historical objects.
+    $boundaries = @(& git -C $repo log --first-parent -3 --format=%H $scope.revision)
+    Assert-Result ($LASTEXITCODE -eq 0 -and $boundaries.Count -eq 3) 'Could not establish fixture boundaries.'
+    $fixtureDispositions = [Collections.Generic.Dictionary[string, object]]::new([StringComparer]::Ordinal)
+    $fixtureFindings = @()
+    for ($i = 0; $i -lt 2; $i++) {
+        $item = @{} + $allDispositions[(@($expectedF01[0], $expectedCatalogue[0])[$i])]
+        $item.commit = $boundaries[$i]
+        $item.fingerprint = '{0}:{1}:{2}:{3}' -f $item.commit, $item.path, $item.rule, $item.line
+        $fixtureDispositions.Add($item.fingerprint, $item)
+        $fixtureFindings += @{
+            Commit = $item.commit; File = $item.path; RuleID = $item.rule; StartLine = $item.line; EndLine = $item.endLine
+            StartColumn = $item.startColumn; EndColumn = $item.endColumn; Fingerprint = $item.fingerprint
+        }
+    }
+    $outsideScope = Get-QaHistoryScope $repo $boundaries[2] $fixtureDispositions
+    Assert-Result ($outsideScope.expected.Count -eq 0 -and $outsideScope.outside.Length -eq 2) 'F01/F04 fixture exclusions failed.'
+    Write-TestArray @() $report
+    Assert-Result ((Get-QaGitleaksResult git 0 $report $outsideScope.expected).status -ceq 'passed') 'Excluded occurrences counted as missing.'
+    $insideScope = Get-QaHistoryScope $repo $boundaries[0] $fixtureDispositions
+    Assert-Result ($insideScope.expected.Count -eq 2 -and $insideScope.outside.Length -eq 0) 'F01/F04 fixture inclusions failed.'
+    Write-TestArray $fixtureFindings $report
+    Assert-Result ((Get-QaGitleaksResult git 42 $report $insideScope.expected).status -ceq 'passed') 'In-scope F01/F04 fixtures were rejected.'
+    Assert-Result ((Get-QaGitleaksResult git 42 $report $outsideScope.expected).unresolvedHistory -eq 2) 'Unexpected authorized occurrences passed.'
+    Write-TestArray @($fixtureFindings[0]) $report
+    Assert-Result ((Get-QaGitleaksResult git 42 $report $insideScope.expected).missingDispositions -eq 1) 'Missing in-scope fixture passed.'
+    foreach ($case in @(
+        @{ Path = $repo; Revision = '--all' },
+        @{ Path = $repo; Revision = '0000000000000000000000000000000000000000' },
+        @{ Path = (Join-Path $testRoot 'missing-repository'); Revision = 'HEAD' }
+    )) {
+        $invalid = $false
+        try { $null = Get-QaHistoryScope $case.Path $case.Revision $fixtureDispositions } catch { $invalid = $true }
+        Assert-Result $invalid 'Invalid traversal or Git error was treated as exclusion.'
+    }
+    Write-Host "Gitleaks verifier passed $script:assertionCount assertions (existing, F01, STEP54 and traversal controls)."
 } finally {
     Remove-Item -LiteralPath $report, $manifest -ErrorAction SilentlyContinue
     [IO.Directory]::Delete($testRoot)

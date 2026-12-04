@@ -3,6 +3,7 @@ using System.Security.Claims;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Andril.API.Authentication;
+using Andril.API.Authorization.Economy;
 using Andril.API.Extensions;
 using Andril.Common.Accounts;
 using Andril.Common.Accounts.Lifecycle;
@@ -11,8 +12,10 @@ using Andril.Common.Accounts.Privacy;
 using Andril.Common.Accounts.Profiles;
 using Andril.Common.Accounts.StarterModules;
 using Andril.Economy.VirtualGifts;
+using Andril.Economy.Wallet;
 using Andril.Persistence.Accounts;
 using Andril.Persistence.DbContexts;
+using Andril.Persistence.Repositories.Economy;
 using Andril.Persistence.Repositories.Economy.Authority;
 using Andril.Shared.Authentication;
 using Microsoft.AspNetCore.Authentication;
@@ -456,5 +459,52 @@ public sealed class ControlledQaCombinedHostTests
             var removed = _photos.RemoveAll(p => p.ProfileId == profileId && p.SlotIndex == slotIndex);
             return Task.FromResult(removed > 0);
         }
+    }
+
+    [Fact]
+    public async Task LiveFinancialAuthority_UserInitiatedMutation_FailsClosed_WhenPolicyCatalogIsUnavailable()
+    {
+        var user = new TestCurrentUser();
+        var subject = user.UserId!.Value;
+        var session = Guid.NewGuid();
+        var httpContext = new DefaultHttpContext();
+        httpContext.Request.Path = "/api/v1/economy/purchases";
+        httpContext.Request.Headers.Authorization = "Bearer valid.jwt.token";
+        httpContext.User = new ClaimsPrincipal(new ClaimsIdentity(
+        [
+            new Claim("sub", subject.ToString()),
+            new Claim("session_id", session.ToString()),
+            new Claim("exp", DateTimeOffset.UtcNow.AddMinutes(5).ToUnixTimeSeconds().ToString())
+        ], "test"));
+        var authority = new LiveFinancialAuthority(
+            user, new TestOnboardingIdentity(), new HttpContextAccessor { HttpContext = httpContext },
+            new StubSupabaseUserVerifier(), new StubProviderSessionReader(),
+            new ConfiguredVirtualGiftCatalog(), policyCatalog: null);
+
+        await using var connection = new Npgsql.NpgsqlConnection("Host=127.0.0.1;Port=65534;Database=qa;Username=test");
+        var error = await Assert.ThrowsAsync<FinancialContractException>(() =>
+            authority.RequirePurchaseAsync(Guid.NewGuid(), userInitiated: true, connection,
+                new StubDbTransaction(connection), CancellationToken.None));
+        Assert.Equal("policy_contract", error.Code);
+    }
+
+    private sealed class StubSupabaseUserVerifier : ISupabaseUserVerifier
+    {
+        public Task<SupabaseUserVerification> VerifyAsync(Guid expectedSubject, string accessToken, CancellationToken ct) =>
+            Task.FromResult(SupabaseUserVerification.Confirmed);
+    }
+
+    private sealed class StubProviderSessionReader : IProviderCurrentSessionReader
+    {
+        public Task<ProviderCurrentSession> ReadAsync(Guid subject, Guid session, CancellationToken ct) =>
+            Task.FromResult(new ProviderCurrentSession(subject, session, true, DateTimeOffset.UtcNow.AddMinutes(5), "chk"));
+    }
+
+    private sealed class StubDbTransaction(System.Data.Common.DbConnection connection) : System.Data.Common.DbTransaction
+    {
+        public override System.Data.IsolationLevel IsolationLevel => System.Data.IsolationLevel.ReadCommitted;
+        protected override System.Data.Common.DbConnection? DbConnection => connection;
+        public override void Commit() { }
+        public override void Rollback() { }
     }
 }

@@ -1,4 +1,5 @@
-﻿using Microsoft.AspNetCore.Authorization;
+﻿using Andril.API.Authentication;
+using Microsoft.AspNetCore.Authorization;
 
 namespace Andril.API.Authorization.Admin;
 
@@ -14,24 +15,8 @@ public sealed class AdminModulePermissionHandler(
         AuthorizationHandlerContext context,
         AdminModulePermissionRequirement requirement)
     {
-        if (context.User.Identity?.IsAuthenticated != true)
-        {
-            context.Fail();
-            return;
-        }
-
-        var subjects = context.User.FindAll("sub").ToArray();
-        var roles = context.User.FindAll("role").ToArray();
-        var anonymousClaims = context.User.FindAll("is_anonymous").ToArray();
-
-        if (subjects.Length != 1 ||
-            !Guid.TryParse(subjects[0].Value, out var subjectId) ||
-            subjectId == Guid.Empty ||
-            roles.Length != 1 ||
-            roles[0].Value != "authenticated" ||
-            anonymousClaims.Length != 1 ||
-            !bool.TryParse(anonymousClaims[0].Value, out var isAnonymous) ||
-            isAnonymous ||
+        var identity = context.User.Identity;
+        if (VerifiedUserSubject.GetId(context.User) is not Guid subjectId ||
             !AdminModuleScope.IsValid(requirement.ModuleScope))
         {
             context.Fail();
@@ -45,7 +30,8 @@ public sealed class AdminModulePermissionHandler(
                 requirement.Permission,
                 requirement.ModuleScope);
 
-            if (permitted)
+            if (permitted && ReferenceEquals(context.User.Identity, identity) &&
+                VerifiedUserSubject.GetId(context.User) == subjectId)
                 context.Succeed(requirement);
             else
                 context.Fail();

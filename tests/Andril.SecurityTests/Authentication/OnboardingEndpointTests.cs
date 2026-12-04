@@ -40,9 +40,13 @@ public sealed class OnboardingEndpointTests
         var onboardingField = Field("onboardingComplete");
         Assert.Contains("type: boolean", onboardingField);
         Assert.DoesNotContain("enum:", onboardingField);
-        Assert.Contains("enum: [false]", Field("moduleHomeAuthorized"));
+        var homeField = Field("moduleHomeAuthorized");
+        Assert.Contains("type: boolean", homeField);
+        Assert.DoesNotContain("enum:", homeField);
         Assert.Contains("  " + Route + ":", contract);
         Assert.Contains("$ref: '#/components/schemas/OnboardingStatus'", contract);
+        Assert.Contains("  /api/v1/onboarding/modules/{module}/admission:", contract);
+        Assert.Contains("$ref: '#/components/schemas/ModuleHomeAdmissionResponse'", contract);
 
         var status = new OnboardingStatus("profile_setup", new(true, true, true, true, true)
             { PrivateProfileComplete = complete }, "social", complete ? null : "social_display_name");
@@ -126,6 +130,8 @@ public sealed class OnboardingEndpointTests
             services.AddSingleton<Andril.Common.Accounts.Profiles.IPrivateProfileRepository>(new MissingProfiles());
             services.AddSingleton<IStarterModuleRepository>(store);
             services.AddSingleton<IPolicyCatalogProvider>(store);
+            services.AddSingleton<IModuleHomeStandingAndLifecycleReader>(store);
+            services.AddSingleton<ILearningSetupCompletionReader>(store);
         }));
         using var client = app.CreateClient();
         client.DefaultRequestHeaders.Authorization = new("Bearer", factory.Token());
@@ -176,6 +182,8 @@ public sealed class OnboardingEndpointTests
             services.AddSingleton<Andril.Common.Accounts.Profiles.IPrivateProfileRepository>(new MissingProfiles());
             services.AddSingleton<IStarterModuleRepository>(store);
             services.AddSingleton<IPolicyCatalogProvider>(store);
+            services.AddSingleton<IModuleHomeStandingAndLifecycleReader>(store);
+            services.AddSingleton<ILearningSetupCompletionReader>(store);
         }));
         using var client = app.CreateClient();
         client.DefaultRequestHeaders.Authorization = new("Bearer", factory.Token());
@@ -201,7 +209,7 @@ public sealed class OnboardingEndpointTests
     [InlineData("hobbies-profile", false, 503)]
     [InlineData("profile-store", false, 503)]
     [InlineData("learning", false, 200)]
-    [InlineData("hobbies", false, 200)]
+    [InlineData("hobbies", true, 200)]
     public async Task SocialCompletionUsesOwnerEvidenceAndNeverClientFlagsOrEntryAuthorization(string fault, bool complete, int statusCode)
     {
         var store = new Store { Exists = true };
@@ -228,6 +236,8 @@ public sealed class OnboardingEndpointTests
             services.AddSingleton<IStarterModuleRepository>(store);
             services.AddSingleton<IPrivateProfileRepository>(store);
             services.AddSingleton<IPolicyCatalogProvider>(store);
+            services.AddSingleton<IModuleHomeStandingAndLifecycleReader>(store);
+            services.AddSingleton<ILearningSetupCompletionReader>(store);
         }));
         using var client = app.CreateClient();
         client.DefaultRequestHeaders.Authorization = new("Bearer", factory.Token());
@@ -247,8 +257,8 @@ public sealed class OnboardingEndpointTests
         using var body = JsonDocument.Parse(json);
         Assert.Equal(complete, body.RootElement.GetProperty("progress").GetProperty("privateProfileComplete").GetBoolean());
         Assert.Equal(complete, body.RootElement.GetProperty("onboardingComplete").GetBoolean());
-        Assert.False(body.RootElement.GetProperty("moduleHomeAuthorized").GetBoolean());
-        if (complete)
+        Assert.Equal(complete, body.RootElement.GetProperty("moduleHomeAuthorized").GetBoolean());
+        if (complete && module == "social")
         {
             Assert.Equal("social", body.RootElement.GetProperty("selectedModule").GetString());
             Assert.Equal("profile_setup", body.RootElement.GetProperty("nextStep").GetString());
@@ -282,7 +292,7 @@ public sealed class OnboardingEndpointTests
             var repeat = await resumed.GetFromJsonAsync<OnboardingStatus>(Route);
             Assert.True(repeat!.Progress.PrivateProfileComplete);
             Assert.True(repeat.OnboardingComplete);
-            Assert.False(repeat.ModuleHomeAuthorized);
+            Assert.True(repeat.ModuleHomeAuthorized);
             store.Version = "v2";
             await AssertIncompleteAsync("review_policies");
             store.Version = "v1";
@@ -316,6 +326,8 @@ public sealed class OnboardingEndpointTests
             services.AddSingleton<IStarterModuleRepository>(store);
             services.AddSingleton<IPrivateProfileRepository>(store);
             services.AddSingleton<IPolicyCatalogProvider>(store);
+            services.AddSingleton<IModuleHomeStandingAndLifecycleReader>(store);
+            services.AddSingleton<ILearningSetupCompletionReader>(store);
         }));
         using var client = app.CreateClient();
         client.DefaultRequestHeaders.Authorization = new("Bearer", factory.Token());
@@ -324,9 +336,10 @@ public sealed class OnboardingEndpointTests
 
         var now = DateTimeOffset.UtcNow;
         var ownedProfile = PrivateModuleProfile.Create(store.Account.Id, module, now);
-        ownedProfile.SetDraftFields(new(displayName, null, "private"));
+        if (module == "learning")
+            ownedProfile.SetDraftFields(new(displayName, null, "private"));
         store.Profile = ownedProfile;
-        await AssertIncompleteAsync("approved_profile_contract");
+        await AssertIncompleteAsync(module == "learning" ? "learning_setup_incomplete" : "hobbies_display_name");
 
         store.FailProfile = true;
         await AssertUnavailableAsync("Account service unavailable");
@@ -390,16 +403,93 @@ public sealed class OnboardingEndpointTests
         }
     }
 
-    private sealed class Store : IAccountRepository, IStarterModuleRepository, IPolicyCatalogProvider, IPrivateProfileRepository
+    [Theory]
+    [InlineData("learning")]
+    [InlineData("hobbies")]
+    [InlineData("social")]
+    public async Task ThreeModuleHomeAdmission_VerifiesAuthorizedAndDeniedPathsAcrossAllModules(string module)
+    {
+        var store = new Store { Exists = true, LearningSetupComplete = module == "learning" };
+        store.Ready(module);
+        var profile = PrivateModuleProfile.Create(store.Account.Id, module, DateTimeOffset.UtcNow);
+        profile.SetDraftFields(new("Admitted Member", "Valid bio", "private"));
+        store.Profile = profile;
+        using var factory = new AuthenticationFactory(identityHandler: new IdentityHandler());
+        using var app = factory.WithWebHostBuilder(builder => builder.ConfigureTestServices(services =>
+        {
+            services.AddSingleton<IAccountRepository>(store);
+            services.AddSingleton<IStarterModuleRepository>(store);
+            services.AddSingleton<IPrivateProfileRepository>(store);
+            services.AddSingleton<IPolicyCatalogProvider>(store);
+            services.AddSingleton<IModuleHomeStandingAndLifecycleReader>(store);
+            services.AddSingleton<ILearningSetupCompletionReader>(store);
+        }));
+        using var client = app.CreateClient();
+        client.DefaultRequestHeaders.Authorization = new("Bearer", factory.Token());
+
+        using var okResp = await client.GetAsync($"/api/v1/onboarding/modules/{module}/admission");
+        Assert.Equal(HttpStatusCode.OK, okResp.StatusCode);
+        Assert.True(okResp.Headers.CacheControl?.NoStore);
+        var okJson = await okResp.Content.ReadAsStringAsync();
+        Assert.DoesNotContain(store.Account.Id.ToString(), okJson);
+        Assert.DoesNotContain(profile.Id.ToString(), okJson);
+        var admitted = JsonSerializer.Deserialize<ModuleHomeAdmissionResponse>(okJson, new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
+        Assert.Equal(module, admitted.Module);
+        Assert.True(admitted.Admitted);
+        Assert.True(admitted.ModuleHomeAuthorized);
+        Assert.True(admitted.OnboardingComplete);
+        Assert.Null(admitted.BlockingDependency);
+
+        // Cross-module denial
+        var otherModule = module == "learning" ? "hobbies" : "learning";
+        var cross = await client.GetFromJsonAsync<ModuleHomeAdmissionResponse>($"/api/v1/onboarding/modules/{otherModule}/admission");
+        Assert.False(cross!.Admitted);
+        Assert.False(cross.ModuleHomeAuthorized);
+
+        // Suspended owner denial
+        store.StandingActive = false;
+        var suspended = await client.GetFromJsonAsync<ModuleHomeAdmissionResponse>($"/api/v1/onboarding/modules/{module}/admission");
+        Assert.False(suspended!.Admitted);
+        Assert.Equal("account_standing_restricted", suspended.BlockingDependency);
+        store.StandingActive = true;
+
+        // Inactive lifecycle denial
+        store.LifecycleActive = false;
+        var inactive = await client.GetFromJsonAsync<ModuleHomeAdmissionResponse>($"/api/v1/onboarding/modules/{module}/admission");
+        Assert.False(inactive!.Admitted);
+        Assert.Equal("module_lifecycle_inactive", inactive.BlockingDependency);
+        store.LifecycleActive = true;
+
+        // Invalid module route -> 400
+        using var invalid = await client.GetAsync("/api/v1/onboarding/modules/invalid/admission");
+        Assert.Equal(HttpStatusCode.BadRequest, invalid.StatusCode);
+    }
+
+    private sealed class Store : IAccountRepository, IStarterModuleRepository, IPolicyCatalogProvider, IPrivateProfileRepository,
+        IModuleHomeStandingAndLifecycleReader, ILearningSetupCompletionReader
     {
         internal readonly Account Account = Account.Create(AuthenticationFactory.Subject, DateTimeOffset.UtcNow);
         internal bool Exists, FailDatabase, Configured = true;
+        internal bool StandingActive = true, LifecycleActive = true, LearningSetupComplete;
+        internal long LifecycleRevision = 1;
         internal Andril.Common.Accounts.Eligibility.AccountDemographics? demographics;
         internal IReadOnlyList<AccountPolicyRecord> Policies = [];
         internal StarterMembership? membership;
         internal PrivateModuleProfile? Profile;
         internal bool FailProfile;
         internal string Version = "v1";
+        public Task<ModuleHomeStandingResult> ReadStandingAndLifecycleAsync(Guid accountId, string module, CancellationToken cancellationToken = default)
+        {
+            Assert.Equal(Account.Id, accountId);
+            if (!StandingActive) return Task.FromResult(new ModuleHomeStandingResult(false, false, "account_standing_restricted", "account_restricted"));
+            if (!LifecycleActive || membership?.Module != module) return Task.FromResult(new ModuleHomeStandingResult(true, false, "module_lifecycle_inactive", "activate_module", LifecycleRevision));
+            return Task.FromResult(new ModuleHomeStandingResult(true, true, null, null, LifecycleRevision));
+        }
+        public Task<ProfileCompletionStatus> EvaluateSetupAsync(Guid accountId, Guid profileId, CancellationToken cancellationToken = default)
+        {
+            Assert.Equal(Account.Id, accountId);
+            return Task.FromResult(LearningSetupComplete ? new ProfileCompletionStatus(null, true) : new ProfileCompletionStatus("learning_setup_incomplete"));
+        }
         public PolicyCatalog GetCurrent() => Configured ? new(new(Version, "https://policy.test/terms", "en"),
             new(Version, "https://policy.test/privacy", "en"), new("v1", "https://policy.test/community", "en")) : throw new PolicyConfigurationException();
         internal void Ready(string module = "learning")

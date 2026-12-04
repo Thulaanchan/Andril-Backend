@@ -22,6 +22,7 @@ internal sealed class PostgresGalleryUploadOperations(
             return null;
 
         await using var db = await contexts.CreateDbContextAsync(cancellationToken);
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
         var row = await (from media in db.GalleryMedia
                          join receipt in db.Set<GalleryUploadOperation>() on media.Id equals receipt.MediaId
                          where media.Id == mediaId && media.OwnerModuleProfileId == owner &&
@@ -42,6 +43,7 @@ internal sealed class PostgresGalleryUploadOperations(
 
         await using var db = await contexts.CreateDbContextAsync(token);
         EnsureOwnTransaction(db);
+        await using var transaction = await db.Database.BeginTransactionAsync(token);
         var key = intent.Key;
         var mediaId = Guid.NewGuid();
         var objectKey = $"gallery/{owner:N}/{mediaId:N}.jpg";
@@ -55,10 +57,14 @@ internal sealed class PostgresGalleryUploadOperations(
             ON CONFLICT (owner_module_profile_id, module, operation_kind, operation_id) DO NOTHING
             """, token);
         if (inserted == 1)
+        {
+            await transaction.CommitAsync(token);
             return new(GalleryUploadReservationState.Create,
                 new(intent, new(mediaId, owner, key.Module, objectKey)));
+        }
 
         var row = await Find(db, key).SingleAsync(token);
+        await transaction.CommitAsync(token);
         return Read(row).Replay(intent);
     }
 

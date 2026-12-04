@@ -59,8 +59,12 @@ public static class SocialMatchingRuntimeExtensions
         if (interestSelections) services.TryAddScoped<PostgresSocialInterestRepository>();
         var personality = configuration.GetValue<bool>("SocialMatching:EnablePersonality");
         if (personality) services.TryAddScoped<PostgresSocialPersonalityRepository>();
+        var explicitEligibility = configuration.GetValue<bool>("SocialMatching:EnableExplicitEligibilityProjection");
         services.TryAddScoped(provider => new PostgresSocialMatchingEvidenceReader(
-            provider.GetRequiredService<PostgresSocialQuestionnaireLifecycleRepository>(), interestSelections, personality));
+            provider.GetRequiredService<PostgresSocialQuestionnaireLifecycleRepository>(),
+            interestSelections,
+            personality,
+            explicitEligibility));
         services.TryAddScoped(provider => new PostgresSocialMatchingEvidenceProvider(provider.GetRequiredService<PostgresSocialMatchingEvidenceReader>(),
             provider.GetService<SocialLocationSettings>(), provider.GetRequiredService<TimeProvider>()));
         services.TryAddScoped<ISocialDiscoveryEvidenceProvider>(provider => provider.GetRequiredService<PostgresSocialMatchingEvidenceProvider>());
@@ -281,7 +285,7 @@ public static class SocialMatchingRuntimeExtensions
                 blockChecker);
         });
         services.AddCommunicationAuthorizationAdapter();
-        services.AddSingleton(new MatchingRuntime(runtimeRole, distances, interestSelections, personality, receivedLikes));
+        services.AddSingleton(new MatchingRuntime(runtimeRole, distances, interestSelections, personality, receivedLikes, explicitEligibility));
         services.AddHostedService<MatchingStartupCheck>();
         return services;
     }
@@ -371,7 +375,7 @@ public static class SocialMatchingRuntimeExtensions
             inner.RevokeMatchAsync(pairKey, actingProfileId, timestampUtc, cancellationToken);
     }
 
-    private sealed record MatchingRuntime(string Role, bool Distances, bool Interests, bool Personality, bool ReceivedLikes);
+    private sealed record MatchingRuntime(string Role, bool Distances, bool Interests, bool Personality, bool ReceivedLikes, bool ExplicitEligibility);
 
     private sealed class MatchingStartupCheck(IServiceScopeFactory serviceScopes, MatchingRuntime runtime) : IHostedService
     {
@@ -476,6 +480,15 @@ public static class SocialMatchingRuntimeExtensions
                                 OR has_table_privilege(r.oid,'DELETE,TRUNCATE')) AS "Value"
                         """).SingleAsync(cancellationToken);
                     if (!disclosureReady) throw new InvalidOperationException("Received Likes database privileges are invalid.");
+                }
+                if (runtime.ExplicitEligibility)
+                {
+                    var eligibilityReady = await database.Database.SqlQuery<bool>($"""
+                        SELECT coalesce(has_function_privilege(
+                            to_regprocedure('andril_social.read_social_matching_eligibility(uuid,uuid,integer)'),
+                            'EXECUTE'), false) AS "Value"
+                        """).SingleAsync(cancellationToken);
+                    if (!eligibilityReady) throw new InvalidOperationException("Social matching explicit eligibility privilege is invalid.");
                 }
                 await transaction.RollbackAsync(cancellationToken);
             }

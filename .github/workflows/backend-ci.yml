@@ -2,7 +2,9 @@ name: ANDRIL Backend CI
 
 on:
   push:
+    branches: [Develop, main]
   pull_request:
+    branches: [Develop, main]
 
 jobs:
   build-and-test:
@@ -12,13 +14,26 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+      - name: Cache NuGet packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.nuget/packages
+          key: nuget-ci-${{ runner.os }}-${{ hashFiles('**/*.csproj') }}
+          restore-keys: |
+            nuget-ci-${{ runner.os }}-
       - name: Set up .NET 10 SDK
         uses: actions/setup-dotnet@v4
         with:
           global-json-file: global.json
-      - name: Restore
-        run: dotnet restore Andril.slnx
+      - name: Validate portable team startup configuration
+        run: pwsh -NoProfile -File scripts/development/Start-AndrilTeamBackend.ps1 -DryRun
+      - name: Audited Restore
+        run: dotnet restore Andril.slnx --configfile scripts/ci/NuGet.Member02.config --no-http-cache -p:NuGetAudit=true -p:NuGetAuditMode=all -p:NuGetAuditLevel=low -warnAsError:NU1900,NU1903,NU1904,NU1905
       - name: Build
         run: dotnet build Andril.slnx --no-restore --configuration Release
       - name: Test (scaffolds have no cases until implemented)
         run: dotnet test Andril.slnx --no-build --configuration Release --verbosity normal
+      - name: Validate OpenAPI and generated Flutter contracts
+        run: |
+          python3 scripts/generate-learning-catalogue-models.py --check
+          python3 -c "import json, pathlib; doc = json.loads(pathlib.Path('contracts/openapi/learning-catalogue.v1.json').read_text(encoding='utf-8')); assert doc.get('openapi') and doc.get('paths') and doc.get('components', {}).get('schemas'), 'Invalid OpenAPI contract'"

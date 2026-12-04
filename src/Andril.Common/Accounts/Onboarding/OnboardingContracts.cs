@@ -22,9 +22,16 @@ public sealed record OnboardingProgress(bool IdentityVerified, bool AccountIniti
 public sealed record OnboardingStatus(string NextStep, OnboardingProgress Progress,
     string? SelectedModule = null, string? BlockingDependency = null)
 {
-    // The authorized Social completion read already verifies the current setup prerequisites.
-    public bool OnboardingComplete => SelectedModule == ModuleNames.Social && Progress.PrivateProfileComplete;
-    public bool ModuleHomeAuthorized => false;
+    public bool OnboardingComplete => SelectedModule is not null
+        && ModuleNames.IsValid(SelectedModule)
+        && Progress.IdentityVerified
+        && Progress.AccountInitialized
+        && Progress.DemographicsComplete
+        && Progress.CurrentPoliciesAccepted
+        && Progress.StarterModuleSelected
+        && Progress.PrivateProfileComplete;
+
+    public bool ModuleHomeAuthorized { get; init; }
 }
 
 public sealed class OnboardingDependencyException : Exception { }
