@@ -20,6 +20,14 @@ public sealed partial class FinancialAuthorityPostgresTests
     public async Task CurrentSessionExposesOnlyOwnedAuthoritativeRevision()
     {
         await using var f = await FinancialAuthorityDatabase.Create();
+        await using (var unscoped = new NpgsqlConnection(f.ReaderConnection))
+        {
+            await unscoped.OpenAsync();
+            await using var query = new NpgsqlCommand(
+                "SELECT id FROM andril_identity.accounts WHERE supabase_user_id=@subject", unscoped);
+            query.Parameters.AddWithValue("subject", f.SubjectA);
+            Assert.Null(await query.ExecuteScalarAsync());
+        }
         using var app = new FinancialAuthorityMainHost(f);
         app.Overrides["AccountSessions:Enabled"] = "true";
         app.Overrides["ConnectionStrings:FinancialSessionRevisionReader"] = f.ReaderConnection;

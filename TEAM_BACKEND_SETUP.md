@@ -55,7 +55,9 @@ revision-reader role needs `USAGE` on `andril_identity` and
 `andril_security_authority`, and `SELECT` on `andril_identity.accounts` and
 `andril_security_authority.sessions`. It must have no table DML, authority
 writer execution, superuser/BYPASSRLS/CREATEDB/CREATEROLE flags, or ownership
-of protected tables. Provision the role and grants through the authorized
+of protected tables. The additive `SessionRevisionAccountReadPolicy` migration
+allows subject-scoped account resolution only while the reader transaction
+sets `andril.authority_read=session`. Provision the role and grants through the authorized
 database bootstrap identity after migrations; use a separate credential from
 the session writer. Non-loopback database connections require `SSL Mode=VerifyFull`.
 The protected current-session response returns the stored `revision` only when

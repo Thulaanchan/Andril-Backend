@@ -57,7 +57,6 @@ public static class AccountSessionRuntimeExtensions
             HttpContext context,
             ICurrentUser currentUser,
             IOnboardingIdentity identity,
-            IAccountRepository accounts,
             TimeProvider clock) =>
         {
             context.Response.Headers.CacheControl = "no-store";
@@ -87,14 +86,11 @@ public static class AccountSessionRuntimeExtensions
                     return Results.Problem(statusCode: StatusCodes.Status403Forbidden, title: "Session is no longer valid.");
                 }
 
-                var account = await accounts.FindBySubjectAsync(subject, ct);
-                if (account is null || account.Id == Guid.Empty || account.SupabaseUserId != subject)
-                    return Results.Problem(statusCode: StatusCodes.Status403Forbidden, title: "Account unavailable for session verification.");
                 if (string.IsNullOrWhiteSpace(options.RevisionReaderConnectionString))
                     return Results.Problem(statusCode: StatusCodes.Status503ServiceUnavailable, title: "Session revision reader unavailable.");
 
                 var local = await ReadCurrentRevisionAsync(
-                    options.RevisionReaderConnectionString, subject, account.Id, sessionId, ct);
+                    options.RevisionReaderConnectionString, subject, sessionId, ct);
                 if (local is null)
                     return Results.Problem(statusCode: StatusCodes.Status503ServiceUnavailable, title: "Session revision unavailable.");
                 if (!local.Value.Active)
@@ -240,7 +236,7 @@ public static class AccountSessionRuntimeExtensions
     }
 
     private static async Task<(long Revision, bool Active)?> ReadCurrentRevisionAsync(
-        string connectionString, Guid subject, Guid account, Guid session, CancellationToken ct)
+        string connectionString, Guid subject, Guid session, CancellationToken ct)
     {
         var settings = new NpgsqlConnectionStringBuilder(connectionString)
         {
@@ -261,8 +257,10 @@ public static class AccountSessionRuntimeExtensions
             SELECT EXISTS(SELECT 1 FROM pg_roles WHERE rolname IN (current_user,session_user)
                 AND (rolsuper OR rolbypassrls OR rolcreatedb OR rolcreaterole))
               OR EXISTS(SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
-                WHERE n.nspname='andril_security_authority' AND c.relname='sessions'
+                WHERE ((n.nspname='andril_security_authority' AND c.relname='sessions')
+                   OR (n.nspname='andril_identity' AND c.relname='accounts'))
                   AND (pg_has_role(current_user,c.relowner,'MEMBER') OR pg_has_role(session_user,c.relowner,'MEMBER')))
+              OR has_table_privilege(current_user,'andril_identity.accounts','INSERT,UPDATE,DELETE,TRUNCATE')
               OR has_table_privilege(current_user,'andril_security_authority.sessions','INSERT,UPDATE,DELETE,TRUNCATE')
               OR has_function_privilege(current_user,
                 'andril_security_authority.apply_session_event(uuid,uuid,uuid,uuid,text,bigint,timestamptz,text,text,text)',
@@ -273,12 +271,28 @@ public static class AccountSessionRuntimeExtensions
                 throw new InvalidOperationException("Session revision reader role is not restricted.");
         }
         await using (var scope = new NpgsqlCommand("""
-            SELECT set_config('andril.subject',@subject,true),set_config('andril.account',@account,true)
+            SELECT set_config('andril.subject',@subject,true),set_config('andril.authority_read','session',true)
             """, connection, transaction))
         {
             scope.Parameters.AddWithValue("subject", subject.ToString());
-            scope.Parameters.AddWithValue("account", account.ToString());
             await scope.ExecuteNonQueryAsync(ct);
+        }
+        Guid account;
+        await using (var lookup = new NpgsqlCommand("""
+            SELECT id FROM andril_identity.accounts WHERE supabase_user_id=@subject
+            """, connection, transaction))
+        {
+            lookup.Parameters.AddWithValue("subject", subject);
+            var id = await lookup.ExecuteScalarAsync(ct);
+            if (id is not Guid resolved || resolved == Guid.Empty) return null;
+            account = resolved;
+        }
+        await using (var accountScope = new NpgsqlCommand("""
+            SELECT set_config('andril.account',@account,true)
+            """, connection, transaction))
+        {
+            accountScope.Parameters.AddWithValue("account", account.ToString());
+            await accountScope.ExecuteNonQueryAsync(ct);
         }
         await using var command = new NpgsqlCommand("""
             SELECT revision,
