@@ -109,7 +109,9 @@ public sealed partial class FinancialAuthorityPostgresTests
         {
             var before=await f.WalletFingerprint();await using var context=f.Authority();
             await Assert.ThrowsAsync<PostgresException>(()=>context.GetService<IMigrator>().MigrateAsync("0"));
-            Assert.Equal(4,(await context.Database.GetAppliedMigrationsAsync()).Count());
+            // The additive read policy can be removed before the older
+            // retained-data guard stops the remaining downgrade.
+            Assert.Equal(3,(await context.Database.GetAppliedMigrationsAsync()).Count());
             Assert.Equal(before,await f.WalletFingerprint());
             Assert.Equal(4,await f.Scalar("SELECT count(*) FROM andril_security_authority.change_audit"));
         }
