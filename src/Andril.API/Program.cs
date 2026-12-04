@@ -136,7 +136,10 @@ app.UseRateLimiter();
 app.UseMiddleware<Andril.API.Middleware.ConfirmedAccountIdentityMiddleware>();
 app.UseAuthorization();
 app.MapControllers();
-if (!ControlledQaCombinedHostExtensions.IsCombinedHostEnabled(app.Configuration, app.Environment.IsDevelopment()))
+// The full economy runtime owns the wallet route when enabled. Register the
+// standalone Development wallet only when neither full composition owns it.
+if (!ControlledQaCombinedHostExtensions.IsCombinedHostEnabled(app.Configuration, app.Environment.IsDevelopment())
+    && !app.Configuration.GetValue<bool>("Economy:Runtime:Enabled"))
 {
     app.MapEligibleMainApplicationWalletRead();
 }

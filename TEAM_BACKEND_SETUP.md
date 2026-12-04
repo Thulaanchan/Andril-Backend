@@ -202,3 +202,32 @@ is also suitable; configure its exact HTTPS origin in `ANDRIL_API_BASE_URL`.
 
 - Authentication, module isolation, PostgreSQL RLS, Admin MFA, privacy gates, and fail-closed external providers remain **fully enforced**.
 - `Learning:AiHistory:Enabled` and `Learning:AiRuntime:Enabled` remain `false` (preserving the 8 policy-blocked `/api/v1/ai/learning/*` operations until `AI-PRIV-02` / `TD-03` is approved and implemented).
+
+## 7. Runtime acceptance (not just contract visibility)
+
+The canonical target is **212 unique registered HTTP method/path pairs**. The
+eight policy-blocked Learning AI operations remain excluded. The full economy
+runtime owns the wallet route; the standalone Development wallet registration
+must not duplicate it.
+
+Run the exact inventory regression in CI (synthetic local configuration; test
+host suppresses application hosted services only to inspect route composition).
+This test does not connect to a real database or establish provider readiness:
+
+```powershell
+dotnet test .\tests\Andril.SecurityTests\Andril.SecurityTests.csproj --filter FullyQualifiedName~TeamRuntimeInventoryTests
+```
+
+For a configured non-production host with applied migrations and restricted
+roles, run the normal startup script (all startup checks remain enabled), then:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\development\Test-AndrilBackendConnection.ps1
+```
+
+A complete runtime route inventory and core readiness are necessary but not
+sufficient for operational acceptance. Record separate authenticated positive
+and negative end-to-end evidence per operation using owned synthetic profiles,
+provider sandbox evidence where required, and approved test ledgers. Do not
+blindly replay mutation routes or use real payment, private user, or production
+data. Record unavailable providers and migration/role failures as blockers.

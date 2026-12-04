@@ -137,8 +137,12 @@ public static class DeploymentReadinessExtensions
                 : Results.Json(payload, statusCode: StatusCodes.Status503ServiceUnavailable);
         })
             .WithName("ReadinessCheck")
-            .AllowAnonymous()
-            .ExcludeFromDescription();
+            .WithTags("System")
+            .WithSummary("Inspect backend dependency readiness")
+            .WithDescription("Reports core readiness and separate provider configuration states. A 200 response does not prove every feature or external provider is operational.")
+            .Produces(200)
+            .Produces(503)
+            .AllowAnonymous();
 
         return app;
     }
