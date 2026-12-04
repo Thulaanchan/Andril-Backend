@@ -121,7 +121,7 @@ public sealed class TeamRuntimeInventoryTests
     }
 
     [Fact]
-    public async Task FunctionalRegister_CoversExactCanonicalOperationsAndRetainsEvidenceBoundaries()
+    public void FunctionalRegister_CoversExactCanonicalOperationsAndRetainsEvidenceBoundaries()
     {
         var root = FindRepositoryRoot();
         using var inventory = JsonDocument.Parse(File.ReadAllText(
