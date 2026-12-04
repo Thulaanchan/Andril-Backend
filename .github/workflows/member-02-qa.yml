@@ -17,7 +17,7 @@ defaults:
 
 jobs:
   offline:
-    if: github.event_name == 'workflow_dispatch' || github.event_name == 'push' || (github.event.pull_request.head.repo.full_name == github.repository && (github.event.pull_request.head.ref == 'Member-2' || github.event.pull_request.head.ref == 'Member-5'))
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'push' || (github.event.pull_request.head.repo.full_name == github.repository && (github.event.pull_request.head.ref == 'Member-1' || github.event.pull_request.head.ref == 'Member-2' || github.event.pull_request.head.ref == 'Member-5'))
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     env:
@@ -27,7 +27,7 @@ jobs:
     steps:
       - name: Verify authorized event ref
         run: |
-          if ($env:GITHUB_EVENT_NAME -ceq 'push' -and $env:GITHUB_REF -cnotin @('refs/heads/Develop', 'refs/heads/Member-2')) { throw 'Unauthorized push ref.' }
+          if ($env:GITHUB_EVENT_NAME -ceq 'push' -and $env:GITHUB_REF -cnotin @('refs/heads/Develop', 'refs/heads/Member-1', 'refs/heads/Member-2')) { throw 'Unauthorized push ref.' }
           if ($env:GITHUB_EVENT_NAME -ceq 'pull_request' -and $env:GITHUB_REF -cnotmatch '^refs/pull/[1-9][0-9]*/merge$') { throw 'Unauthorized pull request ref.' }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -74,7 +74,7 @@ jobs:
           retention-days: 7
 
   postgres:
-    if: github.event_name == 'workflow_dispatch' || github.event_name == 'push' || (github.event.pull_request.head.repo.full_name == github.repository && (github.event.pull_request.head.ref == 'Member-2' || github.event.pull_request.head.ref == 'Member-5'))
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'push' || (github.event.pull_request.head.repo.full_name == github.repository && (github.event.pull_request.head.ref == 'Member-1' || github.event.pull_request.head.ref == 'Member-2' || github.event.pull_request.head.ref == 'Member-5'))
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     env:
@@ -99,7 +99,7 @@ jobs:
     steps:
       - name: Verify authorized event ref
         run: |
-          if ($env:GITHUB_EVENT_NAME -ceq 'push' -and $env:GITHUB_REF -cnotin @('refs/heads/Develop', 'refs/heads/Member-2')) { throw 'Unauthorized push ref.' }
+          if ($env:GITHUB_EVENT_NAME -ceq 'push' -and $env:GITHUB_REF -cnotin @('refs/heads/Develop', 'refs/heads/Member-1', 'refs/heads/Member-2')) { throw 'Unauthorized push ref.' }
           if ($env:GITHUB_EVENT_NAME -ceq 'pull_request' -and $env:GITHUB_REF -cnotmatch '^refs/pull/[1-9][0-9]*/merge$') { throw 'Unauthorized pull request ref.' }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -139,7 +139,7 @@ jobs:
           retention-days: 7
 
   secrets:
-    if: github.event_name == 'workflow_dispatch' || github.event_name == 'push' || (github.event.pull_request.head.repo.full_name == github.repository && (github.event.pull_request.head.ref == 'Member-2' || github.event.pull_request.head.ref == 'Member-5'))
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'push' || (github.event.pull_request.head.repo.full_name == github.repository && (github.event.pull_request.head.ref == 'Member-1' || github.event.pull_request.head.ref == 'Member-2' || github.event.pull_request.head.ref == 'Member-5'))
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:
@@ -149,7 +149,7 @@ jobs:
     steps:
       - name: Verify authorized event ref
         run: |
-          if ($env:GITHUB_EVENT_NAME -ceq 'push' -and $env:GITHUB_REF -cnotin @('refs/heads/Develop', 'refs/heads/Member-2')) { throw 'Unauthorized push ref.' }
+          if ($env:GITHUB_EVENT_NAME -ceq 'push' -and $env:GITHUB_REF -cnotin @('refs/heads/Develop', 'refs/heads/Member-1', 'refs/heads/Member-2')) { throw 'Unauthorized push ref.' }
           if ($env:GITHUB_EVENT_NAME -ceq 'pull_request' -and $env:GITHUB_REF -cnotmatch '^refs/pull/[1-9][0-9]*/merge$') { throw 'Unauthorized pull request ref.' }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

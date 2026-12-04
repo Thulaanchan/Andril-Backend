@@ -7,9 +7,9 @@
                     "providerWebhooks":  2,
                     "healthReadinessOperations":  2,
                     "policyBlockedLearningAiOperations":  8,
-                    "totalDocumentedOperations":  220,
-                    "uniqueActiveRuntimeHttpOperations":  211,
-                    "uniqueAllHttpOperationsIncludingPolicyBlocked":  219,
+                    "totalDocumentedOperations":  221,
+                    "uniqueActiveRuntimeHttpOperations":  212,
+                    "uniqueAllHttpOperationsIncludingPolicyBlocked":  220,
                     "signalRHubs":  1
                 },
     "applicationHttpApis":  [
@@ -653,6 +653,12 @@
                                     "contract":  "andril-api.v1.yaml",
                                     "method":  "GET",
                                     "route":  "/api/learning/portfolios/{id}/preview",
+                                    "module":  "M1-Learning"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "GET",
+                                    "route":  "/api/learning/portfolios/{id}/pdf",
                                     "module":  "M1-Learning"
                                 },
                                 {

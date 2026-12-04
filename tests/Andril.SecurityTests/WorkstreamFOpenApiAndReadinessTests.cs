@@ -103,7 +103,7 @@ public sealed class WorkstreamFOpenApiAndReadinessTests
 
         var expectedYamlCounts = new Dictionary<string, int>(StringComparer.Ordinal)
         {
-            ["andril-api.v1.yaml"] = 175,
+            ["andril-api.v1.yaml"] = 176,
             ["social-questionnaire.v1.yaml"] = 3,
             ["social-matching.v1.yaml"] = 19,
             ["shared-groups.v1.yaml"] = 15,
@@ -141,7 +141,7 @@ public sealed class WorkstreamFOpenApiAndReadinessTests
 
         Assert.Equal(6, jsonOps);
         totalOps += jsonOps;
-        Assert.Equal(220, totalOps);
+        Assert.Equal(221, totalOps);
     }
 
     private static int CountYamlOperations(string yaml)

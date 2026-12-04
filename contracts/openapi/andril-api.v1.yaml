@@ -2812,6 +2812,31 @@ paths:
       responses:
         '200':
           description: Portfolio preview returned cleanly.
+  /api/learning/portfolios/{id}/pdf:
+    get:
+      summary: Export private Learning portfolio as PDF
+      operationId: learningPortfolioPdfGet
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Private Portfolio PDF returned cleanly.
+          content:
+            application/pdf:
+              schema:
+                type: string
+                format: binary
+        '403':
+          description: Current owner or Learning profile is not authorized.
+        '404':
+          description: Portfolio was not found for the current owner.
+        '503':
+          description: Private export was unavailable.
   /api/learning/portfolios/{id}/projects:
     post:
       summary: Add project to private Learning portfolio

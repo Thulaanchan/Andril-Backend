@@ -83,6 +83,20 @@ internal sealed class IsolatedLearningPortfolioRepository : ILearningPortfolioRe
             return decoded.Portfolio is null ? PortfolioPreviewResult.Failure(decoded.State) : PortfolioPreviewResult.Available(PortfolioPreview.CreateOffline(decoded.Portfolio, token));
         }, PortfolioPreviewResult.Failure, ct);
     }
+    public Task<PortfolioPdfResult> ExportPdfAsync(Guid id, CancellationToken ct = default)
+    {
+        RequireId(id);
+        return Within(async (db, owner, token) =>
+        {
+            var row = await db.Set<LearningPortfolioRow>().FromSqlInterpolated($"SELECT * FROM andril_learning.learning_portfolios WHERE owner_learning_profile_id={owner.Profile} AND module='learning' AND portfolio_id={id} FOR SHARE").AsNoTracking().SingleOrDefaultAsync(token);
+            if (row is null) return PortfolioPdfResult.Failure(PortfolioOperationState.NotFound);
+            var decoded = Decode(row);
+            if (decoded.Portfolio is null) return PortfolioPdfResult.Failure(decoded.State);
+            var document = PortfolioPdfDocument.CreateOffline(decoded.Portfolio, token);
+            await Prepared(token);
+            return PortfolioPdfResult.Available(document);
+        }, PortfolioPdfResult.Failure, ct);
+    }
     private Task Prepared(CancellationToken ct) => TestCheckpoint?.Invoke("prepared", ct) ?? Task.CompletedTask;
     private static IQueryable<LearningPortfolioRow> Rows(LearningDbContext db, Owner owner) => db.Set<LearningPortfolioRow>().Where(p => p.OwnerLearningProfileId == owner.Profile && p.Module == "learning");
     private static IQueryable<LearningPortfolioRow> Locked(LearningDbContext db, Owner owner, Guid id) => db.Set<LearningPortfolioRow>().FromSqlInterpolated($"SELECT * FROM andril_learning.learning_portfolios WHERE owner_learning_profile_id={owner.Profile} AND module='learning' AND portfolio_id={id} FOR UPDATE");
