@@ -7,6 +7,7 @@ using Andril.Communication.Notifications;
 using Andril.SecurityTests.Authentication;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -93,6 +94,45 @@ public sealed class WorkstreamFOpenApiAndReadinessTests
             .GetProperty("description")
             .GetString();
         Assert.Equal("Lists and updates module-scoped notifications backed by verified PostgreSQL notification storage.", activeDesc);
+    }
+
+    [Fact]
+    public async Task DevelopmentContractReference_ExposesAllDocuments_WithoutChangingRuntimeRoutes()
+    {
+        using var auth = new AuthenticationFactory();
+        using var host = auth.WithWebHostBuilder(b => b.UseEnvironment("Development"));
+        var server = host.Server;
+        async Task<HttpContext> Get(string path, bool loopback = true) =>
+            await server.SendAsync(http =>
+            {
+                http.Request.Method = "GET";
+                http.Request.Path = path;
+                http.Request.Scheme = "https";
+                http.Request.Host = new("localhost");
+                http.Connection.LocalIpAddress = IPAddress.Loopback;
+                http.Connection.RemoteIpAddress = loopback ? IPAddress.Loopback : IPAddress.Parse("192.0.2.1");
+            });
+
+        foreach (var file in new[] { "andril-api.v1.yaml", "shared-groups.v1.yaml",
+            "social-matching.v1.yaml", "social-questionnaire.v1.yaml",
+            "social-received-likes.v1.yaml", "learning-catalogue.v1.json",
+            "api-inventory.v1.json" })
+        {
+            var response = await Get("/openapi/contracts/" + file);
+            Assert.Equal(200, response.Response.StatusCode);
+            var content = await new StreamReader(response.Response.Body).ReadToEndAsync();
+            Assert.Equal(File.ReadAllText(Path.Combine(GetRepositoryRoot(), "contracts", "openapi", file)), content);
+        }
+
+        Assert.Equal(404, (await Get("/openapi/contracts/unknown.json")).Response.StatusCode);
+        Assert.Equal(404, (await Get("/openapi/contracts/api-inventory.v1.json", false)).Response.StatusCode);
+        var runtime = await Get("/openapi/v1.json");
+        using var doc = JsonDocument.Parse(await new StreamReader(runtime.Response.Body).ReadToEndAsync());
+        var paths = doc.RootElement.GetProperty("paths");
+        Assert.DoesNotContain(paths.EnumerateObject(), path => path.Name.StartsWith("/openapi/contracts/", StringComparison.Ordinal));
+        Assert.False(paths.TryGetProperty("/api/v1/social/relationships/sent-likes", out _));
+        Assert.Equal(200, (await Get("/swagger/index.html")).Response.StatusCode);
+        Assert.Equal(200, (await Get("/swagger/runtime/index.html")).Response.StatusCode);
     }
 
     [Fact]

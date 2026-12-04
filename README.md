@@ -51,7 +51,7 @@ The four solution test projects are `Andril.UnitTests`, `Andril.IntegrationTests
 | Onboarding | `GET /api/v1/onboarding/status` |
 | Notifications | `GET /api/v1/notifications/{module}`; `GET /api/v1/notifications/{module}/{notificationId:guid}`; `PATCH /api/v1/notifications/{module}/{notificationId:guid}/read` |
 
-These are 21 baseline shared operations plus health under default minimal settings. With the standardized team integration configuration (`src/Andril.API/appsettings.TeamIntegration.json`), all 211 canonical operations across M1–M6 are exposed (preserving the 8 policy-blocked Learning AI endpoints until `AI-PRIV-02` / `TD-03` is approved). Test-only probe/prototype routes do not count as application APIs.
+These are 21 baseline shared operations plus health under default minimal settings. The checked-in inventory currently identifies 212 unique intended runtime HTTP operations across M1–M6 and 8 policy-blocked Learning AI operations. The standardized Team Integration configuration is intended to expose the 212 runtime operations, subject to actual registration and readiness; verify the exact method/path inventory rather than treating documentation as proof of activation. Test-only probe/prototype routes do not count as application APIs.
 
 ## Team Backend Startup
 
@@ -62,7 +62,9 @@ All six team members can run the same canonical APIs locally for Flutter and Ang
    ```powershell
    powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\development\Start-AndrilTeamBackend.ps1
    ```
-3. Standard local endpoints: `http://localhost:5080`, `https://localhost:7080`, `/swagger`, `/openapi/v1.json`, `/health`, and `/health/ready`.
+3. In Visual Studio select the **TeamIntegration** launch profile, or run `dotnet run --project src/Andril.API --launch-profile TeamIntegration` after provisioning the approved local secrets.
+4. Open `https://localhost:7080/swagger` for all six versioned contract documents (read-only; use the definition selector). The complete machine-readable inventory is at `/openapi/contracts/api-inventory.v1.json`. Use `/swagger/runtime` to execute calls against the actually registered runtime; `/openapi/v1.json` is its authoritative generated schema.
+5. Run the connection verifier from the setup guide. It compares exact runtime method/path pairs to the intended inventory and lists missing operations before checking readiness. Do not interpret a displayed contract as an active or authorized service.
 
 The [OpenAPI contract](contracts/openapi/andril-api.v1.yaml) documents account, profile/photo, onboarding, health and the three existing Notification routes listed above. Notification access requires bearer authentication plus a matching server-established confirmed identity and is isolated to the caller's private module profile. The current default identity middleware excludes Notification paths from confirmed-identity feature establishment, so requests lacking that feature fail closed with 403 before account lookup. Recipient resolution and the Notification repository remain Deny-All. Documented success responses are conditional controller contracts; production Notification access, persistence, providers and delivery are not activated. M2 identity review and M5/M6 contract/client review remain required; **P-19 contract publication/versioning remains PENDING**.
 

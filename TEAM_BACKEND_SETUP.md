@@ -97,6 +97,14 @@ Run from the repository root:
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\development\Start-AndrilTeamBackend.ps1
 ```
 
+Visual Studio users can instead select the **TeamIntegration** launch profile after configuring the approved local secrets. The equivalent CLI is:
+
+```powershell
+dotnet run --project src/Andril.API --launch-profile TeamIntegration
+```
+
+The ordinary http/https profiles intentionally retain minimal runtime registration; they do not silently activate database or provider features. Their Swagger contract reference still shows all checked-in contracts.
+
 Options:
 - `-DryRun` — verifies `appsettings.TeamIntegration.json` and prints ports/URLs without starting Kestrel.
 - `-BindLan` — binds Kestrel to `0.0.0.0:5080` and `0.0.0.0:7080` for physical mobile device testing.
@@ -107,7 +115,9 @@ Options:
 | --- | --- | --- |
 | HTTP API | `http://localhost:5080` | Standard local HTTP port |
 | HTTPS API | `https://localhost:7080` | Standard local HTTPS port |
-| Swagger UI | `https://localhost:7080/swagger` | Loopback (`localhost`) only |
+| Swagger contract reference | `https://localhost:7080/swagger` | All six versioned definitions; read-only, loopback only |
+| Runtime Swagger (Try it out) | `https://localhost:7080/swagger/runtime` | Registered operations only; loopback only |
+| Canonical inventory | `https://localhost:7080/openapi/contracts/api-inventory.v1.json` | Intended runtime and policy-blocked operations; documentation only |
 | OpenAPI JSON | `https://localhost:7080/openapi/v1.json` | Loopback (`localhost`) only; reflects active runtime config |
 | Health | `https://localhost:7080/health` | Liveness check |
 | Readiness | `https://localhost:7080/health/ready` | Subsystem readiness (no secrets exposed) |
@@ -120,7 +130,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\development\Test-A
 ```
 
 For a shared hosted endpoint, pass its approved HTTPS origin with `-BaseUrl`.
-Swagger verification runs only for the local `localhost` origin.
+Swagger verification runs only for the local `localhost` origin. The verifier compares each expected method/path with generated runtime OpenAPI, reports the exact missing operations, and fails if any are absent. It then verifies readiness. A default minimal clone may show every contract in the reference while failing the full-runtime check; select TeamIntegration and provision required configuration. Learning AI policy-blocked operations are not required or activated.
 
 ---
 
