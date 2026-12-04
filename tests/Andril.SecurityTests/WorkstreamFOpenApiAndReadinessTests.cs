@@ -124,7 +124,8 @@ public sealed class WorkstreamFOpenApiAndReadinessTests
             Assert.Equal(File.ReadAllText(Path.Combine(GetRepositoryRoot(), "contracts", "openapi", file)), content);
         }
 
-        Assert.Equal(404, (await Get("/openapi/contracts/unknown.json")).Response.StatusCode);
+        // Unmapped local URLs remain subject to the existing authenticated fallback policy.
+        Assert.Equal(401, (await Get("/openapi/contracts/unknown.json")).Response.StatusCode);
         Assert.Equal(404, (await Get("/openapi/contracts/api-inventory.v1.json", false)).Response.StatusCode);
         var runtime = await Get("/openapi/v1.json");
         using var doc = JsonDocument.Parse(await new StreamReader(runtime.Response.Body).ReadToEndAsync());
