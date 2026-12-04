@@ -7,16 +7,20 @@ using Andril.Common.Accounts;
 using Andril.Common.Accounts.Onboarding;
 using Andril.Persistence.Repositories.Economy.Authority;
 using Andril.Shared.Authentication;
+using Microsoft.OpenApi;
 using Npgsql;
 
 namespace Andril.API.Extensions;
 
 public static class AccountSessionRuntimeExtensions
 {
-    private sealed record SessionRuntimeOptions(string? WriterConnectionString);
+    private sealed record SessionRuntimeOptions(string? WriterConnectionString, string? RevisionReaderConnectionString);
 
     [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
-    private sealed record RevokeSessionPayload(long ExpectedRevision, string? Operation = "revoke");
+    private sealed record RevokeSessionPayload([property: JsonRequired] long ExpectedRevision, string? Operation = "revoke");
+    private sealed record CurrentSessionResponse(Guid SessionId, bool Valid, DateTimeOffset? ValidUntilUtc,
+        string Checkpoint, long Revision);
+    private sealed record RevokeSessionResponse(Guid SessionId, string Operation, long Revision);
 
     public static IServiceCollection AddVerifiedAccountSessions(
         this IServiceCollection services,
@@ -32,7 +36,27 @@ public static class AccountSessionRuntimeExtensions
 
         var writerConn = configuration["AccountSessions:WriterConnectionString"]
             ?? configuration.GetConnectionString("FinancialSessionAuthorityWriter");
-        services.AddSingleton(new SessionRuntimeOptions(string.IsNullOrWhiteSpace(writerConn) ? null : writerConn));
+        var revisionReaderConn = configuration["AccountSessions:RevisionReaderConnectionString"]
+            ?? configuration.GetConnectionString("FinancialSessionRevisionReader");
+        services.AddSingleton(new SessionRuntimeOptions(
+            string.IsNullOrWhiteSpace(writerConn) ? null : writerConn,
+            string.IsNullOrWhiteSpace(revisionReaderConn) ? null : revisionReaderConn));
+        services.AddOpenApi(openApi => openApi.AddOperationTransformer((operation, context, _) =>
+        {
+            if (context.Description.RelativePath == "api/v1/account/sessions/revoke")
+            {
+                operation.Parameters ??= [];
+                operation.Parameters.Add(new OpenApiParameter
+                {
+                    Name = "Idempotency-Key",
+                    In = ParameterLocation.Header,
+                    Required = true,
+                    Description = "Nonempty UUID in canonical D format; retry the same operation with the same key.",
+                    Schema = new OpenApiSchema { Type = JsonSchemaType.String, Format = "uuid" }
+                });
+            }
+            return Task.CompletedTask;
+        }));
         return services;
     }
 
@@ -82,13 +106,24 @@ public static class AccountSessionRuntimeExtensions
                     return Results.Problem(statusCode: StatusCodes.Status403Forbidden, title: "Session is no longer valid.");
                 }
 
-                return Results.Ok(new
-                {
-                    sessionId = current.Session,
-                    valid = current.Valid,
-                    validUntilUtc = current.ValidUntil,
-                    checkpoint = current.Checkpoint
-                });
+                if (string.IsNullOrWhiteSpace(options.RevisionReaderConnectionString))
+                    return Results.Problem(statusCode: StatusCodes.Status503ServiceUnavailable, title: "Session revision reader unavailable.");
+
+                var local = await ReadCurrentRevisionAsync(
+                    options.RevisionReaderConnectionString, subject, sessionId, ct);
+                if (local is null)
+                    return Results.Problem(statusCode: StatusCodes.Status503ServiceUnavailable, title: "Session revision unavailable.");
+                if (!local.Value.Active)
+                    return Results.Problem(statusCode: StatusCodes.Status403Forbidden, title: "Session is no longer valid.");
+
+                var confirmed = await reader.ReadAsync(subject, sessionId, ct);
+                if (!confirmed.Valid || confirmed.Subject != subject || confirmed.Session != sessionId
+                    || (confirmed.ValidUntil is { } confirmedUntil && confirmedUntil <= clock.GetUtcNow())
+                    || string.IsNullOrWhiteSpace(confirmed.Checkpoint))
+                    return Results.Problem(statusCode: StatusCodes.Status403Forbidden, title: "Session is no longer valid.");
+
+                return Results.Ok(new CurrentSessionResponse(confirmed.Session, confirmed.Valid,
+                    confirmed.ValidUntil, confirmed.Checkpoint, local.Value.Revision));
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
@@ -100,7 +135,7 @@ public static class AccountSessionRuntimeExtensions
             }
         })
             .WithName("AccountSessionCurrentV1")
-            .Produces(200)
+            .Produces<CurrentSessionResponse>(200)
             .ProducesProblem(401)
             .ProducesProblem(403)
             .ProducesProblem(503);
@@ -179,12 +214,7 @@ public static class AccountSessionRuntimeExtensions
                     ct);
                 await tx.CommitAsync(ct);
 
-                return Results.Ok(new
-                {
-                    sessionId,
-                    operation = op,
-                    revision
-                });
+                return Results.Ok(new RevokeSessionResponse(sessionId, op, revision));
             }
             catch (PostgresException pg) when (pg.SqlState == PostgresErrorCodes.SerializationFailure)
             {
@@ -204,7 +234,8 @@ public static class AccountSessionRuntimeExtensions
             }
         })
             .WithName("AccountSessionRevokeV1")
-            .Produces(200)
+            .Accepts<RevokeSessionPayload>("application/json")
+            .Produces<RevokeSessionResponse>(200)
             .ProducesProblem(400)
             .ProducesProblem(401)
             .ProducesProblem(403)
@@ -212,6 +243,85 @@ public static class AccountSessionRuntimeExtensions
             .ProducesProblem(503);
 
         return app;
+    }
+
+    private static async Task<(long Revision, bool Active)?> ReadCurrentRevisionAsync(
+        string connectionString, Guid subject, Guid session, CancellationToken ct)
+    {
+        var settings = new NpgsqlConnectionStringBuilder(connectionString)
+        {
+            IncludeErrorDetail = false,
+            PersistSecurityInfo = false
+        };
+        if (string.IsNullOrWhiteSpace(settings.Host) || string.IsNullOrWhiteSpace(settings.Database)
+            || string.IsNullOrWhiteSpace(settings.Username)
+            || (settings.Host is not ("localhost" or "127.0.0.1" or "::1") && settings.SslMode != SslMode.VerifyFull))
+            throw new InvalidOperationException("A restricted TLS-verified session revision reader is required.");
+
+        await using var connection = new NpgsqlConnection(settings.ConnectionString);
+        await connection.OpenAsync(ct);
+        await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
+        await using (var readOnly = new NpgsqlCommand("SET TRANSACTION READ ONLY", connection, transaction))
+            await readOnly.ExecuteNonQueryAsync(ct);
+        await using (var guard = new NpgsqlCommand("""
+            SELECT EXISTS(SELECT 1 FROM pg_roles WHERE rolname IN (current_user,session_user)
+                AND (rolsuper OR rolbypassrls OR rolcreatedb OR rolcreaterole))
+              OR EXISTS(SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+                WHERE ((n.nspname='andril_security_authority' AND c.relname='sessions')
+                   OR (n.nspname='andril_identity' AND c.relname='accounts'))
+                  AND (pg_has_role(current_user,c.relowner,'MEMBER') OR pg_has_role(session_user,c.relowner,'MEMBER')))
+              OR has_table_privilege(current_user,'andril_identity.accounts','INSERT,UPDATE,DELETE,TRUNCATE')
+              OR has_table_privilege(current_user,'andril_security_authority.sessions','INSERT,UPDATE,DELETE,TRUNCATE')
+              OR has_function_privilege(current_user,
+                'andril_security_authority.apply_session_event(uuid,uuid,uuid,uuid,text,bigint,timestamptz,text,text,text)',
+                'EXECUTE')
+            """, connection, transaction))
+        {
+            if (await guard.ExecuteScalarAsync(ct) is not false)
+                throw new InvalidOperationException("Session revision reader role is not restricted.");
+        }
+        await using (var scope = new NpgsqlCommand("""
+            SELECT set_config('andril.subject',@subject,true),set_config('andril.authority_read','session',true)
+            """, connection, transaction))
+        {
+            scope.Parameters.AddWithValue("subject", subject.ToString());
+            await scope.ExecuteNonQueryAsync(ct);
+        }
+        Guid account;
+        await using (var lookup = new NpgsqlCommand("""
+            SELECT id FROM andril_identity.accounts WHERE supabase_user_id=@subject
+            """, connection, transaction))
+        {
+            lookup.Parameters.AddWithValue("subject", subject);
+            var id = await lookup.ExecuteScalarAsync(ct);
+            if (id is not Guid resolved || resolved == Guid.Empty) return null;
+            account = resolved;
+        }
+        await using (var accountScope = new NpgsqlCommand("""
+            SELECT set_config('andril.account',@account,true)
+            """, connection, transaction))
+        {
+            accountScope.Parameters.AddWithValue("account", account.ToString());
+            await accountScope.ExecuteNonQueryAsync(ct);
+        }
+        await using var command = new NpgsqlCommand("""
+            SELECT revision,
+              revoked_at IS NULL AND invalidated_at IS NULL
+              AND (expires_at IS NULL OR expires_at > clock_timestamp()) AS active
+            FROM andril_security_authority.sessions
+            WHERE account_id=@account AND session_id=@session
+            """, connection, transaction);
+        command.Parameters.AddWithValue("account", account);
+        command.Parameters.AddWithValue("session", session);
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        if (!await reader.ReadAsync(ct)) return null;
+        var revision = reader.GetInt64(0);
+        var active = reader.GetBoolean(1);
+        if (revision <= 0 || await reader.ReadAsync(ct))
+            throw new InvalidOperationException("Session revision evidence is invalid.");
+        await reader.CloseAsync();
+        await transaction.CommitAsync(ct);
+        return (revision, active);
     }
 
     internal static bool TryReadSessionClaims(

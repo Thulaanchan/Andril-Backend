@@ -206,8 +206,8 @@ function Verify-InventoryAndM2([object] $Inventory) {
 
     $m2File = Join-Path $repo $sharedInventoryPath
     $currentM2 = Get-Content -LiteralPath $m2File -Raw | ConvertFrom-Json
-    if ($currentM2.requiredM2.Count -ne 143 -or @($currentM2.requiredM2 | Sort-Object -Unique).Count -ne 143) {
-        throw "M2 required identity count ($($currentM2.requiredM2.Count)) differs from approved 143."
+    if ($currentM2.requiredM2.Count -ne 144 -or @($currentM2.requiredM2 | Sort-Object -Unique).Count -ne 144) {
+        throw "M2 required identity count ($($currentM2.requiredM2.Count)) differs from the 143 baseline plus session revision regression."
     }
     & git merge-base --is-ancestor $inventoryTrigger HEAD
     if ($LASTEXITCODE -ne 0) { throw 'The approved inventory trigger is not in the checkout history.' }

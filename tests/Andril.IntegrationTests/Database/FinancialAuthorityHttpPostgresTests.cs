@@ -17,6 +17,72 @@ public sealed partial class FinancialAuthorityPostgresTests
     private const string Wallet="/api/v1/economy/wallet";
 
     [LocalPostgresFact]
+    public async Task CurrentSessionExposesOnlyOwnedAuthoritativeRevision()
+    {
+        await using var f = await FinancialAuthorityDatabase.Create();
+        await using (var unscoped = new NpgsqlConnection(f.ReaderConnection))
+        {
+            await unscoped.OpenAsync();
+            await using var query = new NpgsqlCommand(
+                "SELECT id FROM andril_identity.accounts WHERE supabase_user_id=@subject", unscoped);
+            query.Parameters.AddWithValue("subject", f.SubjectA);
+            Assert.Null(await query.ExecuteScalarAsync());
+        }
+        using var app = new FinancialAuthorityMainHost(f);
+        app.Overrides["AccountSessions:Enabled"] = "true";
+        app.Overrides["ConnectionStrings:FinancialSessionRevisionReader"] = f.ReaderConnection;
+        app.Overrides["ConnectionStrings:FinancialSessionAuthorityWriter"] = f.SessionConnection;
+        using var client = app.CreateClient();
+
+        var openApi = await app.Send("/openapi/v1.json");
+        Assert.Equal(200, openApi.Response.StatusCode);
+        using (var document = JsonDocument.Parse(await FinancialAuthorityMainHost.Body(openApi)))
+        {
+            var routes = document.RootElement.GetProperty("paths");
+            var current = routes.GetProperty("/api/v1/account/sessions/current")
+                .GetProperty("get").GetProperty("responses").GetProperty("200")
+                .GetProperty("content").GetProperty("application/json");
+            Assert.True(current.TryGetProperty("schema", out _));
+            var revoke = routes.GetProperty("/api/v1/account/sessions/revoke").GetProperty("post");
+            Assert.Contains(revoke.GetProperty("parameters").EnumerateArray(), p =>
+                p.GetProperty("name").GetString() == "Idempotency-Key" &&
+                p.GetProperty("required").GetBoolean());
+            Assert.True(revoke.GetProperty("requestBody").GetProperty("required").GetBoolean());
+            Assert.True(revoke.GetProperty("responses").GetProperty("200")
+                .GetProperty("content").GetProperty("application/json").TryGetProperty("schema", out _));
+        }
+
+        var own = await app.Send("/api/v1/account/sessions/current", app.Access(f.SubjectA, f.SessionA));
+        Assert.Equal(200, own.Response.StatusCode);
+        using (var json = JsonDocument.Parse(await FinancialAuthorityMainHost.Body(own)))
+        {
+            Assert.True(json.RootElement.GetProperty("valid").GetBoolean());
+            Assert.Equal(f.SessionA, json.RootElement.GetProperty("sessionId").GetGuid());
+            Assert.Equal(1L, json.RootElement.GetProperty("revision").GetInt64());
+        }
+
+        var foreign = await app.Send("/api/v1/account/sessions/current", app.Access(f.SubjectA, f.SessionB));
+        Assert.NotEqual(200, foreign.Response.StatusCode);
+        Assert.DoesNotContain("\"revision\":", await FinancialAuthorityMainHost.Body(foreign));
+
+        using (var writerAsReader = new FinancialAuthorityMainHost(f))
+        {
+            writerAsReader.Overrides["AccountSessions:Enabled"] = "true";
+            writerAsReader.Overrides["ConnectionStrings:FinancialSessionRevisionReader"] = f.SessionConnection;
+            using var writerClient = writerAsReader.CreateClient();
+            var denied = await writerAsReader.Send(
+                "/api/v1/account/sessions/current", writerAsReader.Access(f.SubjectA, f.SessionA));
+            Assert.Equal(503, denied.Response.StatusCode);
+            Assert.DoesNotContain("\"revision\":", await FinancialAuthorityMainHost.Body(denied));
+        }
+
+        Assert.Equal(2, await f.SessionEvent(f.A, "revoke", 1));
+        var revoked = await app.Send("/api/v1/account/sessions/current", app.Access(f.SubjectA, f.SessionA));
+        Assert.Equal(403, revoked.Response.StatusCode);
+        Assert.DoesNotContain("\"revision\":", await FinancialAuthorityMainHost.Body(revoked));
+    }
+
+    [LocalPostgresFact]
     public async Task ActualMainProgramUsesLiveAdapterAndTwoOwnedPersistedBalancesWithoutMutations()
     {
         await using var f=await FinancialAuthorityDatabase.Create();

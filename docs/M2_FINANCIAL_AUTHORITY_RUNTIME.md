@@ -40,6 +40,7 @@ Apply existing Accounts, existing Economy, then `FinancialAuthorityDbContext` th
 The deployment/bootstrap owner must separately assign only these capabilities to approved principals:
 
 - Read role: schema USAGE; SELECT on canonical accounts, owner state, authority sessions/eligibility and wallet. No audit access, table DML or writer routine execution.
+- Session revision reader: separate `ConnectionStrings:FinancialSessionRevisionReader` credential with schema USAGE on `andril_identity` and `andril_security_authority`, and SELECT only on canonical accounts and authority sessions. The protected current-session API checks its privileges and reads the owned local revision under RLS after positive provider standing; it never infers the revision from a JWT or cache. Non-loopback connections require `SSL Mode=VerifyFull`.
 - Trusted provider synchronizer: schema USAGE and EXECUTE on `apply_session_event(uuid,uuid,uuid,uuid,text,bigint,timestamptz,text,text,text)` only.
 - Accepted M6/backend eligibility writer: schema USAGE and EXECUTE on `apply_eligibility_event(uuid,uuid,uuid,boolean,bigint,text,text)` only.
 - Current-provider reader: only its accepted read projection; no administrative or financial write capabilities.

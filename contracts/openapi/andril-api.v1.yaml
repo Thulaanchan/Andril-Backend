@@ -368,6 +368,31 @@ components:
           type: boolean
           readOnly: true
           description: True exactly when readAtUtc is non-null; not proof of push delivery.
+    CurrentAccountSession:
+      type: object
+      additionalProperties: false
+      required: [sessionId, valid, validUntilUtc, checkpoint, revision]
+      properties:
+        sessionId: { type: string, format: uuid }
+        valid: { type: boolean, enum: [true] }
+        validUntilUtc: { type: string, format: date-time, nullable: true }
+        checkpoint: { type: string, minLength: 1 }
+        revision: { type: integer, format: int64, minimum: 1 }
+    RevokeAccountSessionRequest:
+      type: object
+      additionalProperties: false
+      required: [expectedRevision]
+      properties:
+        expectedRevision: { type: integer, format: int64, minimum: 0 }
+        operation: { type: string, enum: [revoke, invalidate], default: revoke }
+    RevokeAccountSessionResult:
+      type: object
+      additionalProperties: false
+      required: [sessionId, operation, revision]
+      properties:
+        sessionId: { type: string, format: uuid }
+        operation: { type: string, enum: [revoke, invalidate] }
+        revision: { type: integer, format: int64, minimum: 1 }
     AccountProblem:
       type: object
       properties:
@@ -1844,34 +1869,78 @@ paths:
           $ref: '#/components/responses/AccountUnavailable'
   /api/v1/account/sessions/current:
     get:
-      summary: Verify current provider session standing (opt-in runtime)
+      summary: Verify current provider and owner-scoped local session standing (opt-in runtime)
       operationId: accountSessionCurrent
       responses:
         '200':
-          description: Verified current session details (no-store).
+          description: Verified provider standing and owned active authority revision (no-store).
+          headers:
+            Cache-Control:
+              schema: { type: string, enum: [no-store] }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CurrentAccountSession'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
-          $ref: '#/components/responses/EmailConfirmationRequired'
+          description: Email confirmation denied, provider session revoked, or owned local session inactive.
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/AccountProblem' }
         '503':
-          $ref: '#/components/responses/AccountUnavailable'
+          description: Provider standing, account scope, or restricted revision reader unavailable; no revision returned.
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/AccountProblem' }
   /api/v1/account/sessions/revoke:
     post:
       summary: Revoke or invalidate caller verified current session via authority writer (opt-in runtime)
       operationId: accountSessionRevoke
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          description: Nonempty UUID in canonical D format; retries of the same operation reuse the same key.
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RevokeAccountSessionRequest'
       responses:
         '200':
-          description: Session revoked cleanly (no-store).
+          description: Authority writer accepted the idempotent session transition (no-store).
+          headers:
+            Cache-Control:
+              schema: { type: string, enum: [no-store] }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RevokeAccountSessionResult'
         '400':
-          description: Missing Idempotency-Key or invalid payload.
+          description: Missing or invalid Idempotency-Key, expectedRevision, operation, or JSON payload.
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/AccountProblem' }
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
-          $ref: '#/components/responses/EmailConfirmationRequired'
+          description: Email confirmation, account scope, or authority writer denied.
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/AccountProblem' }
         '409':
-          description: Session revision conflict.
+          description: expectedRevision no longer matches the authoritative session revision.
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/AccountProblem' }
         '503':
-          $ref: '#/components/responses/AccountUnavailable'
+          description: Provider standing, account store, or authority writer unavailable.
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/AccountProblem' }
   /api/v1/account/modules/status:
     get:
       summary: Read owner module lifecycle states (opt-in runtime)
