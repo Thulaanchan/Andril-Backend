@@ -7,6 +7,7 @@ using Andril.Common.Accounts;
 using Andril.Common.Accounts.Onboarding;
 using Andril.Persistence.Repositories.Economy.Authority;
 using Andril.Shared.Authentication;
+using Microsoft.OpenApi;
 using Npgsql;
 
 namespace Andril.API.Extensions;
@@ -16,7 +17,10 @@ public static class AccountSessionRuntimeExtensions
     private sealed record SessionRuntimeOptions(string? WriterConnectionString, string? RevisionReaderConnectionString);
 
     [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
-    private sealed record RevokeSessionPayload(long ExpectedRevision, string? Operation = "revoke");
+    private sealed record RevokeSessionPayload([property: JsonRequired] long ExpectedRevision, string? Operation = "revoke");
+    private sealed record CurrentSessionResponse(Guid SessionId, bool Valid, DateTimeOffset? ValidUntilUtc,
+        string Checkpoint, long Revision);
+    private sealed record RevokeSessionResponse(Guid SessionId, string Operation, long Revision);
 
     public static IServiceCollection AddVerifiedAccountSessions(
         this IServiceCollection services,
@@ -37,6 +41,22 @@ public static class AccountSessionRuntimeExtensions
         services.AddSingleton(new SessionRuntimeOptions(
             string.IsNullOrWhiteSpace(writerConn) ? null : writerConn,
             string.IsNullOrWhiteSpace(revisionReaderConn) ? null : revisionReaderConn));
+        services.AddOpenApi(openApi => openApi.AddOperationTransformer((operation, context, _) =>
+        {
+            if (context.Description.RelativePath == "api/v1/account/sessions/revoke")
+            {
+                operation.Parameters ??= [];
+                operation.Parameters.Add(new OpenApiParameter
+                {
+                    Name = "Idempotency-Key",
+                    In = ParameterLocation.Header,
+                    Required = true,
+                    Description = "Nonempty UUID in canonical D format; retry the same operation with the same key.",
+                    Schema = new OpenApiSchema { Type = JsonSchemaType.String, Format = "uuid" }
+                });
+            }
+            return Task.CompletedTask;
+        }));
         return services;
     }
 
@@ -102,14 +122,8 @@ public static class AccountSessionRuntimeExtensions
                     || string.IsNullOrWhiteSpace(confirmed.Checkpoint))
                     return Results.Problem(statusCode: StatusCodes.Status403Forbidden, title: "Session is no longer valid.");
 
-                return Results.Ok(new
-                {
-                    sessionId = confirmed.Session,
-                    valid = confirmed.Valid,
-                    validUntilUtc = confirmed.ValidUntil,
-                    checkpoint = confirmed.Checkpoint,
-                    revision = local.Value.Revision
-                });
+                return Results.Ok(new CurrentSessionResponse(confirmed.Session, confirmed.Valid,
+                    confirmed.ValidUntil, confirmed.Checkpoint, local.Value.Revision));
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
@@ -121,7 +135,7 @@ public static class AccountSessionRuntimeExtensions
             }
         })
             .WithName("AccountSessionCurrentV1")
-            .Produces(200)
+            .Produces<CurrentSessionResponse>(200)
             .ProducesProblem(401)
             .ProducesProblem(403)
             .ProducesProblem(503);
@@ -200,12 +214,7 @@ public static class AccountSessionRuntimeExtensions
                     ct);
                 await tx.CommitAsync(ct);
 
-                return Results.Ok(new
-                {
-                    sessionId,
-                    operation = op,
-                    revision
-                });
+                return Results.Ok(new RevokeSessionResponse(sessionId, op, revision));
             }
             catch (PostgresException pg) when (pg.SqlState == PostgresErrorCodes.SerializationFailure)
             {
@@ -225,7 +234,8 @@ public static class AccountSessionRuntimeExtensions
             }
         })
             .WithName("AccountSessionRevokeV1")
-            .Produces(200)
+            .Accepts<RevokeSessionPayload>("application/json")
+            .Produces<RevokeSessionResponse>(200)
             .ProducesProblem(400)
             .ProducesProblem(401)
             .ProducesProblem(403)

@@ -34,6 +34,24 @@ public sealed partial class FinancialAuthorityPostgresTests
         app.Overrides["ConnectionStrings:FinancialSessionAuthorityWriter"] = f.SessionConnection;
         using var client = app.CreateClient();
 
+        var openApi = await app.Send("/openapi/v1.json");
+        Assert.Equal(200, openApi.Response.StatusCode);
+        using (var document = JsonDocument.Parse(await FinancialAuthorityMainHost.Body(openApi)))
+        {
+            var routes = document.RootElement.GetProperty("paths");
+            var current = routes.GetProperty("/api/v1/account/sessions/current")
+                .GetProperty("get").GetProperty("responses").GetProperty("200")
+                .GetProperty("content").GetProperty("application/json");
+            Assert.True(current.TryGetProperty("schema", out _));
+            var revoke = routes.GetProperty("/api/v1/account/sessions/revoke").GetProperty("post");
+            Assert.Contains(revoke.GetProperty("parameters").EnumerateArray(), p =>
+                p.GetProperty("name").GetString() == "Idempotency-Key" &&
+                p.GetProperty("required").GetBoolean());
+            Assert.True(revoke.GetProperty("requestBody").GetProperty("required").GetBoolean());
+            Assert.True(revoke.GetProperty("responses").GetProperty("200")
+                .GetProperty("content").GetProperty("application/json").TryGetProperty("schema", out _));
+        }
+
         var own = await app.Send("/api/v1/account/sessions/current", app.Access(f.SubjectA, f.SessionA));
         Assert.Equal(200, own.Response.StatusCode);
         using (var json = JsonDocument.Parse(await FinancialAuthorityMainHost.Body(own)))
