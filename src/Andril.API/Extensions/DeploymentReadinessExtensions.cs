@@ -66,6 +66,23 @@ public static class DeploymentReadinessExtensions
                 ready = false;
             checks["supabaseAuth"] = new { status = authConfigured ? "configured" : "unconfigured" };
 
+            var sessionsEnabled = configuration.GetValue<bool>("AccountSessions:Enabled");
+            var sessionWriterConfigured = !string.IsNullOrWhiteSpace(
+                configuration["AccountSessions:WriterConnectionString"]
+                ?? configuration.GetConnectionString("FinancialSessionAuthorityWriter"));
+            var revisionReaderConfigured = !string.IsNullOrWhiteSpace(
+                configuration["AccountSessions:RevisionReaderConnectionString"]
+                ?? configuration.GetConnectionString("FinancialSessionRevisionReader"));
+            var providerSessionConfigured = PostgresProviderCurrentSessionReader.IsConfigured(
+                configuration, environment.IsDevelopment());
+            var sessionsConfigured = sessionWriterConfigured && revisionReaderConfigured && providerSessionConfigured;
+            if (sessionsEnabled && !sessionsConfigured)
+                ready = false;
+            checks["accountSessions"] = new
+            {
+                status = !sessionsEnabled ? "disabled" : sessionsConfigured ? "configured" : "unconfigured"
+            };
+
             var pspReport = PaymentProviderReadinessInspector.Inspect(configuration);
             checks["payments"] = new
             {

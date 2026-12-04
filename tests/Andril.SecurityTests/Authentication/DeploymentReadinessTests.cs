@@ -23,6 +23,7 @@ public sealed class DeploymentReadinessTests
                 new("ConnectionStrings:AndrilAccounts", ""),
                 new("SupabaseAuth:ProjectUrl", ""),
                 new("SupabaseAuth:SigningAlgorithm", ""),
+                new("AccountSessions:Enabled", "true"),
                 new("Payments:Providers:Stripe:WebhookSigningSecret", "must-not-leak")
             ]));
             builder.ConfigureTestServices(services => services.PostConfigure<KeyManagementOptions>(
@@ -44,6 +45,7 @@ public sealed class DeploymentReadinessTests
         Assert.Equal("unready", doc.RootElement.GetProperty("status").GetString());
         Assert.Equal("unconfigured", doc.RootElement.GetProperty("checks").GetProperty("accountsDatabase").GetProperty("status").GetString());
         Assert.Equal("unconfigured", doc.RootElement.GetProperty("checks").GetProperty("supabaseAuth").GetProperty("status").GetString());
+        Assert.Equal("unconfigured", doc.RootElement.GetProperty("checks").GetProperty("accountSessions").GetProperty("status").GetString());
         Assert.Equal("fail_closed_unconfigured", doc.RootElement.GetProperty("checks").GetProperty("payments").GetProperty("status").GetString());
     }
 

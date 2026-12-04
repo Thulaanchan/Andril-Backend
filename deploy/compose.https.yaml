@@ -1,0 +1,21 @@
+# Optional self-hosted HTTPS example. Supply every ${...} value outside Git.
+services:
+  andril-api:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    restart: unless-stopped
+    ports:
+      - "${ANDRIL_HTTPS_PORT:-8443}:8443"
+    env_file:
+      - ${ANDRIL_RUNTIME_ENV_FILE:?Set an external runtime environment file}
+    environment:
+      ASPNETCORE_ENVIRONMENT: ${ANDRIL_ENVIRONMENT:?Set a non-Development environment}
+      ASPNETCORE_URLS: https://+:8443
+      Kestrel__Certificates__Default__Path: /run/secrets/andril-api.pfx
+      Kestrel__Certificates__Default__Password: ${ANDRIL_TLS_PFX_PASSWORD:?Set the certificate password securely}
+    volumes:
+      - type: bind
+        source: ${ANDRIL_TLS_PFX_PATH:?Set an external certificate path}
+        target: /run/secrets/andril-api.pfx
+        read_only: true

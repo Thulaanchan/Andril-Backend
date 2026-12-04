@@ -17,6 +17,46 @@ public sealed partial class FinancialAuthorityPostgresTests
     private const string Wallet="/api/v1/economy/wallet";
 
     [LocalPostgresFact]
+    public async Task CurrentSessionExposesOnlyOwnedAuthoritativeRevision()
+    {
+        await using var f = await FinancialAuthorityDatabase.Create();
+        using var app = new FinancialAuthorityMainHost(f);
+        app.Overrides["AccountSessions:Enabled"] = "true";
+        app.Overrides["ConnectionStrings:FinancialSessionRevisionReader"] = f.ReaderConnection;
+        app.Overrides["ConnectionStrings:FinancialSessionAuthorityWriter"] = f.SessionConnection;
+        using var client = app.CreateClient();
+
+        var own = await app.Send("/api/v1/account/sessions/current", app.Access(f.SubjectA, f.SessionA));
+        Assert.Equal(200, own.Response.StatusCode);
+        using (var json = JsonDocument.Parse(await FinancialAuthorityMainHost.Body(own)))
+        {
+            Assert.True(json.RootElement.GetProperty("valid").GetBoolean());
+            Assert.Equal(f.SessionA, json.RootElement.GetProperty("sessionId").GetGuid());
+            Assert.Equal(1L, json.RootElement.GetProperty("revision").GetInt64());
+        }
+
+        var foreign = await app.Send("/api/v1/account/sessions/current", app.Access(f.SubjectA, f.SessionB));
+        Assert.NotEqual(200, foreign.Response.StatusCode);
+        Assert.DoesNotContain("\"revision\":", await FinancialAuthorityMainHost.Body(foreign));
+
+        using (var writerAsReader = new FinancialAuthorityMainHost(f))
+        {
+            writerAsReader.Overrides["AccountSessions:Enabled"] = "true";
+            writerAsReader.Overrides["ConnectionStrings:FinancialSessionRevisionReader"] = f.SessionConnection;
+            using var writerClient = writerAsReader.CreateClient();
+            var denied = await writerAsReader.Send(
+                "/api/v1/account/sessions/current", writerAsReader.Access(f.SubjectA, f.SessionA));
+            Assert.Equal(503, denied.Response.StatusCode);
+            Assert.DoesNotContain("\"revision\":", await FinancialAuthorityMainHost.Body(denied));
+        }
+
+        Assert.Equal(2, await f.SessionEvent(f.A, "revoke", 1));
+        var revoked = await app.Send("/api/v1/account/sessions/current", app.Access(f.SubjectA, f.SessionA));
+        Assert.Equal(403, revoked.Response.StatusCode);
+        Assert.DoesNotContain("\"revision\":", await FinancialAuthorityMainHost.Body(revoked));
+    }
+
+    [LocalPostgresFact]
     public async Task ActualMainProgramUsesLiveAdapterAndTwoOwnedPersistedBalancesWithoutMutations()
     {
         await using var f=await FinancialAuthorityDatabase.Create();

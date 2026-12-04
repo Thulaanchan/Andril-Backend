@@ -73,21 +73,22 @@ if (builder.Environment.IsDevelopment())
     builder.Services.AddM2RuntimeOpenApi();
     builder.Services.AddMainApplicationWalletRead(builder.Configuration, builder.Environment.IsDevelopment());
     builder.Services.AddControlledQaCombinedHost(builder.Configuration, builder.Environment.IsDevelopment());
+}
 
-    var allowedOrigins = builder.Configuration.GetSection("Cors:AllowedOrigins").Get<string[]>() ?? [];
-    if (allowedOrigins.Length > 0)
+var allowedOrigins = RestrictedCorsConfiguration.ReadAllowedOrigins(
+    builder.Configuration, builder.Environment.IsDevelopment());
+if (allowedOrigins.Length > 0)
+{
+    builder.Services.AddCors(options =>
     {
-        builder.Services.AddCors(options =>
+        options.AddPolicy("AndrilTeamCors", policy =>
         {
-            options.AddPolicy("AndrilTeamCors", policy =>
-            {
-                policy.WithOrigins(allowedOrigins)
-                    .AllowAnyHeader()
-                    .AllowAnyMethod()
-                    .AllowCredentials();
-            });
+            policy.WithOrigins(allowedOrigins)
+                .AllowAnyHeader()
+                .AllowAnyMethod()
+                .AllowCredentials();
         });
-    }
+    });
 }
 
 var app = builder.Build();
@@ -130,8 +131,7 @@ if (app.Environment.IsDevelopment())
 }
 
 app.UseAuthentication();
-if (app.Environment.IsDevelopment() &&
-    (app.Configuration.GetSection("Cors:AllowedOrigins").Get<string[]>()?.Length ?? 0) > 0)
+if (allowedOrigins.Length > 0)
 {
     app.UseCors("AndrilTeamCors");
 }

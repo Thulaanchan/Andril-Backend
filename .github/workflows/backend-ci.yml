@@ -25,6 +25,8 @@ jobs:
         uses: actions/setup-dotnet@v4
         with:
           global-json-file: global.json
+      - name: Validate portable team startup configuration
+        run: pwsh -NoProfile -File scripts/development/Start-AndrilTeamBackend.ps1 -DryRun
       - name: Audited Restore
         run: dotnet restore Andril.slnx --configfile scripts/ci/NuGet.Member02.config --no-http-cache -p:NuGetAudit=true -p:NuGetAuditMode=all -p:NuGetAuditLevel=low -warnAsError:NU1900,NU1903,NU1904,NU1905
       - name: Build
