@@ -135,6 +135,7 @@
     "Andril.IntegrationTests.Database.FinancialAuthorityPostgresTests.AllLocalAuthorityWritersWaitForReadFenceAndDenySubsequentRequests",
     "Andril.IntegrationTests.Database.FinancialAuthorityPostgresTests.ConcurrentReadsRemainOwnedAndCancellationDoesNotChangeAssets",
     "Andril.IntegrationTests.Database.FinancialAuthorityPostgresTests.CurrentProviderPolicyHandlesNoAdditionalLimitAndRejectsExpiredOrInconsistentEvidence",
+    "Andril.IntegrationTests.Database.FinancialAuthorityPostgresTests.CurrentSessionExposesOnlyOwnedAuthoritativeRevision",
     "Andril.IntegrationTests.Database.FinancialAuthorityPostgresTests.DelayedDuplicatedAndOutOfOrderSessionEventsNeverResurrectRevocation",
     "Andril.IntegrationTests.Database.FinancialAuthorityPostgresTests.MainHostRejectsInvalidSessionIdentityRestrictionsAndUnavailableSources",
     "Andril.IntegrationTests.Database.FinancialAuthorityPostgresTests.MigrationChainsRestrictedRolesAndOwnedReadsPreserveExistingAssets",
