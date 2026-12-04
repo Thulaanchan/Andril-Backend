@@ -14,4 +14,5 @@ public sealed class LearningPortfolioApplicationService(ILearningPortfolioReposi
     public Task<PortfolioReadResult> SelectTemplateAsync(Guid id, PortfolioTemplate template, CancellationToken ct = default) => repository.SaveAsync(id, PortfolioSaveChange.Template(template), ct);
     public Task<PortfolioDeleteResult> DeleteAsync(Guid id, CancellationToken ct = default) => repository.DeleteAsync(id, ct);
     public Task<PortfolioPreviewResult> PreviewAsync(Guid id, CancellationToken ct = default) => repository.PreviewAsync(id, ct);
+    public Task<PortfolioPdfResult> ExportPdfAsync(Guid id, CancellationToken ct = default) => repository.ExportPdfAsync(id, ct);
 }

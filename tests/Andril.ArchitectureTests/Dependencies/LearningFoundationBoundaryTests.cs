@@ -172,7 +172,7 @@ public sealed class LearningFoundationBoundaryTests
             typeof(CvSectionCategory), typeof(CvSection), typeof(CvSection.Entry), typeof(CvStructuredFields),
             typeof(LearningCv), typeof(CvPreview), typeof(CvPdfDocument),typeof(ILearningPortfolioRepository),
             typeof(PortfolioTemplate),typeof(PortfolioProject),typeof(PortfolioSaveChange),typeof(PortfolioOperationState),
-            typeof(PortfolioReadResult),typeof(PortfolioListResult),typeof(PortfolioDeleteResult),typeof(PortfolioPreviewResult),
+            typeof(PortfolioReadResult),typeof(PortfolioListResult),typeof(PortfolioDeleteResult),typeof(PortfolioPreviewResult),typeof(PortfolioPdfResult),typeof(PortfolioPdfDocument),
             typeof(LearningPortfolio),typeof(PortfolioPreview),typeof(ILearningActivitiesRepository),typeof(LearningActivityKind),
             typeof(LearningActivityAction),typeof(LearningActivityResult),typeof(LearningActivityView),typeof(LearningActivityOutcome),
             typeof(CreateLearningActivityRequest),typeof(ChangeLearningActivityRequest),typeof(ILearningXpRepository),
@@ -272,7 +272,7 @@ public sealed class LearningFoundationBoundaryTests
         builder.Services.AddVerifiedLearningPrivatePortfolios(configuration);builder.Services.AddVerifiedLearningPrivateDiary(configuration);
         await using var app=builder.Build();app.MapVerifiedLearningPrivatePortfolios();app.MapVerifiedLearningPrivateDiary();
         var endpoints=((IEndpointRouteBuilder)app).DataSources.SelectMany(s=>s.Endpoints).OfType<RouteEndpoint>().ToArray();
-        Assert.Equal((portfolios?9:0)+(diary?5:0),endpoints.Length);
+        Assert.Equal((portfolios?10:0)+(diary?5:0),endpoints.Length);
         Assert.All(endpoints,endpoint=>{Assert.NotEmpty(endpoint.Metadata.GetOrderedMetadata<IAuthorizeData>());Assert.Null(endpoint.Metadata.GetMetadata<IAllowAnonymous>());Assert.StartsWith("/api/learning/",endpoint.RoutePattern.RawText);});
     }
 

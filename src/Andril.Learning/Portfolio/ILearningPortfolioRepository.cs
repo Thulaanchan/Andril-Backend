@@ -13,6 +13,7 @@ public interface ILearningPortfolioRepository
     Task<PortfolioReadResult> SaveAsync(Guid id, PortfolioSaveChange change, CancellationToken ct = default);
     Task<PortfolioDeleteResult> DeleteAsync(Guid id, CancellationToken ct = default);
     Task<PortfolioPreviewResult> PreviewAsync(Guid id, CancellationToken ct = default);
+    Task<PortfolioPdfResult> ExportPdfAsync(Guid id, CancellationToken ct = default);
 }
 
 public enum PortfolioOperationState { Available = 1, NotFound, Denied, Unavailable, Conflict, CommitUnknown }
@@ -25,6 +26,16 @@ public sealed class PortfolioPreviewResult
     public static PortfolioPreviewResult Available(PortfolioPreview preview) => new(PortfolioOperationState.Available, preview ?? throw new ArgumentNullException(nameof(preview)));
     public static PortfolioPreviewResult Failure(PortfolioOperationState state) => state != PortfolioOperationState.Available ? new(state, null) : throw new ArgumentException("Available requires private content.");
     public override string ToString() => "Private Portfolio preview result [content omitted]";
+}
+
+public sealed class PortfolioPdfResult
+{
+    [JsonIgnore] public PortfolioOperationState State { get; }
+    [JsonIgnore] public PortfolioPdfDocument? Document { get; }
+    private PortfolioPdfResult(PortfolioOperationState state, PortfolioPdfDocument? document) { State = state; Document = document; }
+    public static PortfolioPdfResult Available(PortfolioPdfDocument document) => new(PortfolioOperationState.Available, document ?? throw new ArgumentNullException(nameof(document)));
+    public static PortfolioPdfResult Failure(PortfolioOperationState state) => state != PortfolioOperationState.Available ? new(state, null) : throw new ArgumentException("Available requires private content.");
+    public override string ToString() => "Private Portfolio PDF result [content omitted]";
 }
 
 public sealed class PortfolioReadResult

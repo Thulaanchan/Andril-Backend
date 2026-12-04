@@ -657,6 +657,12 @@
                                 },
                                 {
                                     "contract":  "andril-api.v1.yaml",
+                                    "method":  "GET",
+                                    "route":  "/api/learning/portfolios/{id}/pdf",
+                                    "module":  "M1-Learning"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
                                     "method":  "POST",
                                     "route":  "/api/learning/portfolios/{id}/projects",
                                     "module":  "M1-Learning"
