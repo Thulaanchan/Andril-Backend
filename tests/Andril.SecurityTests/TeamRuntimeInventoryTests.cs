@@ -225,8 +225,16 @@ public sealed class TeamRuntimeInventoryTests
                     context.Connection.RemoteIpAddress = IPAddress.Loopback;
                 });
                 var expectedStatus = mode == "user-bearer" ? 401 : route == "/health/ready" ? 503 : 200;
-                if (!ReferenceEquals(endpoint, response.GetEndpoint()))
-                    failures.Add(key + ": request did not select the intended endpoint");
+                // The composite EndpointDataSource and routing matcher can
+                // materialize different RouteEndpoint instances for the same
+                // operation. Compare the selected route and HTTP method, not
+                // reference identity. Null/fallback/other routes still fail.
+                var selected = response.GetEndpoint() as RouteEndpoint;
+                if (selected is null
+                    || !string.Equals(key, Key(method, selected.RoutePattern.RawText ?? ""), StringComparison.Ordinal)
+                    || selected.Metadata.GetMetadata<IHttpMethodMetadata>()?.HttpMethods
+                        .Contains(method, StringComparer.OrdinalIgnoreCase) != true)
+                    failures.Add(key + ": selected route mismatch (" + (selected?.RoutePattern.RawText ?? "none") + ")");
                 if (response.Response.StatusCode != expectedStatus)
                     failures.Add(key + ": expected HTTP " + expectedStatus + ", actual " + response.Response.StatusCode);
                 if (mode == "user-bearer" && response.Response.StatusCode == 401
