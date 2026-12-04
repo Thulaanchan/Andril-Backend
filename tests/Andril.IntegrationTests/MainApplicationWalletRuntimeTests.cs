@@ -54,7 +54,8 @@ public sealed class MainApplicationWalletRuntimeTests
             .SelectMany(p => p.Value.EnumerateObject()
                 .Where(v => v.Name is "get" or "post" or "put" or "patch" or "delete")
                 .Select(v => v.Name.ToUpperInvariant() + " " + p.Name)).ToArray();
-        Assert.Equal(mapped ? 25 : 24, described.Length);
+        Assert.Contains("GET /health/ready", described);
+        Assert.Equal(mapped ? 26 : 25, described.Length);
         Assert.Equal(mapped, described.Contains("GET " + Wallet));
         Assert.Equal(described.Length, described.Distinct().Count());
         var ownedRuntime = routes.Where(r => r.Contains("/api/v1/account") || r.Contains("/api/v1/onboarding") || r.Contains("/api/v1/economy"));

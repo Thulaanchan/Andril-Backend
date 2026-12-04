@@ -206,7 +206,9 @@ is also suitable; configure its exact HTTPS origin in `ANDRIL_API_BASE_URL`.
 ## 7. Runtime acceptance (not just contract visibility)
 
 The canonical target is **212 unique registered HTTP method/path pairs**. The
-eight policy-blocked Learning AI operations remain excluded. The full economy
+eight policy-blocked Learning AI operations remain excluded. The combined photo
+contract uses `photoId` for POST and GET; runtime uses `requestId` (POST) and
+`uploadId` (GET). The verifier reconciles only those two exact aliases. The full economy
 runtime owns the wallet route; the standalone Development wallet registration
 must not duplicate it.
 

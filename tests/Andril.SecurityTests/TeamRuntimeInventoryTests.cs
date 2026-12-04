@@ -109,8 +109,20 @@ public sealed class TeamRuntimeInventoryTests
         }
     }
 
-    private static string Key(string method, string route) =>
-        method.ToUpperInvariant() + " " + Regex.Replace("/" + route.TrimStart('/'), @"\{([^}:]+):[^}]+\}", "{$1}").TrimEnd('/');
+    private static string Key(string method, string route)
+    {
+        var verb = method.ToUpperInvariant();
+        var path = Regex.Replace("/" + route.TrimStart('/'), @"\{([^}:]+):[^}]+\}", "{$1}").TrimEnd('/');
+        // The published photo contract combines two operations into one path
+        // item, while the existing controller deliberately distinguishes the
+        // client request UUID (POST) from the server upload UUID (GET).
+        // Reconcile only these exact method/path aliases; never erase general
+        // parameter names or count the content/current/additional routes here.
+        if ((verb == "POST" && path == "/api/v1/account/profiles/{module}/photos/{requestId}")
+            || (verb == "GET" && path == "/api/v1/account/profiles/{module}/photos/{uploadId}"))
+            path = "/api/v1/account/profiles/{module}/photos/{photoId}";
+        return verb + " " + path;
+    }
 
     private static string FindRepositoryRoot()
     {

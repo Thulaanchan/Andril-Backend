@@ -33,20 +33,26 @@ if ($origin.Host -eq 'localhost') {
     $runtime = Invoke-RestMethod -Uri "$($origin.AbsoluteUri)openapi/v1.json" -TimeoutSec 30 -MaximumRedirection 0
     $actual = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     $expected = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
-    function Normalize-Route([string]$route) {
+    function Normalize-Route([string]$route, [string]$method) {
         $route = $route -replace '\{([^}:]+):[^}]+\}', '{$1}'
         if ($route.Length -gt 1) { $route = $route.TrimEnd('/') }
+        # The published photo path shares one placeholder for two distinct
+        # UUID meanings. Only these two explicit aliases are equivalent.
+        if (($method -ieq 'POST' -and $route -ceq '/api/v1/account/profiles/{module}/photos/{requestId}') -or
+            ($method -ieq 'GET' -and $route -ceq '/api/v1/account/profiles/{module}/photos/{uploadId}')) {
+            return '/api/v1/account/profiles/{module}/photos/{photoId}'
+        }
         return $route
     }
     foreach ($path in $runtime.paths.PSObject.Properties) {
         foreach ($op in $path.Value.PSObject.Properties) {
             if ($op.Name -in @('get', 'post', 'put', 'patch', 'delete', 'head', 'options', 'trace')) {
-                [void]$actual.Add("$($op.Name.ToUpperInvariant()) $(Normalize-Route $path.Name)")
+                [void]$actual.Add("$($op.Name.ToUpperInvariant()) $(Normalize-Route $path.Name $op.Name)")
             }
         }
     }
     foreach ($entry in @($inventory.applicationHttpApis) + @($inventory.administrativeApis) + @($inventory.providerWebhooks) + @($inventory.healthReadinessApis)) {
-        [void]$expected.Add("$($entry.method.ToUpperInvariant()) $(Normalize-Route $entry.route)")
+        [void]$expected.Add("$($entry.method.ToUpperInvariant()) $(Normalize-Route $entry.route $entry.method)")
     }
     $missing = @($expected | Where-Object { -not $actual.Contains($_) } | Sort-Object)
     Write-Host "Runtime OpenAPI: $($actual.Count) registered operations; $($expected.Count - $missing.Count)/$($expected.Count) canonical operations present."
