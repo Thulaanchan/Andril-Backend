@@ -745,6 +745,7 @@
     "Andril.IntegrationTests.Database.MapContributionSubmissionWriterTests.SubmissionWindowIsRecheckedAfterTheSessionLockAndBeforeCommit",
     "Andril.IntegrationTests.Database.MapContributionSubmissionWriterTests.UnrelatedPrimaryKeyAndCheckViolationsNeverEnterReconciliation",
     "Andril.IntegrationTests.Database.PortfolioPreviewPostgresTests.AllTemplatesRenderStoredProjectFieldsAndReferencesWithoutFetchingOrActivation",
+    "Andril.IntegrationTests.Database.PortfolioPreviewPostgresTests.PdfExportUsesEveryApprovedTemplateCurrentProjectOrderAndOwnerFence",
     "Andril.IntegrationTests.Database.PortfolioPreviewPostgresTests.AuthorizationRevocationAfterRenderingDiscardsPrivateOutput",
     "Andril.IntegrationTests.Database.PortfolioPreviewPostgresTests.CancellationAndReleaseFailureDiscardOutputAndReleaseTransactions",
     "Andril.IntegrationTests.Database.PortfolioPreviewPostgresTests.ConcurrentEditCannotMixIntoAnAlreadyCoordinatedPreviewSnapshot",
