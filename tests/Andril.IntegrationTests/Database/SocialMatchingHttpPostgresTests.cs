@@ -103,6 +103,21 @@ public sealed partial class SocialMatchingHttpPostgresTests
         Assert.False((await Json(await b.DeleteAsync($"{Relationships}/{first.Profile}"))).GetProperty("matchRevoked").GetBoolean());
         Assert.False((await Json(await b.GetAsync(Status(first)))).GetProperty("hasActiveMatch").GetBoolean());
         Assert.Equal((2L, 0L), await RelationshipCounts(database));
+
+        // Verify DELETE on an active match as well as the existing idempotent
+        // DELETE after POST revoke. Use fresh actors; never revive old likes.
+        var third = await SeedAsync(database);
+        var fourth = await SeedAsync(database);
+        using var c = Client(host, third);
+        using var d = Client(host, fourth);
+        await SetPreferencesAsync(c);
+        await SetPreferencesAsync(d);
+        await Expect(await Like(c, fourth), HttpStatusCode.OK);
+        Assert.True((await Json(await Like(d, third))).GetProperty("matchCreated").GetBoolean());
+        Assert.True((await Json(await c.DeleteAsync($"{Relationships}/{fourth.Profile}"))).GetProperty("matchRevoked").GetBoolean());
+        Assert.False((await Json(await d.GetAsync(Status(third)))).GetProperty("hasActiveMatch").GetBoolean());
+        Assert.False((await Json(await c.GetAsync(Status(fourth)))).GetProperty("hasActiveMatch").GetBoolean());
+        Assert.Equal((4L, 0L), await RelationshipCounts(database));
     }
 
     [LocalPostgresFact]

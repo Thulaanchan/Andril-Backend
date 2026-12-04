@@ -34,3 +34,7 @@ The existing backend CI runs this suite. The first batch is pending until exact-
 ## Next batches
 
 Use existing PostgreSQL HTTP suites for Learning, Shared Core/Economy, Hobbies, Communication, Social/Groups and Admin/Moderation. Map exact assertions, execute missing cases on disposable data, and separately validate configured hosted services. Existing M5 documentation is a starting point, not a new blanket acceptance decision. No migrations or external provider operations are authorized by this register.
+
+## Batch 2A — M5 scoped PostgreSQL evidence
+
+The previous exact-head CI run [47396820801](https://github.com/Thulaanchan/Andril-Backend/actions/runs/47396820801) passed all 286 required database tests with zero skips. All 43 M5 rows now link to exact manifest test methods and a description of the observed HTTP behavior; 41 rows have observed positive HTTP evidence and 28 have explicit negative HTTP evidence. These counts overlap. The recommendation evaluate route has only fail-closed HTTP evidence; no successful provider execution is claimed. POST group leave and DELETE relationship revocation have newly extended active-state tests, awaiting fresh CI. The register's overall functional acceptance remains PENDING; prior scoped evidence is not an approval of the hosted environment. Batch 1 anonymous checks were verified at 090cbfcc93850fa2c96d728ffea3298ab663a4cb.
