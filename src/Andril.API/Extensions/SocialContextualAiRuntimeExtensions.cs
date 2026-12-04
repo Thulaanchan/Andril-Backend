@@ -75,7 +75,7 @@ public static class SocialContextualAiRuntimeExtensions
                            sessionEpoch != Guid.Empty
                         ? sessionEpoch
                         : null;
-                });
+                }, sp.GetService<ISocialConsentRuntimeEvidence>());
         });
         services.TryAddScoped<IAiContextualConsentRepository>(sp =>
             new PostgresSocialContextualConsentRepository(
