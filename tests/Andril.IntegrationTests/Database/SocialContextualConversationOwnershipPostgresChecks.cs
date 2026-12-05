@@ -1,10 +1,12 @@
 using System.Security.Claims;
 using Andril.AI.ChatBox;
 using Andril.AI.Interfaces;
+using Andril.AI.Policies;
 using Andril.API.Authorization.Social;
 using Andril.Common.Accounts.Onboarding;
 using Andril.Persistence.DbContexts;
 using Andril.Persistence.Repositories.Economy.Authority;
+using Andril.Persistence.Repositories.AI;
 using Andril.Shared.Authentication;
 using Microsoft.AspNetCore.Http;
 using Microsoft.EntityFrameworkCore;
@@ -28,7 +30,7 @@ internal static class SocialContextualConversationOwnershipPostgresChecks
             await social.Database.MigrateAsync();
         await using (var runtime = new SocialRuntimeDbContext(new DbContextOptionsBuilder<SocialRuntimeDbContext>()
             .UseNpgsql(fixture.MigrationConnection).Options))
-            await runtime.GetService<IMigrator>().MigrateAsync("20261202040300_SocialContextualAiRuntimeAuthority");
+            await runtime.GetService<IMigrator>().MigrateAsync("20261205090000_SocialSelfContextOwnership");
 
         var profileA = Guid.NewGuid();
         var profileB = Guid.NewGuid();
@@ -46,23 +48,29 @@ internal static class SocialContextualConversationOwnershipPostgresChecks
                     VALUES(@p0,'social','active',1);
                 COMMIT;
                 """, pair.Item1,pair.Item2,pair.Item3);
-        await fixture.Sql(fixture.MigrationConnection, SocialContextualConversationOwnershipSchema.CreateSql);
         await fixture.Sql(fixture.MigrationConnection, $"""
             GRANT USAGE ON SCHEMA andril_social,andril_social_ai TO "{fixture.ReaderRole}";
             GRANT EXECUTE ON FUNCTION andril_social.social_safety_lock(),
                 andril_social_ai.read_self_context_actor_epoch(uuid,uuid,uuid,uuid),
+                andril_social_ai.is_current_module_epoch(uuid,uuid,uuid),
                 andril_social_ai.create_self_context(uuid,uuid,uuid,uuid,uuid,uuid),
                 andril_social_ai.read_self_context(uuid,uuid,uuid,uuid,uuid,uuid,uuid),
                 andril_social_ai.close_self_context(uuid,uuid,uuid,uuid,uuid,uuid,uuid),
                 andril_social_ai.record_self_interaction(uuid,uuid,uuid,uuid,uuid,uuid,uuid,uuid,integer,text,uuid),
                 andril_social_ai.read_self_interaction(uuid,uuid),
-                andril_social_ai.continue_self_context(uuid,uuid,uuid,uuid,uuid,uuid,uuid,uuid) TO "{fixture.ReaderRole}";
+                andril_social_ai.continue_self_context(uuid,uuid,uuid,uuid,uuid,uuid,uuid,uuid),
+                andril_social_ai.operate_self_consent(uuid,uuid,uuid,uuid,uuid,uuid,text,uuid,uuid,uuid) TO "{fixture.ReaderRole}";
             """);
 
         var a = new AiAuthorizedActor(fixture.AccountA,profileA,AiModule.Social);
         var b = new AiAuthorizedActor(fixture.AccountB,profileB,AiModule.Social);
         var owner = Authority(fixture.SubjectA,fixture.SessionA, out var ownerSessions);
+        var canonical = new PostgresSocialConsentTransactionAuthority(new CurrentUser(fixture.SubjectA),
+            () => fixture.SessionA, new SocialConsentRuntimeEvidenceAdapter(ownerSessions, owner), useSelfContextOwnership: true);
         var foreign = Authority(fixture.SubjectB,fixture.SessionB, out _);
+        var repository = new PostgresSocialContextualConsentRepository(
+            new DbContextOptionsBuilder<SocialDbContext>().UseNpgsql(fixture.ReaderConnection).Options,
+            canonical, functionOnlySelfContext: true);
         await using var db = new SocialDbContext(new DbContextOptionsBuilder<SocialDbContext>()
             .UseNpgsql(fixture.ReaderConnection).Options);
         var request = Guid.NewGuid();
@@ -71,7 +79,10 @@ internal static class SocialContextualConversationOwnershipPostgresChecks
         await using (var tx = await db.Database.BeginTransactionAsync())
         {
             Assert.True(await db.Database.SqlQueryRaw<bool>("""
-                SELECT NOT has_table_privilege(current_user,'andril_social_ai.self_context_ownership','SELECT,INSERT,UPDATE,DELETE')
+                SELECT NOT has_table_privilege(current_user,'andril_social_ai.consents','SELECT,INSERT,UPDATE,DELETE')
+                    AND NOT has_table_privilege(current_user,'andril_social_ai.consent_requests','SELECT,INSERT,UPDATE,DELETE')
+                    AND NOT has_table_privilege(current_user,'andril_social_ai.consent_decision_audit','SELECT,INSERT,UPDATE,DELETE')
+                    AND NOT has_table_privilege(current_user,'andril_social_ai.self_context_ownership','SELECT,INSERT,UPDATE,DELETE')
                     AND NOT has_function_privilege(current_user,
                         'andril_social_ai.self_context_actor_current(uuid,uuid,uuid,uuid,uuid)','EXECUTE') AS "Value"
                 """).SingleAsync());
@@ -79,7 +90,7 @@ internal static class SocialContextualConversationOwnershipPostgresChecks
             Assert.Null(await owner.CreateAsync(db,a with { Module=AiModule.Learning },fixture.SessionA,request));
             Assert.Null(await owner.CreateAsync(db,a,fixture.SessionB,request));
             Assert.True(await ownerSessions.VerifyAsync(db,fixture.AccountA,fixture.SessionA),
-                "The owner fixture must retain its own authenticated session after the foreign fixture is created.");
+                "Independent owner fixture session must remain current.");
             Assert.NotNull(await db.Database.SqlQuery<Guid?>($"""
                 SELECT andril_social_ai.read_self_context_actor_epoch({fixture.SubjectA},{fixture.AccountA},
                     {profileA},{fixture.SessionA}) AS "Value"
@@ -91,6 +102,10 @@ internal static class SocialContextualConversationOwnershipPostgresChecks
             Assert.Equal(reference,await owner.CreateAsync(db,a,fixture.SessionA,request));
             Assert.Null(await owner.CreateAsync(db,a,fixture.SessionA,Guid.NewGuid()));
             Assert.NotNull(await owner.ReadScopeAsync(db,reference,default));
+            var canonicalEvidence = await canonical.ResolveAsync(db,reference.Operation,reference.Purpose,default);
+            Assert.NotNull(canonicalEvidence);
+            Assert.True(Andril.AI.Policies.AiContextualConsentPolicy.ValidLifecycle(reference,canonicalEvidence!.Lifecycle));
+            Assert.Null(await canonical.ResolveAsync(db,reference.Operation with { OperationId=Guid.NewGuid() },reference.Purpose,default));
             Assert.Null(await owner.ReadScopeAsync(db,reference with
                 { Operation=reference.Operation with { ConversationId=Guid.NewGuid() } },default));
             Assert.Null(await owner.ReadScopeAsync(db,reference with
@@ -108,6 +123,10 @@ internal static class SocialContextualConversationOwnershipPostgresChecks
             Assert.Equal(reference,observation.Reference);
             Assert.Equal(explicitRequest,observation.RequestId);
             Assert.Equal(SocialConsentInteractionKind.ExplicitRequest,observation.Kind);
+            Assert.True(await canonical.VerifyNewRequestAsync(db,
+                new AiConsentOfferRequest(reference,explicitRequest,evidence.Value),default));
+            Assert.False(await canonical.VerifyNewRequestAsync(db,
+                new AiConsentOfferRequest(reference,Guid.NewGuid(),evidence.Value),default));
             Assert.Null(await foreign.ReadInteractionAsync(db,evidence.Value,default));
             Assert.Null(await owner.ContinueAsync(db,reference,Guid.NewGuid()));
             await tx.CommitAsync();
@@ -122,40 +141,63 @@ internal static class SocialContextualConversationOwnershipPostgresChecks
             await tx.CommitAsync();
         }
 
-        // Controlled canonical consent row (not a mocked ownership or event source).
-        var revision = Guid.NewGuid();
-        await fixture.Sql(fixture.MigrationConnection, """
-            INSERT INTO andril_social_ai.consents(operation_id,account_id,profile_id,conversation_id,session_epoch,module_epoch,
-                purpose_id,purpose_version,scope_id,notice_revision,state,revision,offered_at_utc)
-            VALUES(@p0,@p1,@p2,@p3,@p4,@p5,'social-contextual-recommendation','v1','self','social-contextual-ai-notice-v1',
-                1,@p6,clock_timestamp())
-            """,reference.Operation.OperationId,fixture.AccountA,profileA,reference.Operation.ConversationId,
-                reference.SessionEpoch,reference.ModuleEpoch,revision);
+        // Exercise the canonical repository with a function-only restricted login.
+        var offerRequest = Guid.NewGuid();
+        Guid offerEvidence;
+        await using (var tx = await db.Database.BeginTransactionAsync())
+        {
+            offerEvidence = (await owner.RecordInteractionAsync(db,reference,offerRequest,
+                SocialConsentInteractionKind.ExplicitRequest,null))!.Value;
+            await tx.CommitAsync();
+        }
+        var offered = await repository.IssueOfferForVerifiedRequestAsync(reference.Operation,reference.Purpose,offerRequest,offerEvidence);
+        Assert.Equal(AiConsentOutcome.Offered,offered.Outcome);
+        Assert.Equal(reference,await repository.RecoverExistingReferenceAsync(reference.Operation,reference.Purpose));
+        Assert.Equal(AiConsentOutcome.AlreadyRecorded,(await repository.IssueOfferForVerifiedRequestAsync(
+            reference.Operation,reference.Purpose,offerRequest,offerEvidence)).Outcome);
+        var revision = offered.Snapshot!.Revision;
+        Guid declineRequest;
+        Guid declineEvidence;
         await using (var tx = await db.Database.BeginTransactionAsync())
         {
             Assert.False(await owner.CloseAsync(db,reference));
             Assert.Null(await owner.ContinueAsync(db,reference,Guid.NewGuid()));
             var requestId = Guid.NewGuid();
+            declineRequest = requestId;
             Assert.Null(await owner.RecordInteractionAsync(db,reference,requestId,SocialConsentInteractionKind.NotNow,Guid.NewGuid()));
             var eventId = await owner.RecordInteractionAsync(db,reference,requestId,SocialConsentInteractionKind.NotNow,revision);
             Assert.NotNull(eventId);
+            declineEvidence = eventId!.Value;
             var decision = Assert.IsType<SocialConsentInteractionObservation>(await owner.ReadInteractionAsync(db,eventId!.Value,default));
             Assert.Equal(revision,decision.OfferRevision);
             Assert.Equal(SocialConsentInteractionKind.NotNow,decision.Kind);
+            Assert.True(await canonical.VerifyDecisionAsync(db,
+                new AiConsentDecisionRequest(reference,requestId,revision,Andril.AI.Policies.AiConsentDecision.NotNow,eventId.Value),default));
+            Assert.False(await canonical.VerifyDecisionAsync(db,
+                new AiConsentDecisionRequest(reference,requestId,revision,Andril.AI.Policies.AiConsentDecision.Allow,eventId.Value),default));
             Assert.Null(await owner.RecordInteractionAsync(db,reference,Guid.NewGuid(),SocialConsentInteractionKind.Allow,revision));
             await tx.CommitAsync();
         }
-        // Simulate the existing canonical Not now transition to test the next explicit request.
-        await fixture.Sql(fixture.MigrationConnection, """
-            UPDATE andril_social_ai.consents SET state=4,revision=gen_random_uuid() WHERE operation_id=@p0
-            """,reference.Operation.OperationId);
+        var declined = await repository.ApplyAsync(new AiConsentDecisionRequest(reference,declineRequest,revision,
+            AiConsentDecision.NotNow,declineEvidence),offered.Lifecycle!);
+        Assert.Equal(AiConsentOutcome.DecisionRecorded,declined.Outcome);
+        Assert.Equal(AiConsentState.Declined,declined.Snapshot!.State);
+        Assert.Null(await repository.RecoverExistingReferenceAsync(reference.Operation,reference.Purpose));
+        Assert.Equal(AiConsentOutcome.Conflict,(await repository.IssueOfferForVerifiedRequestAsync(
+            reference.Operation,reference.Purpose,offerRequest,offerEvidence)).Outcome);
+        Assert.Equal(AiConsentOutcome.Conflict,(await repository.ApplyAsync(new AiConsentDecisionRequest(
+            reference,declineRequest,revision,AiConsentDecision.Allow,declineEvidence),declined.Lifecycle!)).Outcome);
+        Guid nextRequest;
+        Guid nextEvidence;
         await using (var tx = await db.Database.BeginTransactionAsync())
         {
             var previous = reference;
             var requestId = Guid.NewGuid();
+            nextRequest = requestId;
             var continued = await owner.ContinueAsync(db,previous,requestId);
             Assert.NotNull(continued);
             reference = continued!.Value.Reference;
+            nextEvidence = continued.Value.EvidenceId;
             Assert.Equal(previous.Operation.ConversationId,reference.Operation.ConversationId);
             Assert.NotEqual(previous.Operation.OperationId,reference.Operation.OperationId);
             Assert.Equal(continued,await owner.ContinueAsync(db,previous,requestId));
@@ -168,6 +210,25 @@ internal static class SocialContextualConversationOwnershipPostgresChecks
             Assert.Equal(SocialConsentInteractionKind.ExplicitRequest,explicitEvent.Kind);
             await tx.CommitAsync();
         }
+
+        var nextOffer = await repository.IssueOfferForVerifiedRequestAsync(reference.Operation,reference.Purpose,nextRequest,nextEvidence);
+        Assert.Equal(AiConsentOutcome.Offered,nextOffer.Outcome);
+        var allowRequest = Guid.NewGuid();
+        Guid allowEvidence;
+        await using (var tx = await db.Database.BeginTransactionAsync())
+        {
+            allowEvidence = (await owner.RecordInteractionAsync(db,reference,allowRequest,
+                SocialConsentInteractionKind.Allow,nextOffer.Snapshot!.Revision))!.Value;
+            await tx.CommitAsync();
+        }
+        var grant = await repository.ApplyAsync(new AiConsentDecisionRequest(reference,allowRequest,
+            nextOffer.Snapshot!.Revision,AiConsentDecision.Allow,allowEvidence),nextOffer.Lifecycle!);
+        Assert.Equal(AiConsentState.GrantedUnused,grant.Snapshot!.State);
+        Assert.Equal(AiConsentOutcome.Denied,(await repository.ApplyAsync(new AiConsentStartRequest(reference,
+            Guid.NewGuid(),grant.Snapshot.Revision,Guid.NewGuid()),grant.Lifecycle!)).Outcome);
+        var withdrawn = await repository.ApplyAsync(new AiConsentWithdrawalRequest(reference,Guid.NewGuid()),grant.Lifecycle!);
+        Assert.Equal(AiConsentOutcome.Withdrawn,withdrawn.Outcome);
+        Assert.Equal(AiConsentOutcome.Revoked,(await repository.ReadStatusAsync(reference,grant.Lifecycle!)).Outcome);
 
         await fixture.Sql(fixture.MigrationConnection, """
             BEGIN;
@@ -198,6 +259,7 @@ internal static class SocialContextualConversationOwnershipPostgresChecks
                 await owner.CreateAsync(db,a,fixture.SessionA,Guid.NewGuid()));
             await tx.CommitAsync();
         }
+        await SocialContextualAcquisitionHttpChecks.RunAsync(fixture,a,b);
         Assert.Equal(2L,await fixture.SessionEvent(fixture.A,"revoke",1));
         await using (var tx = await db.Database.BeginTransactionAsync())
         {
@@ -225,8 +287,6 @@ internal static class SocialContextualConversationOwnershipPostgresChecks
         return new(user,sessions);
     }
 
-    // HttpContextAccessor uses a shared AsyncLocal; two instances in one test do not
-    // represent two independent requests. Keep fixture request bindings independent.
     private sealed class FixtureAccessor(HttpContext context) : IHttpContextAccessor
     { public HttpContext? HttpContext { get; set; } = context; }
 

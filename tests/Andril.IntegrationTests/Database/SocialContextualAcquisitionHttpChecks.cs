@@ -1,0 +1,211 @@
+using System.Net;
+using System.Net.Http.Headers;
+using System.Net.Http.Json;
+using System.Security.Claims;
+using System.Text.Encodings.Web;
+using System.Text.Json;
+using Andril.AI.ChatBox;
+using Andril.AI.Interfaces;
+using Andril.API.Extensions;
+using Andril.Common.Accounts.Onboarding;
+using Andril.Persistence.DbContexts;
+using Andril.Persistence.Repositories.Economy.Authority;
+using Andril.Shared.Authentication;
+using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.TestHost;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
+using Xunit;
+
+namespace Andril.IntegrationTests.Database;
+
+// In-process HTTP acceptance of actual runtime registration, startup role checks,
+// endpoints, session fence, ownership source and canonical repository. The test
+// substitutes only identity/actor resolution and external provider observation;
+// it does not claim production Supabase or complete host acceptance.
+internal static class SocialContextualAcquisitionHttpChecks
+{
+    internal static async Task RunAsync(FinancialAuthorityDatabase database,
+        AiAuthorizedActor actorA, AiAuthorizedActor actorB)
+    {
+        var bindings = new Bindings(database,actorA,actorB);
+        var builder = WebApplication.CreateBuilder();
+        builder.WebHost.UseTestServer();
+        builder.Configuration.AddInMemoryCollection(new Dictionary<string,string?>
+        {
+            ["Social:ContextualAi:Enabled"]="true",
+            ["Social:ContextualAi:EnableSelfContextOwnership"]="true",
+            ["SocialMatching:EnablePersistence"]="true",
+            ["SocialQuestionnaire:RuntimeRole"]=database.ReaderRole,
+            ["Ai:Provider:Enabled"]="false"
+        });
+        builder.Services.AddSingleton(bindings);
+        builder.Services.AddHttpContextAccessor();
+        builder.Services.AddAuthentication("C02Fixture")
+            .AddScheme<AuthenticationSchemeOptions,FixtureAuthentication>("C02Fixture",_=>{});
+        builder.Services.AddAuthorization();
+        builder.Services.AddDbContext<SocialDbContext>(o=>o.UseNpgsql(database.ReaderConnection));
+        builder.Services.AddScoped<ICurrentUser,FixtureCaller>();
+        builder.Services.AddScoped<IOnboardingIdentity,FixtureIdentity>();
+        builder.Services.AddScoped<IAiActorAuthorization,FixtureActor>();
+        builder.Services.AddSingleton<IProviderCurrentSessionReader,FixtureProvider>();
+        builder.Services.AddVerifiedSocialContextualAiRuntime(builder.Configuration);
+        await using var app=builder.Build();
+        app.UseAuthentication();
+        app.UseAuthorization();
+        app.MapVerifiedSocialContextualAiRuntime();
+        await app.StartAsync();
+        using var client=app.GetTestClient();
+
+        const string prefix="/api/v1/social/ai/contextual";
+        var requestId=Guid.NewGuid();
+        var acquire=new {requestId};
+        using(var denied=await Post("/context/acquire",acquire,null))
+            Assert.Equal(HttpStatusCode.Unauthorized,denied.StatusCode);
+        using(var bad=await Post("/context/acquire",new {requestId=Guid.Empty},"b"))
+            Assert.Equal(HttpStatusCode.BadRequest,bad.StatusCode);
+        var first=await Read(await Post("/context/acquire",acquire,"b"),HttpStatusCode.OK);
+        Assert.Equal("Offered",first.GetProperty("outcome").GetString());
+        Assert.Equal("AwaitingConsent",first.GetProperty("state").GetString());
+        Assert.Equal(10,first.EnumerateObject().Count());
+        var conversation=first.GetProperty("conversationId").GetGuid();
+        var operation=first.GetProperty("operationId").GetGuid();
+        var session=first.GetProperty("sessionEpoch").GetGuid();
+        var epoch=first.GetProperty("moduleEpoch").GetGuid();
+        var revision=first.GetProperty("revision").GetGuid();
+        var notice=first.GetProperty("noticeRevision").GetString();
+        Assert.Equal(database.SessionB,session);
+        Assert.NotEqual(Guid.Empty,epoch);
+        Assert.NotEqual(requestId,conversation);
+        Assert.NotEqual(requestId,operation);
+        Assert.False(string.IsNullOrWhiteSpace(first.GetProperty("recommendationDescription").GetString()));
+        Assert.False(string.IsNullOrWhiteSpace(first.GetProperty("currentConversationUseDescription").GetString()));
+        var replay=await Read(await Post("/context/acquire",acquire,"b"),HttpStatusCode.OK);
+        Assert.Equal("AlreadyRecorded",replay.GetProperty("outcome").GetString());
+        Assert.Equal(conversation,replay.GetProperty("conversationId").GetGuid());
+        Assert.Equal(operation,replay.GetProperty("operationId").GetGuid());
+        Assert.Equal(revision,replay.GetProperty("revision").GetGuid());
+
+        var decline=new {requestId=Guid.NewGuid(),conversationId=conversation,operationId=operation,
+            offerRevision=revision,noticeRevision=notice,action="not_now"};
+        using(var stale=await Post("/consent/decision",new {decline.requestId,decline.conversationId,
+            decline.operationId,decline.offerRevision,noticeRevision="stale-notice",decline.action},"b"))
+            Assert.Equal(HttpStatusCode.BadRequest,stale.StatusCode);
+        using(var foreign=await Post("/consent/decision",decline,"a"))
+            Assert.Contains(foreign.StatusCode,new[]{HttpStatusCode.Forbidden,HttpStatusCode.Conflict});
+        var declined=await Read(await Post("/consent/decision",decline,"b"),HttpStatusCode.OK);
+        Assert.Equal("DecisionRecorded",declined.GetProperty("outcome").GetString());
+        Assert.Equal("Declined",declined.GetProperty("state").GetString());
+        var sameDecision=await Read(await Post("/consent/decision",decline,"b"),HttpStatusCode.OK);
+        Assert.Equal("AlreadyRecorded",sameDecision.GetProperty("outcome").GetString());
+        Assert.Equal(declined.GetProperty("revision").GetGuid(),sameDecision.GetProperty("revision").GetGuid());
+        using(var oldOffer=await Post("/context/acquire",acquire,"b"))
+            Assert.Equal(HttpStatusCode.Conflict,oldOffer.StatusCode);
+
+        var continuation=new {requestId=Guid.NewGuid(),previousConversationId=conversation,previousOperationId=operation};
+        var next=await Read(await Post("/context/acquire",continuation,"b"),HttpStatusCode.OK);
+        Assert.Equal(conversation,next.GetProperty("conversationId").GetGuid());
+        var nextOperation=next.GetProperty("operationId").GetGuid();
+        Assert.NotEqual(operation,nextOperation);
+        var allow=new {requestId=Guid.NewGuid(),conversationId=conversation,operationId=nextOperation,
+            offerRevision=next.GetProperty("revision").GetGuid(),noticeRevision=notice,action="allow"};
+        var grant=await Read(await Post("/consent/decision",allow,"b"),HttpStatusCode.OK);
+        Assert.Equal("GrantedUnused",grant.GetProperty("state").GetString());
+        Assert.Equal("DecisionRecorded",grant.GetProperty("outcome").GetString());
+        var status=new {conversationId=conversation,operationId=nextOperation,sessionEpoch=session,moduleEpoch=epoch};
+        var current=await Read(await Post("/consent/status",status,"b"),HttpStatusCode.OK);
+        Assert.Equal("GrantedUnused",current.GetProperty("state").GetString());
+        // A grant is not an attempt. No privacy/budget/dispatch authority is installed.
+        using(var evaluation=await Post("/recommendations/evaluate",new {status.conversationId,status.operationId,
+            status.sessionEpoch,status.moduleEpoch,consentRevision=grant.GetProperty("revision").GetGuid(),
+            attemptId=Guid.NewGuid()},"b"))
+            Assert.Contains(evaluation.StatusCode,new[]{HttpStatusCode.Forbidden,HttpStatusCode.ServiceUnavailable});
+        var withdrawal=await Read(await Post("/consent/apply",new {status.conversationId,status.operationId,
+            status.sessionEpoch,status.moduleEpoch,requestId=Guid.NewGuid(),action="withdraw"},"b"),HttpStatusCode.OK);
+        Assert.Equal("Withdrawn",withdrawal.GetProperty("outcome").GetString());
+        Assert.Equal("Revoked",withdrawal.GetProperty("state").GetString());
+        var revoked=await Read(await Post("/consent/status",status,"b"),HttpStatusCode.OK);
+        Assert.Equal("Revoked",revoked.GetProperty("outcome").GetString());
+        Assert.Equal(JsonValueKind.Null,revoked.GetProperty("state").ValueKind);
+        Assert.Equal(2L,await database.SessionEvent(database.B,"revoke",1));
+        using(var loggedOut=await Post("/context/acquire",new {requestId=Guid.NewGuid()},"b"))
+            Assert.Contains(loggedOut.StatusCode,new[]{HttpStatusCode.Forbidden,HttpStatusCode.Conflict});
+        await app.StopAsync();
+
+        async Task<HttpResponseMessage> Post(string path,object body,string? actor)
+        {
+            using var message=new HttpRequestMessage(HttpMethod.Post,prefix+path){Content=JsonContent.Create(body)};
+            if(actor is not null) message.Headers.Authorization=new AuthenticationHeaderValue("Bearer","fixture-"+actor);
+            return await client.SendAsync(message);
+        }
+        static async Task<JsonElement> Read(HttpResponseMessage response,HttpStatusCode expected)
+        {
+            using(response)
+            {
+                Assert.Equal(expected,response.StatusCode);
+                using var doc=JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+                return doc.RootElement.Clone();
+            }
+        }
+    }
+
+    private sealed record Bindings(FinancialAuthorityDatabase Database,AiAuthorizedActor ActorA,AiAuthorizedActor ActorB);
+    private sealed class FixtureAuthentication(IOptionsMonitor<AuthenticationSchemeOptions> options,ILoggerFactory logger,
+        UrlEncoder encoder,Bindings bindings):AuthenticationHandler<AuthenticationSchemeOptions>(options,logger,encoder)
+    {
+        protected override Task<AuthenticateResult> HandleAuthenticateAsync()
+        {
+            var binding=Request.Headers.Authorization.ToString() switch
+            {
+                "Bearer fixture-a"=>bindings.Database.A,
+                "Bearer fixture-b"=>bindings.Database.B,
+                _=>null
+            };
+            if(binding is null) return Task.FromResult(AuthenticateResult.NoResult());
+            var claims=new[]{new Claim("sub",binding.Subject.ToString("D")),
+                new Claim("role","authenticated"),new Claim("is_anonymous","false"),
+                new Claim("session_id",binding.Session.ToString("D")),
+                new Claim("exp",DateTimeOffset.UtcNow.AddMinutes(5).ToUnixTimeSeconds()
+                    .ToString(System.Globalization.CultureInfo.InvariantCulture))};
+            return Task.FromResult(AuthenticateResult.Success(new AuthenticationTicket(
+                new ClaimsPrincipal(new ClaimsIdentity(claims,Scheme.Name)),Scheme.Name)));
+        }
+    }
+    private sealed class FixtureCaller(IHttpContextAccessor accessor):ICurrentUser
+    {
+        public Guid? UserId=>Guid.TryParse(accessor.HttpContext?.User.FindFirst("sub")?.Value,out var id)?id:null;
+        public bool IsAuthenticated=>accessor.HttpContext?.User.Identity?.IsAuthenticated==true;
+    }
+    private sealed class FixtureIdentity(ICurrentUser user,Bindings bindings):IOnboardingIdentity
+    {
+        public bool IsConfirmedFor(Guid candidate)=>user.IsAuthenticated && user.UserId==candidate &&
+            (candidate==bindings.Database.SubjectA || candidate==bindings.Database.SubjectB);
+    }
+    private sealed class FixtureActor(ICurrentUser user,Bindings bindings):IAiActorAuthorization
+    {
+        public Task<AiAuthorizedActor?> GetAuthorizedActorAsync(AiModule module,CancellationToken cancellationToken=default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return Task.FromResult<AiAuthorizedActor?>(module!=AiModule.Social || !user.IsAuthenticated?null:
+                user.UserId==bindings.Database.SubjectA?bindings.ActorA:
+                user.UserId==bindings.Database.SubjectB?bindings.ActorB:null);
+        }
+    }
+    private sealed class FixtureProvider(Bindings bindings):IProviderCurrentSessionReader
+    {
+        public Task<ProviderCurrentSession> ReadAsync(Guid subject,Guid session,CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            var valid=(subject==bindings.Database.SubjectA && session==bindings.Database.SessionA) ||
+                (subject==bindings.Database.SubjectB && session==bindings.Database.SessionB);
+            return Task.FromResult(new ProviderCurrentSession(subject,session,valid,
+                DateTimeOffset.UtcNow.AddMinutes(3),"fixture-http"));
+        }
+    }
+}
