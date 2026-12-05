@@ -121,7 +121,34 @@ internal static class SocialContextualAcquisitionHttpChecks
         Assert.Equal("Declined",declinedRecovery.GetProperty("state").GetString());
         Assert.Equal(JsonValueKind.Null,declinedRecovery.GetProperty("noticeRevision").ValueKind);
         var continuation=new {requestId=Guid.NewGuid(),previousConversationId=conversation,previousOperationId=operation};
+        // Simulate interruption after the first transaction commits the successor
+        // and explicit event, before the canonical offer transaction runs.
+        Guid interruptedOperation;
+        await using (var interruptedDb=new SocialDbContext(new DbContextOptionsBuilder<SocialDbContext>()
+            .UseNpgsql(database.ReaderConnection).Options))
+        {
+            await using var interruptedTx=await interruptedDb.Database.BeginTransactionAsync();
+            interruptedOperation=await interruptedDb.Database.SqlQuery<Guid>($"""
+                SELECT operation_id AS "Value" FROM andril_social_ai.continue_self_context(
+                    {database.SubjectB},{actorB.UserId},{actorB.ModuleProfileId},{session},{epoch},
+                    {conversation},{operation},{continuation.requestId})
+                """).SingleAsync();
+            await interruptedTx.CommitAsync();
+        }
+        Assert.NotEqual(Guid.Empty,interruptedOperation);
+        using(var unresolved=await Recover("b"))
+            Assert.Equal(HttpStatusCode.Conflict,unresolved.StatusCode);
+        using(var unauthorizedRetry=await Reconcile(null))
+            Assert.Equal(HttpStatusCode.Unauthorized,unauthorizedRetry.StatusCode);
+        var repaired=await Read(await Reconcile("b"),HttpStatusCode.OK);
+        Assert.Equal("AwaitingConsent",repaired.GetProperty("state").GetString());
+        Assert.Equal(conversation,repaired.GetProperty("conversationId").GetGuid());
+        Assert.Equal(interruptedOperation,repaired.GetProperty("operationId").GetGuid());
+        var repairedAgain=await Read(await Reconcile("b"),HttpStatusCode.OK);
+        Assert.Equal(repaired.GetProperty("revision").GetGuid(),repairedAgain.GetProperty("revision").GetGuid());
         var next=await Read(await Post("/context/acquire",continuation,"b"),HttpStatusCode.OK);
+        Assert.Equal("AlreadyRecorded",next.GetProperty("outcome").GetString());
+        Assert.Equal(interruptedOperation,next.GetProperty("operationId").GetGuid());
         Assert.Equal(conversation,next.GetProperty("conversationId").GetGuid());
         var nextOperation=next.GetProperty("operationId").GetGuid();
         Assert.NotEqual(operation,nextOperation);
@@ -158,6 +185,13 @@ internal static class SocialContextualAcquisitionHttpChecks
         using(var lost=await Recover("b"))
             Assert.Contains(lost.StatusCode,new[]{HttpStatusCode.Forbidden,HttpStatusCode.NotFound});
         await app.StopAsync();
+
+        async Task<HttpResponseMessage> Reconcile(string? actor)
+        {
+            using var message=new HttpRequestMessage(HttpMethod.Post,prefix+"/context/recover");
+            if(actor is not null) message.Headers.Authorization=new AuthenticationHeaderValue("Bearer","fixture-"+actor);
+            return await client.SendAsync(message);
+        }
 
         async Task<HttpResponseMessage> Recover(string? actor)
         {
