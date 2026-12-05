@@ -37,10 +37,13 @@ public sealed class WorkstreamECommsPushAiSecurityTests
         {
             EnvironmentName = Environments.Production
         });
+        const string database = "Host=127.0.0.1;Port=65534;Database=offline_check;Password=fixture-unused;Timeout=1;";
         builder.WebHost.UseTestServer();
         builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
         {
-            ["ConnectionStrings:AndrilAccounts"] = "Host=127.0.0.1;Port=5432;Database=offline_check;Username=unused;Password=unused",
+            ["ConnectionStrings:AndrilAccounts"] = database + "Username=unused",
+            ["ConnectionStrings:AndrilMessagingRuntime"] = database + "Username=andril_chat_runtime",
+            ["ConnectionStrings:AndrilMessagingGrantIssuer"] = database + "Username=andril_chat_grant_issuer",
             ["Communication:Chat:Enabled"] = "true",
             ["Communication:Chat:RealtimeEnabled"] = "true",
             ["Notifications:EnablePersistence"] = "true",
@@ -51,7 +54,7 @@ public sealed class WorkstreamECommsPushAiSecurityTests
             .AddScheme<AuthenticationSchemeOptions, DenyByDefaultTestAuthHandler>("TestScheme", _ => { });
         builder.Services.AddAuthorization();
         builder.Services.AddDbContext<AccountsDbContext>(options =>
-            options.UseNpgsql("Host=127.0.0.1;Port=5432;Database=offline_check;Username=unused;Password=unused"));
+            options.UseNpgsql(database + "Username=unused"));
         builder.Services.AddScoped<IAccountService, DenyByDefaultAccountService>();
         builder.Services.AddNotifications();
         builder.Services.AddVerifiedCommunicationChatRuntime(builder.Configuration);

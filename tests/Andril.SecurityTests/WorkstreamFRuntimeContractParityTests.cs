@@ -32,12 +32,16 @@ public sealed class WorkstreamFRuntimeContractParityTests(ITestOutputHelper outp
         "POST /api/v1/ai/learning/tools/{param}"
     ];
 
+    private const string Database = "Host=127.0.0.1;Port=65534;Database=andril_parity;Password=parity-unused;Timeout=1;";
+
     private static readonly Dictionary<string, string?> FullProductionFlags = new(StringComparer.Ordinal)
     {
-        ["ConnectionStrings:AndrilAccounts"] = "Host=127.0.0.1;Port=5432;Database=andril_parity;Username=andril_app;Password=parity-unused",
-        ["ConnectionStrings:DefaultConnection"] = "Host=127.0.0.1;Port=5432;Database=andril_parity;Username=andril_app;Password=parity-unused",
-        ["ConnectionStrings:AndrilEconomy"] = "Host=127.0.0.1;Port=5432;Database=andril_parity;Username=andril_app;Password=parity-unused",
-        ["ConnectionStrings:FinancialSessionAuthorityWriter"] = "Host=127.0.0.1;Port=5432;Database=andril_parity;Username=andril_app;Password=parity-unused",
+        ["ConnectionStrings:AndrilAccounts"] = Database + "Username=andril_app",
+        ["ConnectionStrings:AndrilMessagingRuntime"] = Database + "Username=andril_chat_runtime",
+        ["ConnectionStrings:AndrilMessagingGrantIssuer"] = Database + "Username=andril_chat_grant_issuer",
+        ["ConnectionStrings:DefaultConnection"] = Database + "Username=andril_app",
+        ["ConnectionStrings:AndrilEconomy"] = Database + "Username=andril_app",
+        ["ConnectionStrings:FinancialSessionAuthorityWriter"] = Database + "Username=andril_app",
         ["SupabaseAuth:Url"] = "https://parity.supabase.co",
         ["SupabaseAuth:Issuer"] = "https://parity.supabase.co/auth/v1",
         ["SupabaseAuth:Audience"] = "authenticated",
@@ -229,10 +233,12 @@ public sealed class WorkstreamFRuntimeContractParityTests(ITestOutputHelper outp
         {
             b.UseEnvironment(Environments.Development);
             b.UseSetting("Andril:TeamIntegration:Enabled", "true");
-            b.UseSetting("ConnectionStrings:AndrilAccounts", "Host=127.0.0.1;Port=5432;Database=andril_parity;Username=andril_app;Password=parity-unused");
-            b.UseSetting("ConnectionStrings:DefaultConnection", "Host=127.0.0.1;Port=5432;Database=andril_parity;Username=andril_app;Password=parity-unused");
-            b.UseSetting("ConnectionStrings:AndrilEconomy", "Host=127.0.0.1;Port=5432;Database=andril_parity;Username=andril_app;Password=parity-unused");
-            b.UseSetting("ConnectionStrings:FinancialSessionAuthorityWriter", "Host=127.0.0.1;Port=5432;Database=andril_parity;Username=andril_app;Password=parity-unused");
+            b.UseSetting("ConnectionStrings:AndrilAccounts", Database + "Username=andril_app");
+            b.UseSetting("ConnectionStrings:AndrilMessagingRuntime", Database + "Username=andril_chat_runtime");
+            b.UseSetting("ConnectionStrings:AndrilMessagingGrantIssuer", Database + "Username=andril_chat_grant_issuer");
+            b.UseSetting("ConnectionStrings:DefaultConnection", Database + "Username=andril_app");
+            b.UseSetting("ConnectionStrings:AndrilEconomy", Database + "Username=andril_app");
+            b.UseSetting("ConnectionStrings:FinancialSessionAuthorityWriter", Database + "Username=andril_app");
             b.UseSetting("SupabaseAuth:Url", "https://parity.supabase.co");
             b.UseSetting("SupabaseAuth:Issuer", "https://parity.supabase.co/auth/v1");
             b.UseSetting("SupabaseAuth:Audience", "authenticated");
