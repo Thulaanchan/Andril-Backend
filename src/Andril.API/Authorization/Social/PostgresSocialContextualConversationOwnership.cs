@@ -69,6 +69,23 @@ internal sealed class PostgresSocialContextualConversationOwnership(
             Purpose,sessionId,binding.ModuleEpoch);
     }
 
+    internal async Task<(AiConsentReference Reference, Guid RequestId, Guid EvidenceId)?> ReadInterruptedAsync(
+        SocialDbContext db, AiAuthorizedActor actor, Guid sessionId, CancellationToken token)
+    {
+        var binding = await ResolveAsync(db, actor, sessionId, token);
+        if (binding is null) return null;
+        var row = await db.Database.SqlQuery<InterruptedIds>($"""
+            SELECT conversation_id AS "ConversationId", operation_id AS "OperationId",
+                request_id AS "RequestId", evidence_id AS "EvidenceId"
+            FROM andril_social_ai.read_interrupted_self_context({binding.Subject}, {actor.UserId},
+                {actor.ModuleProfileId}, {sessionId}, {binding.ModuleEpoch})
+            """).SingleOrDefaultAsync(token);
+        if (row is null || row.ConversationId == Guid.Empty || row.OperationId == Guid.Empty ||
+            row.RequestId == Guid.Empty || row.EvidenceId == Guid.Empty) return null;
+        return (new AiConsentReference(new AiOperationReference(actor,row.ConversationId,row.OperationId),
+            Purpose,sessionId,binding.ModuleEpoch),row.RequestId,row.EvidenceId);
+    }
+
     public async Task<SocialConsentScopeObservation?> ReadScopeAsync(SocialDbContext db,
         AiConsentReference reference, CancellationToken token)
     {
@@ -204,6 +221,7 @@ internal sealed class PostgresSocialContextualConversationOwnership(
         reference.Operation.Actor.Module == AiModule.Social && reference.Purpose == Purpose;
 
     private sealed record ActorBinding(Guid Subject, Guid ModuleEpoch);
+    private sealed record InterruptedIds(Guid ConversationId, Guid OperationId, Guid RequestId, Guid EvidenceId);
     private sealed record ScopeIds(Guid ConversationId, Guid OperationId);
     private sealed record ContinuationIds(Guid OperationId, Guid EvidenceId);
     private sealed record InteractionRow(Guid EvidenceId, Guid AccountId, Guid ProfileId, Guid ConversationId,
