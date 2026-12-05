@@ -54,6 +54,21 @@ internal sealed class PostgresSocialContextualConversationOwnership(
             Purpose, sessionId, binding.ModuleEpoch);
     }
 
+    internal async Task<AiConsentReference?> ReadSelectedAsync(SocialDbContext db, AiAuthorizedActor actor,
+        Guid sessionId, CancellationToken token)
+    {
+        var binding = await ResolveAsync(db, actor, sessionId, token);
+        if (binding is null) return null;
+        var row = await db.Database.SqlQuery<ScopeIds>($"""
+            SELECT conversation_id AS "ConversationId", operation_id AS "OperationId"
+            FROM andril_social_ai.read_selected_self_context({binding.Subject}, {actor.UserId},
+                {actor.ModuleProfileId}, {sessionId}, {binding.ModuleEpoch})
+            """).SingleOrDefaultAsync(token);
+        if (row is null || row.ConversationId == Guid.Empty || row.OperationId == Guid.Empty) return null;
+        return new(new AiOperationReference(actor,row.ConversationId,row.OperationId),
+            Purpose,sessionId,binding.ModuleEpoch);
+    }
+
     public async Task<SocialConsentScopeObservation?> ReadScopeAsync(SocialDbContext db,
         AiConsentReference reference, CancellationToken token)
     {

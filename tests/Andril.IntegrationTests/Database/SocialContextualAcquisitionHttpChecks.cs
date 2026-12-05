@@ -70,6 +70,10 @@ internal static class SocialContextualAcquisitionHttpChecks
             Assert.Equal(HttpStatusCode.Unauthorized,denied.StatusCode);
         using(var bad=await Post("/context/acquire",new {requestId=Guid.Empty},"b"))
             Assert.Equal(HttpStatusCode.BadRequest,bad.StatusCode);
+        using(var noSelection=await Recover("b"))
+            Assert.Equal(HttpStatusCode.NotFound,noSelection.StatusCode);
+        using(var unauthenticated=await Recover(null))
+            Assert.Equal(HttpStatusCode.Unauthorized,unauthenticated.StatusCode);
         var first=await Read(await Post("/context/acquire",acquire,"b"),HttpStatusCode.OK);
         Assert.Equal("Offered",first.GetProperty("outcome").GetString());
         Assert.Equal("AwaitingConsent",first.GetProperty("state").GetString());
@@ -92,6 +96,11 @@ internal static class SocialContextualAcquisitionHttpChecks
         Assert.Equal(operation,replay.GetProperty("operationId").GetGuid());
         Assert.Equal(revision,replay.GetProperty("revision").GetGuid());
 
+        var recovered=await Read(await Recover("b"),HttpStatusCode.OK);
+        Assert.Equal("AwaitingConsent",recovered.GetProperty("state").GetString());
+        Assert.Equal(conversation,recovered.GetProperty("conversationId").GetGuid());
+        Assert.Equal(revision,recovered.GetProperty("revision").GetGuid());
+        Assert.Equal(notice,recovered.GetProperty("noticeRevision").GetString());
         var decline=new {requestId=Guid.NewGuid(),conversationId=conversation,operationId=operation,
             offerRevision=revision,noticeRevision=notice,action="not_now"};
         using(var stale=await Post("/consent/decision",new {decline.requestId,decline.conversationId,
@@ -108,6 +117,9 @@ internal static class SocialContextualAcquisitionHttpChecks
         using(var oldOffer=await Post("/context/acquire",acquire,"b"))
             Assert.Equal(HttpStatusCode.Conflict,oldOffer.StatusCode);
 
+        var declinedRecovery=await Read(await Recover("b"),HttpStatusCode.OK);
+        Assert.Equal("Declined",declinedRecovery.GetProperty("state").GetString());
+        Assert.Equal(JsonValueKind.Null,declinedRecovery.GetProperty("noticeRevision").ValueKind);
         var continuation=new {requestId=Guid.NewGuid(),previousConversationId=conversation,previousOperationId=operation};
         var next=await Read(await Post("/context/acquire",continuation,"b"),HttpStatusCode.OK);
         Assert.Equal(conversation,next.GetProperty("conversationId").GetGuid());
@@ -121,6 +133,10 @@ internal static class SocialContextualAcquisitionHttpChecks
         var status=new {conversationId=conversation,operationId=nextOperation,sessionEpoch=session,moduleEpoch=epoch};
         var current=await Read(await Post("/consent/status",status,"b"),HttpStatusCode.OK);
         Assert.Equal("GrantedUnused",current.GetProperty("state").GetString());
+        var recoveredGrant=await Read(await Recover("b"),HttpStatusCode.OK);
+        Assert.Equal("GrantedUnused",recoveredGrant.GetProperty("state").GetString());
+        Assert.Equal(grant.GetProperty("revision").GetGuid(),recoveredGrant.GetProperty("revision").GetGuid());
+        Assert.Equal(JsonValueKind.Null,recoveredGrant.GetProperty("noticeRevision").ValueKind);
         // A grant is not an attempt. No privacy/budget/dispatch authority is installed.
         using(var evaluation=await Post("/recommendations/evaluate",new {status.conversationId,status.operationId,
             status.sessionEpoch,status.moduleEpoch,consentRevision=grant.GetProperty("revision").GetGuid(),
@@ -133,10 +149,22 @@ internal static class SocialContextualAcquisitionHttpChecks
         var revoked=await Read(await Post("/consent/status",status,"b"),HttpStatusCode.OK);
         Assert.Equal("Revoked",revoked.GetProperty("outcome").GetString());
         Assert.Equal(JsonValueKind.Null,revoked.GetProperty("state").ValueKind);
+        var recoveredRevoked=await Read(await Recover("b"),HttpStatusCode.OK);
+        Assert.Equal("Revoked",recoveredRevoked.GetProperty("state").GetString());
+        Assert.Equal(JsonValueKind.Null,recoveredRevoked.GetProperty("revision").ValueKind);
         Assert.Equal(2L,await database.SessionEvent(database.B,"revoke",1));
         using(var loggedOut=await Post("/context/acquire",new {requestId=Guid.NewGuid()},"b"))
             Assert.Contains(loggedOut.StatusCode,new[]{HttpStatusCode.Forbidden,HttpStatusCode.Conflict});
+        using(var lost=await Recover("b"))
+            Assert.Contains(lost.StatusCode,new[]{HttpStatusCode.Forbidden,HttpStatusCode.NotFound});
         await app.StopAsync();
+
+        async Task<HttpResponseMessage> Recover(string? actor)
+        {
+            using var message=new HttpRequestMessage(HttpMethod.Get,prefix+"/context/recover");
+            if(actor is not null) message.Headers.Authorization=new AuthenticationHeaderValue("Bearer","fixture-"+actor);
+            return await client.SendAsync(message);
+        }
 
         async Task<HttpResponseMessage> Post(string path,object body,string? actor)
         {

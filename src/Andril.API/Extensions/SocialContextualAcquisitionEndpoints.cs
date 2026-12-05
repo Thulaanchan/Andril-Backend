@@ -22,6 +22,7 @@ internal static class SocialContextualAcquisitionEndpoints
     internal static void Map(RouteGroupBuilder group)
     {
         group.MapPost("/context/acquire", AcquireAsync);
+        group.MapGet("/context/recover", RecoverAsync);
         group.MapPost("/consent/decision", DecideAsync);
     }
 
@@ -36,6 +37,52 @@ internal static class SocialContextualAcquisitionEndpoints
         return VerifiedUserSubject.GetId(http.User) is { } verified && http.User.FindAll("exp").Count() == 1 &&
             AccountSessionRuntimeExtensions.TryReadSessionClaims(http,user,identity,TimeProvider.System,
                 out var subject,out session,out _) && verified == subject;
+    }
+
+    // Recovery never creates an offer, records a decision or refreshes a grant.
+    // Consent status can expire an unused grant at the original five-minute deadline.
+    private static async Task<IResult> RecoverAsync(HttpContext http, ICurrentUser currentUser,
+        IOnboardingIdentity identity, IAiActorAuthorization authorization, SocialDbContext db,
+        PostgresSocialContextualConversationOwnership ownership, AiContextualConsentService consent,
+        CancellationToken token)
+    {
+        http.Response.Headers.CacheControl = "no-store";
+        if (!TrySession(http,currentUser,identity,out var session)) return Results.Unauthorized();
+        try
+        {
+            var actor = await authorization.GetAuthorizedActorAsync(AiModule.Social,token);
+            if (actor is null) return Results.Forbid();
+            AiConsentReference? reference;
+            await using (var tx=await db.Database.BeginTransactionAsync(token))
+            {
+                reference=await ownership.ReadSelectedAsync(db,actor,session,token);
+                await tx.RollbackAsync(token);
+            }
+            if (reference is null) return Results.NotFound();
+            var result=await consent.ReadStatusAsync(reference,token);
+            var snapshot=result.Snapshot;
+            var state=result.Outcome switch
+            {
+                AiConsentOutcome.Expired=>"Expired",
+                AiConsentOutcome.Revoked=>"Revoked",
+                AiConsentOutcome.Status when snapshot?.State is AiConsentState.AwaitingConsent
+                    or AiConsentState.GrantedUnused or AiConsentState.Declined => snapshot.State.ToString(),
+                _=>null
+            };
+            if (state is null) return Results.Conflict(new {error="context_not_available"});
+            var notice = state=="AwaitingConsent"?snapshot!.Notice:null;
+            return Results.Ok(new
+            {
+                outcome=result.Outcome.ToString(),state,revision=snapshot?.Revision,
+                conversationId=reference.Operation.ConversationId,operationId=reference.Operation.OperationId,
+                sessionEpoch=reference.SessionEpoch,moduleEpoch=reference.ModuleEpoch,
+                noticeRevision=notice?.Revision,recommendationDescription=notice?.RecommendationDescription,
+                currentConversationUseDescription=notice?.CurrentConversationUseDescription
+            });
+        }
+        catch(Exception ex) when(ex is UnauthorizedAccessException or ProfileAccessDeniedException)
+        { return Results.Forbid(); }
+        catch(InvalidOperationException) { return Results.StatusCode(StatusCodes.Status503ServiceUnavailable); }
     }
 
     private static async Task<IResult> AcquireAsync(AcquireRequest request, HttpContext http,

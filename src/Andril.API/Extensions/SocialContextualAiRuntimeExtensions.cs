@@ -545,6 +545,7 @@ public static class SocialContextualAiRuntimeExtensions
                         SELECT 1 FROM unnest(ARRAY[
                             'andril_social.social_safety_lock()',
                             'andril_social_ai.read_self_context_actor_epoch(uuid,uuid,uuid,uuid)',
+                            '${sig}',
                             'andril_social_ai.is_current_module_epoch(uuid,uuid,uuid)',
                             'andril_social_ai.create_self_context(uuid,uuid,uuid,uuid,uuid,uuid)',
                             'andril_social_ai.read_self_context(uuid,uuid,uuid,uuid,uuid,uuid,uuid)',

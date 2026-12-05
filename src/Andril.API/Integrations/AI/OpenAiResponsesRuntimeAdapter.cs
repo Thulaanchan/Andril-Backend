@@ -28,6 +28,10 @@ public sealed class OpenAiResponsesDispatchBoundary(
         ArgumentNullException.ThrowIfNull(binding);
         ArgumentNullException.ThrowIfNull(invokeProvider);
 
+        // The generic callback is not a contextual attempt or withdrawal fence.
+        if (binding.Actor.Module == AiModule.Social)
+            return new AiProviderDispatchReceipt(AiProviderDispatchOutcome.Denied);
+
         if (!AiProviderReadinessInspector.Inspect(configuration).Configured)
             return new AiProviderDispatchReceipt(AiProviderDispatchOutcome.Unavailable);
 
@@ -39,7 +43,7 @@ public sealed class OpenAiResponsesDispatchBoundary(
         return new AiProviderDispatchReceipt(AiProviderDispatchOutcome.Sent);
     }
 
-    public async Task<AiProviderDispatchReceipt> DispatchContextualAsync(
+    public Task<AiProviderDispatchReceipt> DispatchContextualAsync(
         AiProviderDispatchBinding binding,
         AiConsentPendingReference pendingConsent,
         Func<CancellationToken, Task> invokeProvider,
@@ -50,21 +54,11 @@ public sealed class OpenAiResponsesDispatchBoundary(
         ArgumentNullException.ThrowIfNull(pendingConsent);
         ArgumentNullException.ThrowIfNull(invokeProvider);
 
-        if (!AiProviderReadinessInspector.Inspect(configuration).Configured)
-            return new AiProviderDispatchReceipt(AiProviderDispatchOutcome.Unavailable);
-
-        if (pendingConsent.Reference.Operation.Actor != binding.Actor ||
-            binding.Actor.Module != AiModule.Social)
-        {
-            return new AiProviderDispatchReceipt(AiProviderDispatchOutcome.Denied);
-        }
-
-        var gate = await privacyGate.EvaluateAsync(binding.Actor, cancellationToken);
-        if (gate != AiPrivacyNoticeGateOutcome.Satisfied)
-            return new AiProviderDispatchReceipt(AiProviderDispatchOutcome.Denied);
-
-        await invokeProvider(cancellationToken);
-        return new AiProviderDispatchReceipt(AiProviderDispatchOutcome.Sent);
+        // The M1 HTTP transport remains reusable, but readiness and notice
+        // acknowledgement alone are not a durable attempt/budget admission or
+        // claim-to-send revocation fence. No external Social generation is
+        // authorized by AND-M5-LEAD-AI-CTX-20261128-01.
+        return Task.FromResult(new AiProviderDispatchReceipt(AiProviderDispatchOutcome.Unavailable));
     }
 }
 

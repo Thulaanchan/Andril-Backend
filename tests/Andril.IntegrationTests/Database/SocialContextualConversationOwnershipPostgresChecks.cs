@@ -30,7 +30,7 @@ internal static class SocialContextualConversationOwnershipPostgresChecks
             await social.Database.MigrateAsync();
         await using (var runtime = new SocialRuntimeDbContext(new DbContextOptionsBuilder<SocialRuntimeDbContext>()
             .UseNpgsql(fixture.MigrationConnection).Options))
-            await runtime.GetService<IMigrator>().MigrateAsync("20261205090000_SocialSelfContextOwnership");
+            await runtime.GetService<IMigrator>().MigrateAsync("20261205100000_SocialSelfContextRecovery");
 
         var profileA = Guid.NewGuid();
         var profileB = Guid.NewGuid();
@@ -52,6 +52,7 @@ internal static class SocialContextualConversationOwnershipPostgresChecks
             GRANT USAGE ON SCHEMA andril_social,andril_social_ai TO "{fixture.ReaderRole}";
             GRANT EXECUTE ON FUNCTION andril_social.social_safety_lock(),
                 andril_social_ai.read_self_context_actor_epoch(uuid,uuid,uuid,uuid),
+                andril_social_ai.read_selected_self_context(uuid,uuid,uuid,uuid,uuid),
                 andril_social_ai.is_current_module_epoch(uuid,uuid,uuid),
                 andril_social_ai.create_self_context(uuid,uuid,uuid,uuid,uuid,uuid),
                 andril_social_ai.read_self_context(uuid,uuid,uuid,uuid,uuid,uuid,uuid),
