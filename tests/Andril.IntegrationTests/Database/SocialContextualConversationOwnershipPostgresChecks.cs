@@ -259,6 +259,7 @@ internal static class SocialContextualConversationOwnershipPostgresChecks
                 await owner.CreateAsync(db,a,fixture.SessionA,Guid.NewGuid()));
             await tx.CommitAsync();
         }
+        await SocialContextualAcquisitionHttpChecks.RunAsync(fixture,a,b);
         Assert.Equal(2L,await fixture.SessionEvent(fixture.A,"revoke",1));
         await using (var tx = await db.Database.BeginTransactionAsync())
         {
