@@ -446,7 +446,9 @@ internal static class SocialContextualConversationOwnershipPostgresChecks
         Assert.Equal(0,await Invalidations());
         Assert.True(await repository.CheckServerAttemptMetadataAsync(finalPending));
         var sessionEvent=Guid.NewGuid();
-        Assert.Equal(2L,await fixture.SessionEvent(fixture.A,"invalidate",1,sessionEvent));
+        await SocialContextualAcquisitionHttpChecks.RunMockDeliveryAsync(fixture,a,b,
+            () => repository.CheckServerAttemptMetadataAsync(finalPending),
+            async () => { Assert.Equal(2L,await fixture.SessionEvent(fixture.A,"invalidate",1,sessionEvent)); });
         Assert.Equal(6,await State());
         Assert.Equal(1,await Invalidations());
         mockResponse.SetResult("fixture-only recommendation");
