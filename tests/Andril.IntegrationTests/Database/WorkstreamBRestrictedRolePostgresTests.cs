@@ -239,17 +239,16 @@ public sealed class WorkstreamBRestrictedRolePostgresTests
                 TO "{fixture.IssuerRole}";
             """);
 
-        // This Accounts table has its own FORCE RLS lifecycle writer. Fixture
-        // setup uses the existing maintenance administrator; test runtime and
-        // issuer roles remain restricted and receive no BYPASSRLS privilege.
-        await using (var setup = new NpgsqlConnection(fixture.AdminConnection))
+        // Seed each lifecycle through the existing FORCE RLS ownership policy.
+        foreach (var (account, subject) in new[] { (accountA, subjectA), (accountB, subjectB), (accountC, subjectC) })
         {
-            await setup.OpenAsync();
-            await ExecAsync(setup, $"""
+            await fixture.ExecOwnerAsync($"""
+                BEGIN;
+                SELECT set_config('andril.account','{account}',true),
+                       set_config('andril.subject','{subject}',true), set_config('andril.module','social',true);
                 INSERT INTO andril_identity.account_module_lifecycles(account_id,module,state,revision)
-                VALUES ('{accountA}','social','active',1),
-                       ('{accountB}','social','active',1),
-                       ('{accountC}','social','active',1)
+                VALUES ('{account}','social','active',1);
+                COMMIT;
                 """);
         }
 
@@ -462,19 +461,29 @@ public sealed class WorkstreamBRestrictedRolePostgresTests
             var grant = await IssueMessagingGrantAsync(fixture, runtime, expired, accountA,
                 new("list", subjectA, "social", profileA, null));
             await SetMessagingScopeAsync(runtime, expired, grant, subjectA, accountA, "social", profileA);
-            await using var admin = new NpgsqlConnection(fixture.AdminConnection);
-            await admin.OpenAsync();
-            await ExecAsync(admin, $"UPDATE andril_chat.operation_grants SET expires_at = clock_timestamp() - interval '1 second' WHERE token = '{grant}'");
+            await fixture.ExecOwnerAsync(
+                $"UPDATE andril_chat.operation_grants SET expires_at = clock_timestamp() - interval '1 second' WHERE token = '{grant}'");
             Assert.Equal(0L, await ScalarQueryAsync<long>(runtime,
                 $"SELECT count(*) FROM andril_chat.list_conversations('{subjectA}','social','{profileA}',10)", expired));
             await expired.RollbackAsync();
         }
 
         // Revocation is checked on each use even for a freshly issued grant.
-        await using (var admin = new NpgsqlConnection(fixture.AdminConnection))
+        await using (var owner = new NpgsqlConnection(fixture.OwnerConnection))
         {
-            await admin.OpenAsync();
-            await ExecAsync(admin, $"UPDATE andril_chat.conversation_participants SET is_active=false WHERE module='social' AND conversation_id='{conversation}' AND module_profile_id='{profileA}'");
+            await owner.OpenAsync();
+            await using var revoke = await owner.BeginTransactionAsync();
+            var grant = await IssueMessagingGrantAsync(fixture, owner, revoke, accountA,
+                new("sync_group", subjectA, "social", profileA, conversation));
+            await SetMessagingScopeAsync(owner, revoke, grant, subjectA, accountA, "social", profileA);
+            await using var update = new NpgsqlCommand("""
+                UPDATE andril_chat.conversation_participants SET is_active=false
+                WHERE module='social' AND conversation_id=@conversation AND module_profile_id=@profile
+                """, owner, revoke);
+            update.Parameters.AddWithValue("conversation", conversation);
+            update.Parameters.AddWithValue("profile", profileA);
+            Assert.Equal(1, await update.ExecuteNonQueryAsync());
+            await revoke.CommitAsync();
         }
         await using (var revoked = await runtime.BeginTransactionAsync())
         {
@@ -890,10 +899,6 @@ public sealed class WorkstreamBRestrictedRolePostgresTests
         internal string RuntimeConnection { get; }
         internal string IssuerConnection { get; }
         internal string AccountsConnection { get; }
-        internal string AdminConnection => new NpgsqlConnectionStringBuilder(_maintenance)
-        {
-            Database = _dbName
-        }.ConnectionString;
 
         private RestrictedFixture(string maintenance, string dbName, string ownerRole, string runtimeRole,
             string issuerRole, string accountsRole, string ownerConn, string runtimeConn, string issuerConn,

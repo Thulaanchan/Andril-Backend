@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Security.Claims;
+using System.Text.Json;
 using Andril.API.Authentication;
 using Andril.Common.Accounts;
 using Andril.Common.Accounts.Policies;
@@ -40,11 +41,11 @@ public sealed class AccountsRuntimeGrantPostgresTests
             VALUES ({Guid.NewGuid()},{Guid.NewGuid()},{now},{now}),
                    ({Guid.NewGuid()},{Guid.NewGuid()},{now},{now})
             """);
-        var settings = new NpgsqlConnectionStringBuilder(
-            owner.Database.GetDbConnection().ConnectionString) { Pooling = false };
+        var roles = ReadFixtureRolePasswords();
+        var settings = FixtureRoleConnection(owner.Database.GetDbConnection().ConnectionString, Runtime, roles);
         await using var runtime = new NpgsqlConnection(settings.ConnectionString);
         await runtime.OpenAsync();
-        await Exec(runtime, $"SET SESSION AUTHORIZATION {Runtime}");
+        Assert.Equal(Runtime, await Scalar<string>(runtime, "SELECT session_user"));
         Assert.Equal(2L, await Scalar<long>(runtime,
             "SELECT count(*) FROM andril_identity.accounts"));
 
@@ -73,7 +74,6 @@ public sealed class AccountsRuntimeGrantPostgresTests
         await owner.Database.MigrateAsync();
         Assert.Equal(0L, await Scalar<long>(runtime,
             "SELECT count(*) FROM andril_identity.accounts"));
-        await Exec(runtime, "RESET SESSION AUTHORIZATION");
     }
 
     [LocalPostgresFact]
@@ -82,8 +82,8 @@ public sealed class AccountsRuntimeGrantPostgresTests
         var maintenance = new NpgsqlConnectionStringBuilder(
             Environment.GetEnvironmentVariable("ANDRIL_M2_TEST_POSTGRES")) { Pooling = false };
         Assert.Equal("127.0.0.1", maintenance.Host);
-        Assert.Equal(55437, maintenance.Port);
         Assert.Equal("postgres", maintenance.Database);
+        var roles = ReadFixtureRolePasswords();
         var issuerPassword = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
         var fixture = await LocalAccountDatabase.CreateAsync();
         var owner = fixture.Open();
@@ -91,7 +91,6 @@ public sealed class AccountsRuntimeGrantPostgresTests
         Assert.Matches("^andril_m2_test_[0-9a-f]{32}$", dbName);
         maintenance.Database = dbName;
         var issuerCreated = false;
-        var serviceRoleCreated = false;
         try
         {
             await using var setup = new NpgsqlConnection(maintenance.ConnectionString);
@@ -101,8 +100,6 @@ public sealed class AccountsRuntimeGrantPostgresTests
             await Exec(setup,
                 $"CREATE ROLE {Issuer} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS PASSWORD '{issuerPassword}'");
             issuerCreated = true;
-            await Exec(setup, "CREATE ROLE service_role NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS");
-            serviceRoleCreated = true;
             await Exec(setup, $"GRANT CONNECT ON DATABASE \"{dbName}\" TO {Issuer}");
             await Exec(setup, $"""
                 GRANT USAGE ON SCHEMA andril_identity TO {Runtime}, {Issuer};
@@ -153,10 +150,9 @@ public sealed class AccountsRuntimeGrantPostgresTests
                        ({profileOtherModule},{accountA},'social',{now});
                 """);
 
-            var runtimeSettings = new NpgsqlConnectionStringBuilder(maintenance.ConnectionString);
+            var runtimeSettings = FixtureRoleConnection(maintenance.ConnectionString, Runtime, roles);
             await using var runtime = new NpgsqlConnection(runtimeSettings.ConnectionString);
             await runtime.OpenAsync();
-            await Exec(runtime, $"SET SESSION AUTHORIZATION {Runtime}");
             Assert.Equal(Runtime, await Scalar<string>(runtime, "SELECT session_user"));
             Assert.Equal(0L, await Scalar<long>(runtime, "SELECT count(*) FROM andril_identity.accounts"));
             await Exec(runtime, $"SELECT set_config('andril.subject','{subjectB}',false),set_config('andril.account','{accountB}',false),set_config('andril.module','social',false)");
@@ -229,14 +225,11 @@ public sealed class AccountsRuntimeGrantPostgresTests
                 context.Features.Set(new ConfirmedIdentityFeature(subject));
                 accessor.HttpContext = context;
             }
-            var runtimeConfig = new NpgsqlConnectionStringBuilder(maintenance.ConnectionString)
-            {
-                Username = Runtime, Password = "", Passfile = ""
-            };
+
             var configuration = new ConfigurationBuilder().AddInMemoryCollection(
                 new Dictionary<string, string?>
                 {
-                    ["ConnectionStrings:AndrilAccounts"] = runtimeConfig.ConnectionString,
+                    ["ConnectionStrings:AndrilAccounts"] = runtimeSettings.ConnectionString,
                     ["ConnectionStrings:AndrilAccountsGrantIssuer"] = issuerSettings.ConnectionString
                 }).Build();
             var interceptor = new AccountsRuntimeGrantInterceptor(accessor, configuration);
@@ -295,16 +288,17 @@ public sealed class AccountsRuntimeGrantPostgresTests
                 await Assert.ThrowsAsync<AccountStoreUnavailableException>(() =>
                     repository.FindBySubjectAsync(subjectC));
             }
-            await Exec(runtime, "RESET SESSION AUTHORIZATION");
             foreach (var deniedRole in new[] { "anon", "authenticated", "service_role" })
             {
-                await Exec(runtime, $"SET SESSION AUTHORIZATION {deniedRole}");
-                Assert.False(await Scalar<bool>(runtime,
+                var deniedSettings = FixtureRoleConnection(maintenance.ConnectionString, deniedRole, roles);
+                await using var deniedConnection = new NpgsqlConnection(deniedSettings.ConnectionString);
+                await deniedConnection.OpenAsync();
+                Assert.Equal(deniedRole, await Scalar<string>(deniedConnection, "SELECT session_user"));
+                Assert.False(await Scalar<bool>(deniedConnection,
                     "SELECT has_schema_privilege(current_user,'andril_identity','USAGE')"));
                 var blocked = await Assert.ThrowsAsync<PostgresException>(() =>
-                    Scalar<long>(runtime, "SELECT count(*) FROM andril_identity.accounts"));
+                    Scalar<long>(deniedConnection, "SELECT count(*) FROM andril_identity.accounts"));
                 Assert.Equal(PostgresErrorCodes.InsufficientPrivilege, blocked.SqlState);
-                await Exec(runtime, "RESET SESSION AUTHORIZATION");
             }
 
             var downgrade = await Assert.ThrowsAsync<PostgresException>(() =>
@@ -322,15 +316,37 @@ public sealed class AccountsRuntimeGrantPostgresTests
         {
             await owner.DisposeAsync();
             await fixture.DisposeAsync();
-            if (issuerCreated || serviceRoleCreated)
+            if (issuerCreated)
             {
                 maintenance.Database = "postgres";
                 await using var admin = new NpgsqlConnection(maintenance.ConnectionString);
                 await admin.OpenAsync();
-                if (issuerCreated) await Exec(admin, $"DROP ROLE {Issuer}");
-                if (serviceRoleCreated) await Exec(admin, "DROP ROLE service_role");
+                await Exec(admin, $"DROP ROLE {Issuer}");
             }
         }
+    }
+
+    private static Dictionary<string, string> ReadFixtureRolePasswords()
+    {
+        var value = Environment.GetEnvironmentVariable("ANDRIL_M2_QA_ACCOUNTS_ROLE_PASSWORDS")
+            ?? throw new InvalidOperationException("Requires disposable Member-02 Accounts role credentials.");
+        return JsonSerializer.Deserialize<Dictionary<string, string>>(value)
+            ?? throw new InvalidOperationException("Invalid disposable Member-02 Accounts role credentials.");
+    }
+
+    private static NpgsqlConnectionStringBuilder FixtureRoleConnection(
+        string database, string role, IReadOnlyDictionary<string, string> passwords)
+    {
+        if (!passwords.TryGetValue(role, out var password) || string.IsNullOrWhiteSpace(password))
+            throw new InvalidOperationException("A disposable Accounts role credential is missing.");
+
+        return new NpgsqlConnectionStringBuilder(database)
+        {
+            Username = role,
+            Password = password,
+            Passfile = "",
+            Pooling = false
+        };
     }
 
     private static async Task Exec(NpgsqlConnection connection, string sql, NpgsqlTransaction? tx = null)
