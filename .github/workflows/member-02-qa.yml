@@ -17,7 +17,7 @@ defaults:
 
 jobs:
   offline:
-    if: github.event_name == 'workflow_dispatch' || github.event_name == 'push' || (github.event.pull_request.head.repo.full_name == github.repository && (github.event.pull_request.head.ref == 'Member-1' || github.event.pull_request.head.ref == 'Member-2' || github.event.pull_request.head.ref == 'Member-5' || github.event.pull_request.head.ref == 'm5/c02-contextual-evidence-fail-closed'))
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'push' || (github.event.pull_request.head.repo.full_name == github.repository && (github.event.pull_request.head.ref == 'Member-1' || github.event.pull_request.head.ref == 'Member-2' || github.event.pull_request.head.ref == 'Member-5' || github.event.pull_request.head.ref == 'm5/c02-contextual-evidence-fail-closed' || github.event.pull_request.head.ref == 'm5/batch01-map-qa-inventory-count'))
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     env:
@@ -74,7 +74,7 @@ jobs:
           retention-days: 7
 
   postgres:
-    if: github.event_name == 'workflow_dispatch' || github.event_name == 'push' || (github.event.pull_request.head.repo.full_name == github.repository && (github.event.pull_request.head.ref == 'Member-1' || github.event.pull_request.head.ref == 'Member-2' || github.event.pull_request.head.ref == 'Member-5' || github.event.pull_request.head.ref == 'm5/c02-contextual-evidence-fail-closed'))
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'push' || (github.event.pull_request.head.repo.full_name == github.repository && (github.event.pull_request.head.ref == 'Member-1' || github.event.pull_request.head.ref == 'Member-2' || github.event.pull_request.head.ref == 'Member-5' || github.event.pull_request.head.ref == 'm5/c02-contextual-evidence-fail-closed' || github.event.pull_request.head.ref == 'm5/batch01-map-qa-inventory-count'))
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     env:
@@ -139,7 +139,7 @@ jobs:
           retention-days: 7
 
   secrets:
-    if: github.event_name == 'workflow_dispatch' || github.event_name == 'push' || (github.event.pull_request.head.repo.full_name == github.repository && (github.event.pull_request.head.ref == 'Member-1' || github.event.pull_request.head.ref == 'Member-2' || github.event.pull_request.head.ref == 'Member-5' || github.event.pull_request.head.ref == 'm5/c02-contextual-evidence-fail-closed'))
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'push' || (github.event.pull_request.head.repo.full_name == github.repository && (github.event.pull_request.head.ref == 'Member-1' || github.event.pull_request.head.ref == 'Member-2' || github.event.pull_request.head.ref == 'Member-5' || github.event.pull_request.head.ref == 'm5/c02-contextual-evidence-fail-closed' || github.event.pull_request.head.ref == 'm5/batch01-map-qa-inventory-count'))
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:
