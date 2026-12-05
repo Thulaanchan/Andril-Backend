@@ -41,18 +41,28 @@ internal static class SocialContextualConversationOwnershipSchema
 
         CREATE FUNCTION andril_social_ai.read_self_context_actor_epoch(
             p_subject uuid,p_account uuid,p_profile uuid,p_session uuid)
-        RETURNS uuid LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path=pg_catalog
-            SET andril.account TO '' SET andril.subject TO '' SET andril.module TO 'social' AS $fn$
+        RETURNS uuid LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path=pg_catalog AS $fn$
         DECLARE result uuid;
+                prior_account text;
+                prior_subject text;
+                prior_module text;
         BEGIN
             IF p_subject IS NULL OR p_account IS NULL OR p_profile IS NULL OR p_session IS NULL
             THEN RETURN NULL; END IF;
             PERFORM andril_social.social_safety_lock();
             PERFORM pg_advisory_xact_lock_shared(hashtextextended(p_subject::text,0));
-            -- FORCE RLS applies even to the definer. Establish only this exact
-            -- caller scope, and restore settings on function exit via SET clauses.
+            -- FORCE RLS applies even to the definer. Custom GUCs cannot be
+            -- attached to the function declaration by the migration role.
+            -- Use transaction-local settings and explicitly restore them.
+            prior_account := coalesce(current_setting('andril.account',true),'');
+            prior_subject := coalesce(current_setting('andril.subject',true),'');
+            prior_module := coalesce(current_setting('andril.module',true),'');
+            IF (prior_account<>'' AND prior_account<>p_account::text)
+                OR (prior_subject<>'' AND prior_subject<>p_subject::text)
+                OR (prior_module<>'' AND prior_module<>'social') THEN RETURN NULL; END IF;
             PERFORM set_config('andril.account',p_account::text,true);
             PERFORM set_config('andril.subject',p_subject::text,true);
+            PERFORM set_config('andril.module','social',true);
             SELECT a.module_epoch INTO result
                 FROM andril_social_ai.read_social_contextual_actor_state(p_subject) a
                 JOIN andril_security_authority.sessions s ON s.account_id=a.account_id
@@ -61,6 +71,9 @@ internal static class SocialContextualConversationOwnershipSchema
                     AND s.session_id=p_session AND s.revoked_at IS NULL AND s.invalidated_at IS NULL
                     AND s.expires_at IS NOT NULL AND isfinite(s.expires_at) AND s.expires_at>clock_timestamp()
                     AND andril_social_ai.is_current_module_epoch(p_account,p_profile,a.module_epoch);
+            PERFORM set_config('andril.account',prior_account,true);
+            PERFORM set_config('andril.subject',prior_subject,true);
+            PERFORM set_config('andril.module',prior_module,true);
             RETURN result;
         END $fn$;
 
