@@ -311,6 +311,10 @@ internal static class SocialContextualConversationOwnershipPostgresChecks
         Assert.NotEqual(Guid.Empty,pending.AttemptId);
         Assert.NotEqual(grant.Snapshot.Revision,pending.ConsentRevision);
         Assert.Null(await repository.IssueServerAttemptMetadataAsync(reference,grant.Snapshot.Revision));
+        Assert.True(await repository.CheckServerAttemptMetadataAsync(pending));
+        Assert.False(await repository.CheckServerAttemptMetadataAsync(pending with {AttemptId=Guid.NewGuid()}));
+        Assert.False(await repository.CheckServerAttemptMetadataAsync(pending with {ConsentRevision=grant.Snapshot.Revision}));
+        Assert.False(await repository.FenceServerAttemptMetadataAsync(pending with {AttemptId=Guid.NewGuid()}));
         // Metadata alone cannot authorize provider continuation or execution.
         Assert.Equal(AiConsentOutcome.Denied,(await repository.CheckPendingAsync(pending,grant.Lifecycle!)).Outcome);
         Assert.Equal(AiConsentOutcome.Denied,(await repository.ClaimExecutionAsync(pending)).Outcome);
@@ -320,6 +324,8 @@ internal static class SocialContextualConversationOwnershipPostgresChecks
         Assert.False(await db.Database.SqlQuery<bool>($"""
             SELECT has_function_privilege(current_user,{attemptFunction},'EXECUTE') AS "Value"
             """).SingleAsync());
+        Assert.False(await repository.CheckServerAttemptMetadataAsync(pending));
+        Assert.False(await repository.FenceServerAttemptMetadataAsync(pending));
         var withdrawn = await repository.ApplyAsync(new AiConsentWithdrawalRequest(reference,Guid.NewGuid()),grant.Lifecycle!);
         Assert.Equal(AiConsentOutcome.Withdrawn,withdrawn.Outcome);
         Assert.Equal(AiConsentState.Revoked,withdrawn.Snapshot!.State);
@@ -331,6 +337,8 @@ internal static class SocialContextualConversationOwnershipPostgresChecks
         await fixture.Sql(fixture.MigrationConnection,$"""
             GRANT EXECUTE ON FUNCTION {attemptFunction} TO "{fixture.ReaderRole}";
             """);
+        Assert.False(await repository.CheckServerAttemptMetadataAsync(pending));
+        Assert.False(await repository.FenceServerAttemptMetadataAsync(pending));
         await using (var revokedTx=await db.Database.BeginTransactionAsync())
         {
             Assert.NotNull(await canonical.ResolveAsync(db,reference.Operation,reference.Purpose,default));
