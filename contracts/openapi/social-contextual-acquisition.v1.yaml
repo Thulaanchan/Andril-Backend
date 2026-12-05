@@ -80,6 +80,34 @@ paths:
                   error: {type: string, enum: [no_selected_context]}
         '409': {description: Context status unavailable}
         '503': {description: Authority unavailable}
+    post:
+      operationId: reconcileInterruptedSocialContextualConsent
+      description: Explicit recovery of the original committed request and its existing evidence for the current selected scope. No new interaction, decision, grant or generation. If an offer already exists, returns its canonical status; does not refresh it.
+      security: [{bearerAuth: []}]
+      responses:
+        '200':
+          description: Canonical selected scope and status, with notice only for awaiting consent.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [outcome, state, revision, conversationId, operationId, sessionEpoch, moduleEpoch, noticeRevision, recommendationDescription, currentConversationUseDescription]
+                properties:
+                  outcome: {type: string, enum: [Status, Expired, Revoked]}
+                  state: {type: string, enum: [AwaitingConsent, GrantedUnused, Declined, Expired, Revoked]}
+                  revision: {type: string, format: uuid, nullable: true}
+                  conversationId: {type: string, format: uuid}
+                  operationId: {type: string, format: uuid}
+                  sessionEpoch: {type: string, format: uuid}
+                  moduleEpoch: {type: string, format: uuid}
+                  noticeRevision: {type: string, nullable: true}
+                  recommendationDescription: {type: string, nullable: true}
+                  currentConversationUseDescription: {type: string, nullable: true}
+        '401': {description: Authentication required}
+        '403': {description: Denied}
+        '404': {description: No selected scope for current session and epoch}
+        '409': {description: Context status unavailable}
+        '503': {description: Authority unavailable}
   /api/v1/social/ai/contextual/consent/decision:
     post:
       operationId: decideSocialContextualConsent
