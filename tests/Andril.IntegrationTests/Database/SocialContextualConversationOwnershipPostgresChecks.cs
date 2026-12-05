@@ -30,7 +30,18 @@ internal static class SocialContextualConversationOwnershipPostgresChecks
             await social.Database.MigrateAsync();
         await using (var runtime = new SocialRuntimeDbContext(new DbContextOptionsBuilder<SocialRuntimeDbContext>()
             .UseNpgsql(fixture.MigrationConnection).Options))
+        {
             await runtime.Database.MigrateAsync();
+            const string signature = "andril_social_ai.complete_self_mock_result(uuid,uuid,uuid,uuid,uuid,uuid,uuid,uuid,bytea)";
+            var migrations = runtime.Database.GetMigrations().ToArray();
+            Assert.Equal("20261206100000_SocialMockResultAuthority", migrations[^1]);
+            var migrator = runtime.GetService<IMigrator>();
+            Assert.True(await runtime.Database.SqlQuery<bool>($"SELECT to_regprocedure({signature}) IS NOT NULL AS \"Value\"").SingleAsync());
+            await migrator.MigrateAsync(migrations[^2]);
+            Assert.False(await runtime.Database.SqlQuery<bool>($"SELECT to_regprocedure({signature}) IS NOT NULL AS \"Value\"").SingleAsync());
+            await migrator.MigrateAsync();
+            Assert.True(await runtime.Database.SqlQuery<bool>($"SELECT to_regprocedure({signature}) IS NOT NULL AS \"Value\"").SingleAsync());
+        }
 
         var profileA = Guid.NewGuid();
         var profileB = Guid.NewGuid();
