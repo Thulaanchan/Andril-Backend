@@ -53,6 +53,15 @@ public sealed record AiConsentSystemResult(AiConsentSystemInvalidation Event, Ai
 /// </summary>
 public interface IAiContextualConsentRepository
 {
+    /// <summary>Issue the first consent offer for an independently recorded explicit user request
+    /// and selected, existing self-scoped operation. Resolve epochs and write the offer/journal
+    /// in the same transaction. Never create a conversation, grant, attempt or interaction event
+    /// from client assertions. An exact replay can reconcile only an awaiting offer.</summary>
+    Task<AiConsentResult> IssueOfferForVerifiedRequestAsync(AiOperationReference operation,
+        AiConsentPurpose purpose, Guid requestId, Guid explicitRequestEvidenceId,
+        CancellationToken cancellationToken = default) =>
+        Task.FromResult(new AiConsentResult(AiConsentOutcome.Denied));
+
     /// <summary>Recover an existing, still-live consent reference from server state.
     /// Never creates a conversation, operation, evidence or grant. The caller's operation is a
     /// lookup selector; the repository must reauthorize its exact scope and current epochs in

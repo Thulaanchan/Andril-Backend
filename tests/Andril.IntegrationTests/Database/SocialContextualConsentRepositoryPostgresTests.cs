@@ -57,13 +57,30 @@ public sealed class SocialContextualConsentRepositoryPostgresTests
         Assert.Null(await fixture.Repository.RecoverExistingReferenceAsync(first.Operation, first.Purpose));
         var second = await fixture.AddOperationAsync(first.Operation.ConversationId);
         Assert.Equal(AiConsentOutcome.Suppressed, (await fixture.ApplyAsync(new AiConsentOfferRequest(second, Guid.NewGuid()))).Outcome);
+        var issueRequestId = Guid.NewGuid();
+        Assert.Equal(AiConsentOutcome.Suppressed, (await fixture.Repository.IssueOfferForVerifiedRequestAsync(
+            second.Operation, second.Purpose, issueRequestId, Guid.NewGuid())).Outcome);
+        Assert.Null(await fixture.Repository.RecoverExistingReferenceAsync(second.Operation, second.Purpose));
         var evidence = await fixture.RecordEventAsync(second, "new", null, null);
-        var confirmedRequest = await fixture.ApplyAsync(new AiConsentOfferRequest(second, Guid.NewGuid(), evidence));
+        var confirmedRequest = await fixture.Repository.IssueOfferForVerifiedRequestAsync(
+            second.Operation, second.Purpose, issueRequestId, evidence);
+        Assert.Equal(AiConsentOutcome.Offered, confirmedRequest.Outcome);
         Assert.Equal(AiConsentState.AwaitingConsent, confirmedRequest.Snapshot!.State);
+        Assert.Equal(second, confirmedRequest.Snapshot.Reference);
+        var replay = await fixture.Repository.IssueOfferForVerifiedRequestAsync(
+            second.Operation, second.Purpose, issueRequestId, evidence);
+        Assert.Equal(AiConsentOutcome.AlreadyRecorded, replay.Outcome);
+        Assert.Equal(confirmedRequest.Snapshot, replay.Snapshot);
+        Assert.Equal(AiConsentOutcome.Conflict, (await fixture.Repository.IssueOfferForVerifiedRequestAsync(
+            second.Operation, second.Purpose, issueRequestId, Guid.NewGuid())).Outcome);
 
         var decision = await fixture.RecordDecisionAsync(second, confirmedRequest.Snapshot.Revision, AiConsentDecision.Allow);
         var grant = await fixture.ApplyAsync(decision);
         Assert.Equal(AiConsentOutcome.DecisionRecorded, grant.Outcome);
+        var afterDecision = await fixture.Repository.IssueOfferForVerifiedRequestAsync(
+            second.Operation, second.Purpose, issueRequestId, evidence);
+        Assert.Equal(AiConsentOutcome.Conflict, afterDecision.Outcome);
+        Assert.Null(afterDecision.Snapshot);
         var attempt = await fixture.IssueAttemptAsync(second);
         await using var db = fixture.Open();
         await db.Database.ExecuteSqlInterpolatedAsync($"""
