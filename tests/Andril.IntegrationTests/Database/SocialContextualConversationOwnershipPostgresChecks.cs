@@ -30,7 +30,7 @@ internal static class SocialContextualConversationOwnershipPostgresChecks
             await social.Database.MigrateAsync();
         await using (var runtime = new SocialRuntimeDbContext(new DbContextOptionsBuilder<SocialRuntimeDbContext>()
             .UseNpgsql(fixture.MigrationConnection).Options))
-            await runtime.GetService<IMigrator>().MigrateAsync("20261205130000_SocialStartedMetadataWithdrawal");
+            await runtime.GetService<IMigrator>().MigrateAsync("20261205140000_SocialSessionEventInvalidation");
 
         var profileA = Guid.NewGuid();
         var profileB = Guid.NewGuid();
@@ -364,15 +364,63 @@ internal static class SocialContextualConversationOwnershipPostgresChecks
             WHERE account_id=@p0 AND module='social';
             COMMIT;
             """,fixture.AccountA,fixture.SubjectA);
+        var finalRequest=Guid.NewGuid();
+        Guid finalEvidence;
         await using (var tx = await db.Database.BeginTransactionAsync())
         {
             Assert.Null(await owner.ReadScopeAsync(db,reference,default));
             reference = Assert.IsType<Andril.AI.Policies.AiConsentReference>(
-                await owner.CreateAsync(db,a,fixture.SessionA,Guid.NewGuid()));
+                await owner.CreateAsync(db,a,fixture.SessionA,finalRequest));
+            finalEvidence=(await owner.RecordInteractionAsync(db,reference,finalRequest,
+                SocialConsentInteractionKind.ExplicitRequest,null))!.Value;
             await tx.CommitAsync();
         }
+        var finalOffer=await repository.IssueOfferForVerifiedRequestAsync(reference.Operation,reference.Purpose,
+            finalRequest,finalEvidence);
+        Assert.Equal(AiConsentOutcome.Offered,finalOffer.Outcome);
+        var finalAllow=Guid.NewGuid();
+        Guid finalAllowEvidence;
+        await using (var tx=await db.Database.BeginTransactionAsync())
+        {
+            finalAllowEvidence=(await owner.RecordInteractionAsync(db,reference,finalAllow,
+                SocialConsentInteractionKind.Allow,finalOffer.Snapshot!.Revision))!.Value;
+            await tx.CommitAsync();
+        }
+        var finalGrant=await repository.ApplyAsync(new AiConsentDecisionRequest(reference,finalAllow,
+            finalOffer.Snapshot!.Revision,AiConsentDecision.Allow,finalAllowEvidence),finalOffer.Lifecycle!);
+        Assert.Equal(AiConsentState.GrantedUnused,finalGrant.Snapshot!.State);
+        await fixture.Sql(fixture.MigrationConnection,$"""
+            GRANT EXECUTE ON FUNCTION {attemptFunction} TO "{fixture.ReaderRole}";
+            """);
+        var finalPending=Assert.IsType<AiConsentPendingReference>(
+            await repository.IssueServerAttemptMetadataAsync(reference,finalGrant.Snapshot.Revision));
+        await fixture.Sql(fixture.MigrationConnection,$"""
+            REVOKE EXECUTE ON FUNCTION {attemptFunction} FROM "{fixture.ReaderRole}";
+            """);
+
+        // The actual M2 writer is used by the HTTP fixture for B's logout.
+        // It must not change A's started metadata.
         await SocialContextualAcquisitionHttpChecks.RunAsync(fixture,a,b);
-        Assert.Equal(2L,await fixture.SessionEvent(fixture.A,"revoke",1));
+        await using var inspection=new SocialDbContext(new DbContextOptionsBuilder<SocialDbContext>()
+            .UseNpgsql(fixture.MigrationConnection).Options);
+        async Task<int> State()=>await inspection.Database.SqlQuery<int>($"""
+            SELECT state AS "Value" FROM andril_social_ai.consents WHERE operation_id={reference.Operation.OperationId}
+            """).SingleAsync();
+        async Task<int> Invalidations()=>await inspection.Database.SqlQuery<int>($"""
+            SELECT count(*)::integer AS "Value" FROM andril_social_ai.consent_invalidations
+            WHERE operation_id={reference.Operation.OperationId} AND reason=2
+            """).SingleAsync();
+        Assert.Equal(3,await State());
+        Assert.Equal(0,await Invalidations());
+        var sessionEvent=Guid.NewGuid();
+        Assert.Equal(2L,await fixture.SessionEvent(fixture.A,"invalidate",1,sessionEvent));
+        Assert.Equal(6,await State());
+        Assert.Equal(1,await Invalidations());
+        Assert.Equal(2L,await fixture.SessionEvent(fixture.A,"invalidate",1,sessionEvent));
+        Assert.Equal(1,await Invalidations());
+        Assert.Equal(AiConsentOutcome.Denied,(await repository.CheckPendingAsync(finalPending,finalGrant.Lifecycle!)).Outcome);
+        Assert.Equal(AiConsentOutcome.Denied,(await repository.ClaimExecutionAsync(finalPending)).Outcome);
+        Assert.Null(await repository.IssueServerAttemptMetadataAsync(reference,finalGrant.Snapshot.Revision));
         await using (var tx = await db.Database.BeginTransactionAsync())
         {
             Assert.Null(await owner.ReadScopeAsync(db,reference,default));
