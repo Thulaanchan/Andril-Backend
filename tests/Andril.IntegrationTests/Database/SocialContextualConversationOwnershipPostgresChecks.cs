@@ -406,6 +406,22 @@ internal static class SocialContextualConversationOwnershipPostgresChecks
             REVOKE EXECUTE ON FUNCTION {attemptFunction} FROM "{fixture.ReaderRole}";
             """);
 
+        // A deterministic in-process provider substitute: no network, content
+        // storage, provider grant or production dispatch. Hold its response until
+        // the real session authority has invalidated the pending operation.
+        await fixture.Sql(fixture.MigrationConnection,$"""
+            GRANT EXECUTE ON FUNCTION {attemptFunction} TO "{fixture.ReaderRole}";
+            """);
+        Assert.True(await repository.CheckServerAttemptMetadataAsync(finalPending));
+        var mockResponse = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        async Task<string?> DeliverMockAsync()
+        {
+            if (!await repository.CheckServerAttemptMetadataAsync(finalPending)) return null;
+            var response = await mockResponse.Task;
+            return await repository.CheckServerAttemptMetadataAsync(finalPending) ? response : null;
+        }
+        var delivery = DeliverMockAsync();
+
         // The actual M2 writer is used by the HTTP fixture for B's logout.
         // It must not change A's started metadata.
         await SocialContextualAcquisitionHttpChecks.RunAsync(fixture,a,b);
@@ -420,10 +436,18 @@ internal static class SocialContextualConversationOwnershipPostgresChecks
             """).SingleAsync();
         Assert.Equal(3,await State());
         Assert.Equal(0,await Invalidations());
+        Assert.True(await repository.CheckServerAttemptMetadataAsync(finalPending));
         var sessionEvent=Guid.NewGuid();
         Assert.Equal(2L,await fixture.SessionEvent(fixture.A,"invalidate",1,sessionEvent));
         Assert.Equal(6,await State());
         Assert.Equal(1,await Invalidations());
+        mockResponse.SetResult("fixture-only recommendation");
+        Assert.Null(await delivery);
+        Assert.False(await repository.CheckServerAttemptMetadataAsync(finalPending));
+        Assert.False(await repository.FenceServerAttemptMetadataAsync(finalPending));
+        await fixture.Sql(fixture.MigrationConnection,$"""
+            REVOKE EXECUTE ON FUNCTION {attemptFunction} FROM "{fixture.ReaderRole}";
+            """);
         Assert.Equal(2L,await fixture.SessionEvent(fixture.A,"invalidate",1,sessionEvent));
         Assert.Equal(1,await Invalidations());
         Assert.Equal(AiConsentOutcome.Denied,(await repository.CheckPendingAsync(finalPending,finalGrant.Lifecycle!)).Outcome);
