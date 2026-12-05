@@ -167,6 +167,31 @@ public sealed class PostgresSocialContextualConsentRepository(DbContextOptions<S
 
     private sealed record AttemptMetadata(Guid AttemptId, Guid ConsentRevision);
 
+    /// <summary>One-shot mock result authorization through the restricted
+    /// self-context function. A duplicate, revoked or stale attempt is denied.</summary>
+    public Task<bool> CompleteServerMockResultAsync(AiConsentPendingReference pending,
+        byte[] digest, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!functionOnlySelfContext || pending is null ||
+            !AiContextualConsentPolicy.ValidReference(pending.Reference) ||
+            pending.AttemptId == Guid.Empty || pending.ConsentRevision == Guid.Empty ||
+            digest is not { Length: 32 })
+            return Task.FromResult(false);
+        var reference = pending.Reference;
+        return RunAsync(reference.Operation, false, async (db, ct) =>
+        {
+            if (await ResolveAsync(db, reference, ct) is null) return false;
+            var actor = reference.Operation.Actor;
+            return await db.Database.SqlQuery<bool>($"""
+                SELECT andril_social_ai.complete_self_mock_result({actor.UserId},{actor.ModuleProfileId},
+                    {reference.Operation.ConversationId},{reference.Operation.OperationId},
+                    {reference.SessionEpoch},{reference.ModuleEpoch},{pending.ConsentRevision},
+                    {pending.AttemptId},{digest}) AS "Value"
+                """).SingleAsync(ct);
+        }, cancellationToken);
+    }
+
     public Task<AiConsentLifecycle?> ReadLifecycleAsync(AiOperationReference operation, CancellationToken cancellationToken = default) =>
         RunAsync<AiConsentLifecycle?>(operation, null, async (db, ct) =>
         {
