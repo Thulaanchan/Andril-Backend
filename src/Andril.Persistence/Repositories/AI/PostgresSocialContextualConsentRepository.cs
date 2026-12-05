@@ -13,6 +13,39 @@ namespace Andril.Persistence.Repositories.AI;
 public sealed class PostgresSocialContextualConsentRepository(DbContextOptions<SocialDbContext> options,
     ISocialConsentTransactionAuthority authority) : IAiContextualConsentRepository
 {
+    public Task<AiConsentResult> IssueOfferForVerifiedRequestAsync(AiOperationReference operation,
+        AiConsentPurpose purpose, Guid requestId, Guid explicitRequestEvidenceId,
+        CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!AiContextualConsentPolicy.ValidPurpose(purpose) || requestId == Guid.Empty ||
+            explicitRequestEvidenceId == Guid.Empty) return Denied(cancellationToken);
+        return RunAsync(operation, new AiConsentResult(AiConsentOutcome.Denied), async (db, ct) =>
+        {
+            var evidence = await authority.ResolveAsync(db, operation, purpose, ct);
+            if (evidence?.Lifecycle.Operation != operation || evidence.ApprovedNotice is null)
+                return new AiConsentResult(AiConsentOutcome.Denied);
+            var lifecycle = evidence.Lifecycle with { NowUtc = await UtcAsync(db, ct) };
+            var reference = new AiConsentReference(operation, purpose, lifecycle.SessionEpoch, lifecycle.ModuleEpoch);
+            if (!AiContextualConsentPolicy.ValidLifecycle(reference, lifecycle) ||
+                !await CurrentModuleEpochAsync(db, operation.Actor, reference.ModuleEpoch, ct))
+                return new AiConsentResult(AiConsentOutcome.Denied);
+
+            // The canonical offer transaction independently checks the explicit request
+            // evidence before a new row is inserted and journals the exact event ID.
+            // Existing request digests reconcile an exact replay without refreshing it.
+            var result = await ApplyCoreAsync(db,
+                new AiConsentOfferRequest(reference, requestId, explicitRequestEvidenceId), ct);
+            if (result.Outcome is AiConsentOutcome.Offered or AiConsentOutcome.AlreadyRecorded)
+            {
+                // A replay after a decision may not re-present an offer or expose a grant.
+                if (result.Snapshot?.State != AiConsentState.AwaitingConsent)
+                    return new AiConsentResult(AiConsentOutcome.Conflict);
+            }
+            return result;
+        }, cancellationToken);
+    }
+
     public Task<AiConsentReference?> RecoverExistingReferenceAsync(AiOperationReference operation, AiConsentPurpose purpose,
         CancellationToken cancellationToken = default)
     {
