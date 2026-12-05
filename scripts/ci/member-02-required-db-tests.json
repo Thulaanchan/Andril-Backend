@@ -143,7 +143,8 @@
     "Andril.IntegrationTests.Database.FinancialAuthorityPostgresTests.MissingAuthoritiesExpiredRecordsAndDatabaseFailureNeverFabricateBalances",
     "Andril.IntegrationTests.Database.FinancialAuthorityPostgresTests.PrivilegedOrWriterCapableRuntimeConnectionsAreRejected",
     "Andril.IntegrationTests.Database.FinancialAuthorityPostgresTests.ProviderRevocationCommittedDuringAwaitIsObservedBeforeResponseRelease",
-    "Andril.IntegrationTests.Database.FinancialAuthorityPostgresTests.WritersRequireSeparateCapabilitiesAndKeepAuditAtomic"
+    "Andril.IntegrationTests.Database.FinancialAuthorityPostgresTests.WritersRequireSeparateCapabilitiesAndKeepAuditAtomic",
+    "Andril.IntegrationTests.Database.SocialContextualLocalSessionFencePostgresTests.LocalSessionFenceBindsOwnedSessionAndBlocksRevocationUntilConsentTransactionEnds"
   ],
   "offlineOnlySkips": [
     "Andril.IntegrationTests.Communication.Calls.LiveKitSandboxTests.D12ActualSandboxRoomTokensInspectionAndCleanup",
