@@ -13,6 +13,40 @@ namespace Andril.Persistence.Repositories.AI;
 public sealed class PostgresSocialContextualConsentRepository(DbContextOptions<SocialDbContext> options,
     ISocialConsentTransactionAuthority authority) : IAiContextualConsentRepository
 {
+    public Task<AiConsentReference?> RecoverExistingReferenceAsync(AiOperationReference operation, AiConsentPurpose purpose,
+        CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!AiContextualConsentPolicy.ValidPurpose(purpose)) return Task.FromResult<AiConsentReference?>(null);
+        return RunAsync<AiConsentReference?>(operation, null, async (db, ct) =>
+        {
+            var evidence = await authority.ResolveAsync(db, operation, purpose, ct);
+            if (evidence?.Lifecycle.Operation != operation || evidence.ApprovedNotice is not { } notice)
+                return null;
+
+            // Epochs come only from freshly resolved, transaction-bound server evidence.
+            var lifecycle = evidence.Lifecycle with { NowUtc = await UtcAsync(db, ct) };
+            var reference = new AiConsentReference(operation, purpose, lifecycle.SessionEpoch, lifecycle.ModuleEpoch);
+            if (!AiContextualConsentPolicy.ValidLifecycle(reference, lifecycle) ||
+                !await CurrentModuleEpochAsync(db, operation.Actor, reference.ModuleEpoch, ct))
+                return null;
+
+            var stored = await ReadStoredAsync(db, reference, ct);
+            if (stored is null || stored.NoticeRevision != notice.Revision ||
+                stored.State is not (AiConsentState.AwaitingConsent or AiConsentState.GrantedUnused or AiConsentState.Started) ||
+                !AiContextualConsentPolicy.CurrentSnapshot(stored.Snapshot(reference, notice), reference, lifecycle))
+                return null;
+
+            if (stored.State == AiConsentState.GrantedUnused &&
+                !AiContextualConsentPolicy.CanStart(stored.Snapshot(reference, notice), reference, lifecycle))
+                return null;
+
+            // No mutation, consent refresh, attempt ID or content disclosure. Later actions
+            // must independently reauthorize the recovered reference under the same fences.
+            return reference;
+        }, cancellationToken);
+    }
+
     public Task<AiConsentLifecycle?> ReadLifecycleAsync(AiOperationReference operation, CancellationToken cancellationToken = default) =>
         RunAsync<AiConsentLifecycle?>(operation, null, async (db, ct) =>
         {

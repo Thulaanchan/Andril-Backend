@@ -53,6 +53,13 @@ public sealed record AiConsentSystemResult(AiConsentSystemInvalidation Event, Ai
 /// </summary>
 public interface IAiContextualConsentRepository
 {
+    /// <summary>Recover an existing, still-live consent reference from server state.
+    /// Never creates a conversation, operation, evidence or grant. The caller's operation is a
+    /// lookup selector; the repository must reauthorize its exact scope and current epochs in
+    /// one transaction. No provider dispatch or public acquisition route is implied.</summary>
+    Task<AiConsentReference?> RecoverExistingReferenceAsync(AiOperationReference operation, AiConsentPurpose purpose,
+        CancellationToken cancellationToken = default) => Task.FromResult<AiConsentReference?>(null);
+
     Task<AiConsentLifecycle?> ReadLifecycleAsync(AiOperationReference operation, CancellationToken cancellationToken = default);
     Task<AiConsentResult> ApplyAsync(AiConsentRequest request, AiConsentLifecycle lifecycle, CancellationToken cancellationToken = default);
     Task<AiConsentResult> ReadStatusAsync(AiConsentReference reference, AiConsentLifecycle lifecycle, CancellationToken cancellationToken = default);
