@@ -138,7 +138,7 @@ public partial class SocialStartedMetadataWithdrawal : Migration
             consent_revision:=stored.revision;
             offered_at:=stored.offered_at_utc;
             granted_at:=stored.granted_at_utc;
-/*attempt_projection*/
+            /*attempt_projection*/
             RETURN NEXT;
         END $fn$;
         """.Replace("/*withdrawal_states*/", fenceStarted ? "1,2,3,4" : "1,2,4")
