@@ -54,7 +54,8 @@ public static class SocialContextualAiRuntimeExtensions
                 sp.GetRequiredService<ICurrentUser>(), sp.GetRequiredService<IOnboardingIdentity>(),
                 sp.GetRequiredService<IHttpContextAccessor>(), sp.GetService<TimeProvider>() ?? TimeProvider.System,
                 sp.GetService<IProviderCurrentSessionReader>()));
-            services.TryAddScoped<PostgresSocialContextualConversationOwnership>();
+            services.TryAddScoped<PostgresSocialContextualConversationOwnership>(sp => new(
+                sp.GetRequiredService<ICurrentUser>(), sp.GetRequiredService<SocialContextualSessionAuthority>()));
             services.TryAddScoped<ISocialConsentEvidenceSource>(sp =>
                 sp.GetRequiredService<PostgresSocialContextualConversationOwnership>());
         }
