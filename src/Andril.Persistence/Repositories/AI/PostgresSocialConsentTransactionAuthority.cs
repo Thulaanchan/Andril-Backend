@@ -15,7 +15,8 @@ namespace Andril.Persistence.Repositories.AI;
 /// </summary>
 public sealed class PostgresSocialConsentTransactionAuthority(
     ICurrentUser currentUser,
-    Func<Guid?>? readSessionEpoch = null)
+    Func<Guid?>? readSessionEpoch = null,
+    ISocialConsentRuntimeEvidence? runtimeEvidence = null)
     : ISocialConsentTransactionAuthority
 {
     public const string DefaultPurposeId = "social-contextual-recommendation";
@@ -38,7 +39,9 @@ public sealed class PostgresSocialConsentTransactionAuthority(
         ArgumentNullException.ThrowIfNull(operation);
         token.ThrowIfCancellationRequested();
 
-        if (!currentUser.IsAuthenticated || currentUser.UserId is not Guid subject || subject == Guid.Empty)
+        // A JWT claim and Social membership are not conversation or interaction authority.
+        if (runtimeEvidence is null || database.Database.CurrentTransaction is null ||
+            !currentUser.IsAuthenticated || currentUser.UserId is not Guid subject || subject == Guid.Empty)
             return null;
 
         if (!TryReadSessionEpoch(out var sessionEpoch))
@@ -74,6 +77,9 @@ public sealed class PostgresSocialConsentTransactionAuthority(
         }
 
         var eligible = row.IsAdult && row.IsOptedIn && row.IsActive && !row.IsRestricted && row.IsOwnerActive;
+        if (!eligible || !await runtimeEvidence.VerifyLiveScopeAsync(database, operation,
+                sessionEpoch, moduleEpoch, token))
+            return null;
         var now = await database.Database.SqlQuery<DateTimeOffset>($"""
             SELECT clock_timestamp() AS "Value"
             """).SingleAsync(token);
@@ -106,7 +112,9 @@ public sealed class PostgresSocialConsentTransactionAuthority(
                evidence.Lifecycle.EligibilityVerified &&
                evidence.Lifecycle.SessionActive &&
                evidence.Lifecycle.ModuleEpoch == request.Reference.ModuleEpoch &&
-               evidence.Lifecycle.SessionEpoch == request.Reference.SessionEpoch;
+               evidence.Lifecycle.SessionEpoch == request.Reference.SessionEpoch &&
+               runtimeEvidence is not null &&
+               await runtimeEvidence.VerifyExplicitRequestAsync(database, request, token);
     }
 
     public async Task<bool> VerifyDecisionAsync(
@@ -124,7 +132,9 @@ public sealed class PostgresSocialConsentTransactionAuthority(
                evidence.Lifecycle.EligibilityVerified &&
                evidence.Lifecycle.SessionActive &&
                evidence.Lifecycle.ModuleEpoch == request.Reference.ModuleEpoch &&
-               evidence.Lifecycle.SessionEpoch == request.Reference.SessionEpoch;
+               evidence.Lifecycle.SessionEpoch == request.Reference.SessionEpoch &&
+               runtimeEvidence is not null &&
+               await runtimeEvidence.VerifyDecisionAsync(database, request, token);
     }
 
     public Task<bool> TryAdmitAttemptAsync(
@@ -145,7 +155,10 @@ public sealed class PostgresSocialConsentTransactionAuthority(
         CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        return Task.FromResult(reference is not null && attemptId != Guid.Empty);
+        return runtimeEvidence is not null && database.Database.CurrentTransaction is not null &&
+               reference is not null && attemptId != Guid.Empty
+            ? runtimeEvidence.FencePendingAsync(database, reference, attemptId, token)
+            : Task.FromResult(false);
     }
 
     public async Task<bool> VerifySystemEventAsync(
@@ -155,11 +168,12 @@ public sealed class PostgresSocialConsentTransactionAuthority(
     {
         ArgumentNullException.ThrowIfNull(database);
         ArgumentNullException.ThrowIfNull(evidence);
-        if (evidence.EventId == Guid.Empty)
+        if (runtimeEvidence is null || database.Database.CurrentTransaction is null ||
+            evidence.EventId == Guid.Empty)
             return false;
 
-        var resolved = await ResolveAsync(database, evidence.Reference.Operation, evidence.Reference.Purpose, token);
-        return resolved is not null;
+        // System invalidation must verify the event independently of an end-user session.
+        return await runtimeEvidence.VerifySystemEventAsync(database, evidence, token);
     }
 
     private bool TryReadSessionEpoch(out Guid sessionEpoch)
