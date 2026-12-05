@@ -43,14 +43,15 @@ public interface IAdminProviderSessionValidator
 
 internal sealed class BridgeAdminProviderSessionValidator(
     TimeProvider clock,
-    IProviderCurrentSessionReader? sessionReader = null) : IAdminProviderSessionValidator
+    IProviderCurrentSessionReader? sessionReader = null,
+    Func<Guid, Guid, CancellationToken, Task<bool>>? ownerSessionActive = null) : IAdminProviderSessionValidator
 {
     public async Task<bool> IsCurrentSessionActiveAsync(
         Guid subject,
         Guid sessionId,
         CancellationToken cancellationToken)
     {
-        if (sessionReader is null)
+        if (sessionReader is null || ownerSessionActive is null)
             return false;
 
         try
@@ -61,7 +62,8 @@ internal sealed class BridgeAdminProviderSessionValidator(
                 session.Subject == subject &&
                 session.Session == sessionId &&
                 !string.IsNullOrWhiteSpace(session.Checkpoint) &&
-                (session.ValidUntil is not { } until || until > now);
+                (session.ValidUntil is not { } until || until > now) &&
+                await ownerSessionActive(subject, sessionId, cancellationToken);
         }
         catch (FinancialContractException)
         {
