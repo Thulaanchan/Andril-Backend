@@ -61,8 +61,11 @@ public static class SocialContextualAiRuntimeExtensions
         }
         services.AddHostedService<SocialContextualAiPrivilegeCheck>();
 
-        Andril.API.Integrations.AI.AiProviderReadinessInspector.AddVerifiedAiProviderHttpClient(services, configuration);
-        if (Andril.API.Integrations.AI.AiProviderReadinessInspector.Inspect(configuration).Configured)
+        // Self-context has no approved provider admission or content disclosure path.
+        // Keep external transport unavailable even if a shared AI key is configured.
+        if (!selfContext)
+            Andril.API.Integrations.AI.AiProviderReadinessInspector.AddVerifiedAiProviderHttpClient(services, configuration);
+        if (!selfContext && Andril.API.Integrations.AI.AiProviderReadinessInspector.Inspect(configuration).Configured)
         {
             services.TryAddScoped<IAiProviderDispatchBoundary, Andril.API.Integrations.AI.OpenAiResponsesDispatchBoundary>();
             services.TryAddScoped<IAiContextualRecommendationGenerator, Andril.API.Integrations.AI.OpenAiSocialContextualRecommendationGenerator>();
