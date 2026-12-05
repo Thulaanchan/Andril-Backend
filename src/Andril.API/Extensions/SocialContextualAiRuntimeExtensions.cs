@@ -565,6 +565,9 @@ public static class SocialContextualAiRuntimeExtensions
                             'andril_social_ai.operate_self_consent(uuid,uuid,uuid,uuid,uuid,uuid,text,uuid,uuid,uuid)'
                         ]) f(signature)
                         WHERE NOT coalesce(has_function_privilege(to_regprocedure(f.signature),'EXECUTE'),false))
+                    AND NOT coalesce(has_function_privilege(
+                        to_regprocedure('andril_social_ai.operate_self_attempt_metadata(uuid,uuid,uuid,uuid,uuid,uuid,text,uuid,uuid)'),
+                        'EXECUTE'),false)
                     AS "Value"
                     """).SingleAsync(cancellationToken);
                 await tx.RollbackAsync(cancellationToken);
