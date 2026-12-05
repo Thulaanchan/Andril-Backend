@@ -222,10 +222,7 @@ internal static class SocialContextualAcquisitionHttpChecks
             conversationId=conversation,operationId=finalOperation,
             offerRevision=finalOffer.GetProperty("revision").GetGuid(),noticeRevision=notice,action="allow"},"b"),HttpStatusCode.OK);
         Assert.Equal("GrantedUnused",finalGrant.GetProperty("state").GetString());
-        await database.Sql(database.AdminConnection,"""
-            UPDATE qa_provider.sessions SET valid_until=clock_timestamp()-interval '1 second'
-            WHERE subject_id=@p0 AND session_id=@p1
-            """,database.SubjectB,database.SessionB);
+        bindings.SessionBExpired=true;
         using(var expired=await Post("/mock/evaluate",
             new {conversationId=conversation,operationId=finalOperation},"b"))
             Assert.Contains(expired.StatusCode,new[]{HttpStatusCode.Forbidden,HttpStatusCode.Conflict});
@@ -359,7 +356,10 @@ internal static class SocialContextualAcquisitionHttpChecks
         await app.StopAsync();
     }
 
-    private sealed record Bindings(FinancialAuthorityDatabase Database,AiAuthorizedActor ActorA,AiAuthorizedActor ActorB);
+    private sealed record Bindings(FinancialAuthorityDatabase Database,AiAuthorizedActor ActorA,AiAuthorizedActor ActorB)
+    {
+        internal bool SessionBExpired { get; set; }
+    }
     private sealed class FixtureAuthentication(IOptionsMonitor<AuthenticationSchemeOptions> options,ILoggerFactory logger,
         UrlEncoder encoder,Bindings bindings):AuthenticationHandler<AuthenticationSchemeOptions>(options,logger,encoder)
     {
@@ -409,7 +409,9 @@ internal static class SocialContextualAcquisitionHttpChecks
             var valid=(subject==bindings.Database.SubjectA && session==bindings.Database.SessionA) ||
                 (subject==bindings.Database.SubjectB && session==bindings.Database.SessionB);
             return Task.FromResult(new ProviderCurrentSession(subject,session,valid,
-                DateTimeOffset.UtcNow.AddMinutes(3),"fixture-http"));
+                subject==bindings.Database.SubjectB && bindings.SessionBExpired
+                    ? DateTimeOffset.UtcNow.AddMinutes(-1)
+                    : DateTimeOffset.UtcNow.AddMinutes(3),"fixture-http"));
         }
     }
 }
