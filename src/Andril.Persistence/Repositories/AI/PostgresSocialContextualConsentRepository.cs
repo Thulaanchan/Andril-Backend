@@ -11,7 +11,7 @@ namespace Andril.Persistence.Repositories.AI;
 
 /// <summary>Durable Social consent and revocation. Dispatch and the live authority remain separate dependencies.</summary>
 public sealed class PostgresSocialContextualConsentRepository(DbContextOptions<SocialDbContext> options,
-    ISocialConsentTransactionAuthority authority) : IAiContextualConsentRepository
+    ISocialConsentTransactionAuthority authority, bool functionOnlySelfContext = false) : IAiContextualConsentRepository
 {
     public Task<AiConsentResult> IssueOfferForVerifiedRequestAsync(AiOperationReference operation,
         AiConsentPurpose purpose, Guid requestId, Guid explicitRequestEvidenceId,
@@ -64,6 +64,13 @@ public sealed class PostgresSocialContextualConsentRepository(DbContextOptions<S
                 !await CurrentModuleEpochAsync(db, operation.Actor, reference.ModuleEpoch, ct))
                 return null;
 
+            if (functionOnlySelfContext)
+            {
+                var recovered = await ExecuteRestrictedAsync(db, reference, evidence, "peek", null, null, null, ct);
+                return recovered.Outcome == AiConsentOutcome.Status &&
+                    recovered.Snapshot is { State: AiConsentState.AwaitingConsent or AiConsentState.GrantedUnused }
+                    ? reference : null;
+            }
             var stored = await ReadStoredAsync(db, reference, ct);
             if (stored is null || stored.NoticeRevision != notice.Revision ||
                 stored.State is not (AiConsentState.AwaitingConsent or AiConsentState.GrantedUnused or AiConsentState.Started) ||
@@ -124,6 +131,7 @@ public sealed class PostgresSocialContextualConsentRepository(DbContextOptions<S
     // Domain-separated internal keys cannot authorize a call: current authority and exact row binding are mandatory.
     private Task<AiConsentResult> ExecutionAsync(AiConsentPendingReference pending, string? resultDigest, bool claim, bool disclose, CancellationToken token)
     {
+        if (functionOnlySelfContext) return Denied(token);
         if (pending is null || !AiContextualConsentPolicy.ValidReference(pending.Reference) ||
             pending.AttemptId == Guid.Empty || pending.ConsentRevision == Guid.Empty ||
             (!claim && (resultDigest is null || resultDigest.Length != 64 || !resultDigest.All(Uri.IsHexDigit))))
@@ -177,6 +185,7 @@ public sealed class PostgresSocialContextualConsentRepository(DbContextOptions<S
     {
         ArgumentNullException.ThrowIfNull(evidence);
         var denied = new AiConsentSystemResult(evidence, AiConsentSystemOutcome.Denied);
+        if (functionOnlySelfContext) return Task.FromResult(denied);
         if (!AiContextualConsentPolicy.ValidReference(evidence.Reference) || evidence.EventId == Guid.Empty
             || evidence.Reason == AiConsentRevocationReason.Unknown || !Enum.IsDefined(evidence.Reason))
         {
@@ -213,6 +222,19 @@ public sealed class PostgresSocialContextualConsentRepository(DbContextOptions<S
         var reference = request.Reference;
         var evidence = await ResolveAsync(db, reference, ct);
         if (evidence is null) return new(AiConsentOutcome.Denied);
+        if (functionOnlySelfContext)
+        {
+            var (action, offer, interaction) = request switch
+            {
+                AiConsentOfferRequest value => ("offer", (Guid?)null, value.ExplicitNewUserRequestEvidenceId),
+                AiConsentDecisionRequest value when AiContextualConsentPolicy.ValidDecision(value.Decision) =>
+                    (value.Decision == AiConsentDecision.Allow ? "allow" : "not_now", (Guid?)value.OfferRevision, (Guid?)value.DecisionEvidenceId),
+                AiConsentWithdrawalRequest => ("withdraw", (Guid?)null, (Guid?)null),
+                _ => ("", (Guid?)null, (Guid?)null)
+            };
+            if (action.Length == 0) return new(AiConsentOutcome.Denied);
+            return await ExecuteRestrictedAsync(db, reference, evidence, action, request.RequestId, offer, interaction, ct);
+        }
         var stored = await ReadStoredAsync(db, reference, ct);
         if (stored is not null && stored.NoticeRevision != evidence.ApprovedNotice!.Revision) return new(AiConsentOutcome.Denied);
         if (stored?.State == AiConsentState.Revoked) return new(AiConsentOutcome.Revoked);
@@ -322,6 +344,10 @@ public sealed class PostgresSocialContextualConsentRepository(DbContextOptions<S
         {
             var evidence = await ResolveAsync(db, reference, ct);
             if (evidence is null) return new(AiConsentOutcome.Denied);
+            if (functionOnlySelfContext)
+                return pending is null
+                    ? await ExecuteRestrictedAsync(db, reference, evidence, "status", null, null, null, ct)
+                    : new(AiConsentOutcome.Denied);
             var stored = await ReadStoredAsync(db, reference, ct);
             if (stored is null || stored.NoticeRevision != evidence.ApprovedNotice!.Revision) return new(AiConsentOutcome.Denied);
             if (stored.State == AiConsentState.Revoked) return new(AiConsentOutcome.Revoked);
@@ -339,6 +365,7 @@ public sealed class PostgresSocialContextualConsentRepository(DbContextOptions<S
         bool requireContinuation,
         CancellationToken token)
     {
+        if (functionOnlySelfContext) return Denied(token);
         ArgumentNullException.ThrowIfNull(pending);
         ArgumentNullException.ThrowIfNull(lifecycle);
         if (!AiContextualConsentPolicy.ValidReference(pending.Reference) ||
@@ -477,6 +504,44 @@ public sealed class PostgresSocialContextualConsentRepository(DbContextOptions<S
         ct.ThrowIfCancellationRequested();
         return Task.FromResult(new AiConsentResult(AiConsentOutcome.Denied));
     }
+
+
+    private static async Task<AiConsentResult> ExecuteRestrictedAsync(SocialDbContext db, AiConsentReference reference,
+        SocialConsentAuthorityEvidence evidence, string action, Guid? request, Guid? offer, Guid? interaction, CancellationToken ct)
+    {
+        var actor = reference.Operation.Actor;
+        var row = await db.Database.SqlQuery<RestrictedResult>($"""
+            SELECT outcome AS "Outcome", consent_state AS "State", consent_revision AS "Revision",
+                offered_at AS "OfferedAt", granted_at AS "GrantedAt", started_at AS "StartedAt", attempt AS "AttemptId"
+            FROM andril_social_ai.operate_self_consent({actor.UserId}, {actor.ModuleProfileId},
+                {reference.Operation.ConversationId}, {reference.Operation.OperationId}, {reference.SessionEpoch},
+                {reference.ModuleEpoch}, {action}, {request}, {offer}, {interaction})
+            """).SingleAsync(ct);
+        if (!Enum.TryParse<AiConsentOutcome>(row.Outcome, out var outcome) || !Enum.IsDefined(outcome))
+            throw new InvalidOperationException("Invalid restricted consent result.");
+        if (outcome is AiConsentOutcome.Denied or AiConsentOutcome.Suppressed or AiConsentOutcome.Expired
+            or AiConsentOutcome.Revoked or AiConsentOutcome.Conflict or AiConsentOutcome.CompletedWithdrawalPolicyPending)
+        {
+            if (row.State is not null || row.Revision is not null || row.OfferedAt is not null ||
+                row.GrantedAt is not null || row.StartedAt is not null || row.AttemptId is not null)
+                throw new InvalidOperationException("Invalid restricted denial.");
+            return new(outcome);
+        }
+        if (outcome is not (AiConsentOutcome.Offered or AiConsentOutcome.Status or AiConsentOutcome.DecisionRecorded
+            or AiConsentOutcome.Withdrawn or AiConsentOutcome.AlreadyRecorded) ||
+            row.State is not int state || row.Revision is not Guid revision || row.OfferedAt is not DateTimeOffset offered ||
+            row.StartedAt is not null || row.AttemptId is not null)
+            throw new InvalidOperationException("Invalid restricted consent snapshot.");
+        var snapshot = new AiConsentSnapshot(reference, evidence.ApprovedNotice!, (AiConsentState)state,
+            revision, offered, row.GrantedAt);
+        var lifecycle = evidence.Lifecycle with { NowUtc = await UtcAsync(db, ct) };
+        if (!AiContextualConsentPolicy.CurrentSnapshot(snapshot, reference, lifecycle))
+            throw new InvalidOperationException("Invalid restricted consent lifecycle.");
+        return new(outcome, snapshot, lifecycle, request);
+    }
+
+    private sealed record RestrictedResult(string Outcome, int? State, Guid? Revision, DateTimeOffset? OfferedAt,
+        DateTimeOffset? GrantedAt, DateTimeOffset? StartedAt, Guid? AttemptId);
 
     private sealed record StoredConsent(string NoticeRevision, AiConsentState State, Guid Revision, DateTimeOffset OfferedAtUtc,
         DateTimeOffset? GrantedAtUtc, DateTimeOffset? StartedAtUtc, Guid? AttemptId)
