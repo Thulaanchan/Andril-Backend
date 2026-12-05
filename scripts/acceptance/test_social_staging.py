@@ -45,6 +45,28 @@ class TestProbe(unittest.TestCase):
             with self.subTest(size=len(body)), self.assertRaises(probe.Failure):
                 probe.Client('https://stage.example', 'a', 'b', Opener(200, body)).call('read', '/context/recover')
 
+    def test_complete_flow_and_duplicate_denials(self):
+        ids = [str(__import__('uuid').uuid4()) for _ in range(7)]
+        offer = dict(conversationId=ids[0], operationId=ids[1], revision=ids[2],
+                     sessionEpoch=ids[3], moduleEpoch=ids[4],
+                     noticeRevision='social-contextual-ai-notice-v1', state='AwaitingConsent', outcome='Offered')
+        next_offer = {**offer, 'operationId': ids[5]}
+        last_offer = {**offer, 'operationId': ids[6]}
+        results = [{}, offer, {**offer, 'outcome': 'AlreadyRecorded'}, offer, {},
+                   {'state': 'Declined'}, next_offer, {'state': 'GrantedUnused'}, {},
+                   {'kind': 'mock', 'content': '[MOCK] Social AI test response. synthetic'}, {},
+                   last_offer, {'state': 'GrantedUnused'}, {'outcome': 'Withdrawn', 'state': 'Revoked'},
+                   {'state': 'Revoked'}, {}]
+        class Scripted(probe.Client):
+            def call(self, name, path, payload=None, identity='owner', expected=(200,)):
+                self.steps.append((name, path, identity, expected))
+                return results.pop(0)
+        client = Scripted('https://stage.example', 'a', 'b')
+        client.run()
+        self.assertEqual(results, [])
+        self.assertIn(('foreign mock denied', '/mock/evaluate', 'foreign', (403, 409)), client.steps)
+        self.assertIn(('withdrawn mock denied', '/mock/evaluate', 'owner', (403, 409)), client.steps)
+
     def test_refuses_redirects(self):
         self.assertIsNone(probe.NoRedirect().redirect_request(None, None, 302, '', {}, 'https://other.example'))
 
