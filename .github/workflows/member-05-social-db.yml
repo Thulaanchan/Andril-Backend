@@ -49,4 +49,6 @@ jobs:
           binding="$(docker port "$container" 5432/tcp)"
           [[ "$binding" =~ ^127\.0\.0\.1:[0-9]+$ ]]
           export ANDRIL_M2_TEST_POSTGRES="Host=127.0.0.1;Port=${binding##*:};Database=postgres;Username=postgres;Password=$password;Pooling=false;Include Error Detail=false"
+          # Provision the restricted Accounts role in this disposable CI container.
+          docker exec "$container" psql -X -U postgres -d postgres -v ON_ERROR_STOP=1 -c 'CREATE ROLE andril_accounts_runtime LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS;' >/dev/null
           pwsh -NoProfile -File scripts/ci/run-member-05-social-db.ps1 -ResultsDirectory "$RUNNER_TEMP/member-05-social-db"

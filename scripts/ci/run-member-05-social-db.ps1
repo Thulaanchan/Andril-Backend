@@ -8,30 +8,6 @@ if ([string]::IsNullOrWhiteSpace($env:ANDRIL_M2_TEST_POSTGRES)) {
     throw 'The Member-05 acceptance gate requires ANDRIL_M2_TEST_POSTGRES for an isolated loopback PostgreSQL instance.'
 }
 
-# The Actions job creates a dedicated disposable PostgreSQL container. The
-# Accounts migration references a fixed restricted role before any fixture
-# databases exist. Never provision roles on a caller-supplied local server.
-if ($env:GITHUB_ACTIONS -ceq 'true') {
-    if ($env:GITHUB_RUN_ID -cnotmatch '^[0-9]+$' -or $env:GITHUB_RUN_ATTEMPT -cnotmatch '^[0-9]+$') {
-        throw 'Unexpected disposable job identity.'
-    }
-    $ciContainer = "andril-social-$($env:GITHUB_RUN_ID)-$($env:GITHUB_RUN_ATTEMPT)"
-    $ciSettings = [System.Data.Common.DbConnectionStringBuilder]::new()
-    $ciSettings.ConnectionString = $env:ANDRIL_M2_TEST_POSTGRES
-    $ciBinding = & docker port $ciContainer '5432/tcp' 2>&1
-    if ($LASTEXITCODE -ne 0 -or $ciBinding -is [array] -or
-        "$ciBinding" -cnotmatch '^127\.0\.0\.1:[0-9]+$' -or
-        $ciSettings['Host'] -cne '127.0.0.1' -or $ciSettings['Database'] -cne 'postgres' -or
-        $ciSettings['Username'] -cne 'postgres' -or "$ciBinding" -cne "127.0.0.1:$($ciSettings['Port'])") {
-        throw 'Unexpected disposable PostgreSQL target.'
-    }
-    # LOGIN is intentionally passwordless (no password-based login is possible).
-    # No membership, table privilege or elevated capability is granted here.
-    "CREATE ROLE andril_accounts_runtime LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS;" |
-        & docker exec -i $ciContainer psql -X -U postgres -d postgres -v ON_ERROR_STOP=1
-    if ($LASTEXITCODE -ne 0) { throw 'Disposable Accounts role provisioning failed.' }
-}
-
 $repository = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../..')).Path
 $project = Join-Path $repository 'tests/Andril.IntegrationTests/Andril.IntegrationTests.csproj'
 $socialManifest = Join-Path $PSScriptRoot 'member-05-social-required-db-tests.txt'

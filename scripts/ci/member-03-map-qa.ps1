@@ -206,9 +206,39 @@ function Verify-InventoryAndM2([object] $Inventory) {
 
     $m2File = Join-Path $repo $sharedInventoryPath
     $currentM2 = Get-Content -LiteralPath $m2File -Raw | ConvertFrom-Json
-    if ($currentM2.requiredM2.Count -ne 146 -or @($currentM2.requiredM2 | Sort-Object -Unique).Count -ne 146) {
-        throw "M2 required identity count ($($currentM2.requiredM2.Count)) differs from the 143 baseline plus three approved authority regressions."
+    # Reconcile the exact B02 inventory delta against the previously accepted 146 identities.
+    $b02InventoryBaseline = 'c5ea6660d030f1ccf97afbb7e58807cd2d7f230a'
+    & git merge-base --is-ancestor $b02InventoryBaseline HEAD
+    if ($LASTEXITCODE -ne 0) { throw 'The B02 inventory baseline is not in the checkout history.' }
+    $b02BaselineRaw = @(& git show "${b02InventoryBaseline}:$sharedInventoryPath")
+    if ($LASTEXITCODE -ne 0) { throw 'Could not read the B02 baseline M2 inventory.' }
+    $b02BaselineM2 = ($b02BaselineRaw -join "`n") | ConvertFrom-Json
+    $b02BaselineIds = [string[]] $b02BaselineM2.requiredM2
+    $renamedPolicyOld = 'Andril.IntegrationTests.Database.AccountPolicyPersistenceTests.ConstraintsRejectInvalidRows_AndRlsHasNoPublicPolicy'
+    $renamedPolicyNew = 'Andril.IntegrationTests.Database.AccountPolicyPersistenceTests.ConstraintsRejectInvalidRows_AndRlsHasRestrictiveRuntimeGuard'
+    $b02Additions = [string[]] @(
+        'Andril.IntegrationTests.Database.AccountsRuntimeGrantPostgresTests.HostedEightIdPrefix_UpgradeFailureRollsBackAndRetryClosesBroadPolicy',
+        'Andril.IntegrationTests.Database.AccountsRuntimeGrantPostgresTests.RestrictedRuntime_RequiresIndependentBackendAndTransactionBoundGrant',
+        'Andril.IntegrationTests.Database.WorkstreamBRestrictedRolePostgresTests.CanonicalEntitlements_FailedInstallRollsBackAndPartialStateBlocksRetry',
+        'Andril.IntegrationTests.Database.WorkstreamBRestrictedRolePostgresTests.Messaging_MIG_B05_FreshRestrictedOwnerDeployment',
+        'Andril.IntegrationTests.Database.WorkstreamBRestrictedRolePostgresTests.Messaging_MIG_B05_UpgradeFromInitialRestrictedOwner',
+        'Andril.IntegrationTests.Database.WorkstreamBRestrictedRolePostgresTests.Messaging_MIG_B06_RestrictedOperationGrantsDenyForgedAndPooledCallers'
+    )
+    if ($b02BaselineIds.Count -ne 146 -or @($b02BaselineIds | Sort-Object -Unique).Count -ne 146 -or
+        $renamedPolicyOld -cnotin $b02BaselineIds -or $renamedPolicyNew -cin $b02BaselineIds -or
+        @($b02Additions | Where-Object { $_ -cin $b02BaselineIds }).Count -ne 0) {
+        throw 'The B02 baseline M2 identity inventory is invalid.'
     }
+    $expectedB02Required = @($b02BaselineIds | ForEach-Object {
+        if ($_ -ceq $renamedPolicyOld) { $renamedPolicyNew } else { $_ }
+    }) + $b02Additions
+    if ($currentM2.requiredM2.Count -ne 152 -or @($currentM2.requiredM2 | Sort-Object -Unique).Count -ne 152 -or
+        $expectedB02Required.Count -ne 152 -or @($expectedB02Required | Sort-Object -Unique).Count -ne 152 -or
+        @($expectedB02Required | Where-Object { $_ -cnotin $currentM2.requiredM2 }).Count -ne 0 -or
+        @($currentM2.requiredM2 | Where-Object { $_ -cnotin $expectedB02Required }).Count -ne 0) {
+        throw 'M2 required identity inventory differs from the B02 baseline, policy-test rename and six added regressions.'
+    }
+    Add-Summary 'M2_B02_REQUIRED_IDENTITIES=152; BASELINE=146; RENAMES=1; ADDITIONS=6; EXACT_IDENTITIES_VERIFIED=True'
     & git merge-base --is-ancestor $inventoryTrigger HEAD
     if ($LASTEXITCODE -ne 0) { throw 'The approved inventory trigger is not in the checkout history.' }
     $triggerRaw = @(& git show "${inventoryTrigger}:$sharedInventoryPath")
@@ -219,7 +249,11 @@ function Verify-InventoryAndM2([object] $Inventory) {
     $expectedCurrentSkips = $expectedR03Skips + $eligibilityIdentity + 'Andril.IntegrationTests.Database.GalleryPersistenceTests.TrustedRead_UsesScopedPostgresRowsAndReauthorizesContinuation' + 'Andril.IntegrationTests.Database.GalleryPersistenceTests.MetadataHttp_PostgresScopesDetailAndTraversesProtectedContinuation' + 'Andril.IntegrationTests.Database.GalleryPersistenceTests.PrivateDeliveryHttp_PostgresAdmitsOnlyOwnedLivePrivateBinding' + 'Andril.IntegrationTests.Database.GalleryPersistenceTests.LogicalDelete_PostgresPreservesCoverAndRollsBackOnRevocation' + 'Andril.IntegrationTests.Database.GalleryPersistenceTests.UploadStore_PostgresUpgradePreservesLegacyAndRollbackDropsReceipts' + 'Andril.IntegrationTests.Database.GalleryPersistenceTests.UploadStore_PostgresScopesConcurrentReservationAndCompletion' + 'Andril.IntegrationTests.Database.GalleryPersistenceTests.UploadStore_PostgresRollsBackOnRevokeAndReplaysAfterLostCommitReply' + 'Andril.IntegrationTests.Database.GalleryPersistenceTests.RecoveryEvidence_PostgresRequiresOwnedPrivateTombstoneAndExactCompletedGeneration'
     $renamedGiftOld = 'Andril.IntegrationTests.Database.Phase04FinancialPostgresTests.AllThreeModuleGiftsCreditOneHundredPercentWithPrivateHistoryAndPendingNotification'
     $renamedGiftNew = 'Andril.IntegrationTests.Database.Phase04FinancialPostgresTests.AllThreeModuleGiftsDebitSenderWithoutTransferableRecipientCreditAndPreservePrivateHistoryAndPendingNotification'
-    $expectedBaselineRequired = @($triggerM2.requiredM2 | ForEach-Object { if ($_ -ceq $renamedGiftOld) { $renamedGiftNew } else { $_ } })
+    $expectedBaselineRequired = @($triggerM2.requiredM2 | ForEach-Object {
+        if ($_ -ceq $renamedGiftOld) { $renamedGiftNew }
+        elseif ($_ -ceq $renamedPolicyOld) { $renamedPolicyNew }
+        else { $_ }
+    })
     if (@($expectedBaselineRequired | Where-Object { $_ -cnotin $currentM2.requiredM2 }).Count -ne 0 -or
         @($expectedCurrentSkips | Where-Object { $_ -cnotin $currentM2.offlineOnlySkips }).Count -ne 0) {
         throw 'The checkout omitted required baseline M2 identities or approved M3 offline skip identities.'
