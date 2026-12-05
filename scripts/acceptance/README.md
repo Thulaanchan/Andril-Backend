@@ -1,0 +1,9 @@
+# Social isolated HTTP probe
+
+`social_staging.py` exercises real Social self-context HTTP endpoints using two **synthetic, pre-provisioned** accounts. It mutates their Social consent state. An operator must independently verify that the HTTPS origin, database and accounts are isolated and authorized before running; matching the two URL settings is a guard against an accidental target mismatch, not proof of isolation. Do not use production accounts or enable mock flags in production.
+
+First use the canonical M2 deployment executor and accepted manifest to verify migrations and restricted runtime privileges for the exact target. This probe does not perform database migration or certify migration history, role grants, TLS endpoint identity beyond standard certificate verification, logout, expired sessions, device behavior, or release acceptance. Its zero exit status means only the listed HTTP assertions passed.
+
+Provide `ANDRIL_STAGING_API_URL` and `ANDRIL_ISOLATED_TARGET` as the same exact HTTPS origin, and provide distinct bearer tokens in `ANDRIL_STAGING_OWNER_TOKEN` and `ANDRIL_STAGING_FOREIGN_TOKEN` through the established secure process. Never place tokens in shell history, command arguments, source control or CI output. The owner must be eligible for Social self-context and the foreign user must be a separate account. Run `python3 scripts/acceptance/social_staging.py` in a controlled environment. It prints check names and status codes, never response bodies or tokens; it rejects redirects and fails on malformed or unexpected responses. Authentication errors, existing state, disabled mock support or unavailable authority fail the run. It does not create users, sessions, migrations, or grants.
+
+Local checks: `python3 -m unittest discover -s scripts/acceptance -p 'test_*.py' -v`.
