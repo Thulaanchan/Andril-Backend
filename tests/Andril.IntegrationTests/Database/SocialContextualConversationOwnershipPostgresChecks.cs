@@ -261,20 +261,42 @@ internal static class SocialContextualConversationOwnershipPostgresChecks
             // No live attempt is left behind; canonical withdrawal is tested below.
             await tx.RollbackAsync();
         }
-        // Age only the disposable fixture row, in a rolled-back privileged
-        // transaction, to exercise the original-grant deadline without waiting.
+        // Age the disposable row using the migration owner only for fixture
+        // setup. Verify expiry through the actual restricted authenticated login.
         await using (var agedDb=new SocialDbContext(new DbContextOptionsBuilder<SocialDbContext>()
             .UseNpgsql(fixture.MigrationConnection).Options))
-        await using (var agedTx=await agedDb.Database.BeginTransactionAsync())
         {
-            Assert.NotNull(await canonical.ResolveAsync(agedDb,reference.Operation,reference.Purpose,default));
-            Assert.Equal(1,await agedDb.Database.ExecuteSqlInterpolatedAsync($"""
-                UPDATE andril_social_ai.consents SET offered_at_utc=clock_timestamp()-interval '7 minutes',
-                    granted_at_utc=clock_timestamp()-interval '5 minutes'
-                WHERE operation_id={reference.Operation.OperationId}
-                """));
-            Assert.Null(await Attempt(agedDb,reference,"issue",grant.Snapshot.Revision,null));
-            await agedTx.RollbackAsync();
+            ConsentTimes original;
+            await using (var setup=await agedDb.Database.BeginTransactionAsync())
+            {
+                original=await agedDb.Database.SqlQuery<ConsentTimes>($"""
+                    SELECT offered_at_utc AS "OfferedAt",granted_at_utc AS "GrantedAt"
+                    FROM andril_social_ai.consents WHERE operation_id={reference.Operation.OperationId}
+                    """).SingleAsync();
+                Assert.Equal(1,await agedDb.Database.ExecuteSqlInterpolatedAsync($"""
+                    UPDATE andril_social_ai.consents SET offered_at_utc=clock_timestamp()-interval '7 minutes',
+                        granted_at_utc=clock_timestamp()-interval '5 minutes'
+                    WHERE operation_id={reference.Operation.OperationId}
+                    """));
+                await setup.CommitAsync();
+            }
+            try
+            {
+                await using var expiryTx=await db.Database.BeginTransactionAsync();
+                Assert.NotNull(await canonical.ResolveAsync(db,reference.Operation,reference.Purpose,default));
+                Assert.Null(await Attempt(db,reference,"issue",grant.Snapshot.Revision,null));
+                await expiryTx.RollbackAsync();
+            }
+            finally
+            {
+                await using var restore=await agedDb.Database.BeginTransactionAsync();
+                Assert.Equal(1,await agedDb.Database.ExecuteSqlInterpolatedAsync($"""
+                    UPDATE andril_social_ai.consents SET offered_at_utc={original.OfferedAt},
+                        granted_at_utc={original.GrantedAt}
+                    WHERE operation_id={reference.Operation.OperationId}
+                    """));
+                await restore.CommitAsync();
+            }
         }
         await fixture.Sql(fixture.MigrationConnection,$"""
             REVOKE EXECUTE ON FUNCTION {attemptFunction} FROM "{fixture.ReaderRole}";
@@ -324,6 +346,8 @@ internal static class SocialContextualConversationOwnershipPostgresChecks
             await tx.RollbackAsync();
         }
     }
+
+    private sealed record ConsentTimes(DateTimeOffset OfferedAt,DateTimeOffset GrantedAt);
 
     private sealed record AttemptMetadata(Guid AttemptId,Guid ConsentRevision);
 
