@@ -54,7 +54,7 @@ jobs:
           if ($code -ne 0) { throw 'Offline migration verification failed.' }
           $summary = @($inventory | Where-Object { $_ -match '^Tracks: 20; migration IDs: [0-9]+$' })
           if ($summary.Count -ne 1) { throw 'Missing compiled migration inventory.' }
-          $expected = if ($summary[0] -ceq 'Tracks: 20; migration IDs: 96') { 0 } else { 1 }
+          $expected = if ($summary[0] -ceq 'Tracks: 20; migration IDs: 98') { 0 } else { 1 }
           & dotnet run --project $project --configuration Release --no-build --no-launch-profile -- --verify-hosted-inventory
           if ($LASTEXITCODE -ne $expected) { throw 'Hosted inventory diagnostic did not enforce accepted baseline.' }
           exit 0
