@@ -269,6 +269,61 @@ internal static class SocialContextualAcquisitionHttpChecks
         }
     }
 
+    // Test-host-only HTTP adapter. No production route or runtime privilege is added.
+    internal static async Task RunMockDeliveryAsync(FinancialAuthorityDatabase database,
+        AiAuthorizedActor actorA, AiAuthorizedActor actorB, Func<Task<bool>> check,
+        Func<Task> invalidate)
+    {
+        var builder=WebApplication.CreateBuilder();
+        builder.WebHost.UseTestServer();
+        builder.Services.AddSingleton(new Bindings(database,actorA,actorB));
+        builder.Services.AddAuthentication("C02Fixture")
+            .AddScheme<AuthenticationSchemeOptions,FixtureAuthentication>("C02Fixture",_=>{});
+        builder.Services.AddAuthorization();
+        var entered=new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var response=new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var app=builder.Build();
+        app.UseAuthentication();
+        app.UseAuthorization();
+        app.MapPost("/fixture/contextual/evaluate",async (HttpContext context) =>
+        {
+            context.Response.Headers.CacheControl="no-store";
+            if(context.User.FindFirst("sub")?.Value!=database.SubjectA.ToString("D") ||
+                context.User.FindFirst("session_id")?.Value!=database.SessionA.ToString("D") ||
+                !await check()) return Results.StatusCode(403);
+            entered.TrySetResult(true);
+            var content=await response.Task.WaitAsync(context.RequestAborted);
+            if(!await check()) return Results.Ok(new {delivered=false,suppressed=true});
+            return Results.Ok(new {delivered=true,suppressed=false,content});
+        }).RequireAuthorization();
+        await app.StartAsync();
+        using var client=app.GetTestClient();
+        async Task<HttpResponseMessage> Evaluate(string? actor)
+        {
+            using var request=new HttpRequestMessage(HttpMethod.Post,"/fixture/contextual/evaluate");
+            if(actor is not null) request.Headers.Authorization=new AuthenticationHeaderValue("Bearer","fixture-"+actor);
+            return await client.SendAsync(request);
+        }
+        using(var anonymous=await Evaluate(null)) Assert.Equal(HttpStatusCode.Unauthorized,anonymous.StatusCode);
+        using(var foreign=await Evaluate("b")) Assert.Equal(HttpStatusCode.Forbidden,foreign.StatusCode);
+        var pending=Evaluate("a");
+        try
+        {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(15));
+            await invalidate();
+        }
+        finally { response.TrySetResult("fixture-only recommendation"); }
+        using var result=await pending;
+        Assert.Equal(HttpStatusCode.OK,result.StatusCode);
+        Assert.True(result.Headers.CacheControl?.NoStore==true);
+        using var json=JsonDocument.Parse(await result.Content.ReadAsStringAsync());
+        Assert.False(json.RootElement.GetProperty("delivered").GetBoolean());
+        Assert.True(json.RootElement.GetProperty("suppressed").GetBoolean());
+        Assert.False(json.RootElement.TryGetProperty("content",out _));
+        using(var replay=await Evaluate("a")) Assert.Equal(HttpStatusCode.Forbidden,replay.StatusCode);
+        await app.StopAsync();
+    }
+
     private sealed record Bindings(FinancialAuthorityDatabase Database,AiAuthorizedActor ActorA,AiAuthorizedActor ActorB);
     private sealed class FixtureAuthentication(IOptionsMonitor<AuthenticationSchemeOptions> options,ILoggerFactory logger,
         UrlEncoder encoder,Bindings bindings):AuthenticationHandler<AuthenticationSchemeOptions>(options,logger,encoder)
