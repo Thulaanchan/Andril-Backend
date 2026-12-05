@@ -129,6 +129,7 @@ public sealed class SocialContextualLocalSessionFencePostgresTests
         Assert.False(await authority.VerifyAsync(db, fixture.AccountA, fixture.SessionA));
         Assert.Equal(calls, provider.Calls);
         await revoked.RollbackAsync();
+        await SocialContextualConversationOwnershipPostgresChecks.RunAsync();
     }
 
     private sealed class ConfirmedIdentity(Guid subject) : IOnboardingIdentity
