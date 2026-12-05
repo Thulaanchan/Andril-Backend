@@ -30,7 +30,7 @@ internal static class SocialContextualConversationOwnershipPostgresChecks
             await social.Database.MigrateAsync();
         await using (var runtime = new SocialRuntimeDbContext(new DbContextOptionsBuilder<SocialRuntimeDbContext>()
             .UseNpgsql(fixture.MigrationConnection).Options))
-            await runtime.GetService<IMigrator>().MigrateAsync("20261205110000_SocialInterruptedAcquisitionRecovery");
+            await runtime.GetService<IMigrator>().MigrateAsync("20261205120000_SocialAttemptMetadataAuthority");
 
         var profileA = Guid.NewGuid();
         var profileB = Guid.NewGuid();
@@ -228,6 +228,45 @@ internal static class SocialContextualConversationOwnershipPostgresChecks
         Assert.Equal(AiConsentState.GrantedUnused,grant.Snapshot!.State);
         Assert.Equal(AiConsentOutcome.Denied,(await repository.ApplyAsync(new AiConsentStartRequest(reference,
             Guid.NewGuid(),grant.Snapshot.Revision,Guid.NewGuid()),grant.Lifecycle!)).Outcome);
+        // The deployed consent-only runtime cannot execute the internal attempt
+        // candidate. Temporarily grant only this function in the disposable fixture.
+        const string attemptFunction="andril_social_ai.operate_self_attempt_metadata(uuid,uuid,uuid,uuid,uuid,uuid,text,uuid,uuid)";
+        Assert.False(await db.Database.SqlQuery<bool>($"""
+            SELECT has_function_privilege(current_user,{attemptFunction},'EXECUTE') AS "Value"
+            """).SingleAsync());
+        await fixture.Sql(fixture.MigrationConnection,$"""
+            GRANT EXECUTE ON FUNCTION {attemptFunction} TO "{fixture.ReaderRole}";
+            """);
+        await using (var tx=await db.Database.BeginTransactionAsync())
+        {
+            Assert.NotNull(await canonical.ResolveAsync(db,reference.Operation,reference.Purpose,default));
+            var grantRevision=grant.Snapshot.Revision;
+            Assert.Null(await Attempt(db,reference,"issue",Guid.NewGuid(),null));
+            Assert.Null(await Attempt(db,reference,"issue",grantRevision,Guid.NewGuid()));
+            Assert.Null(await Attempt(db,reference with {ModuleEpoch=Guid.NewGuid()},"issue",grantRevision,null));
+            Assert.Null(await Attempt(db,reference with {Operation=reference.Operation with {Actor=b}},"issue",grantRevision,null));
+            var issued=Assert.IsType<AttemptMetadata>(await Attempt(db,reference,"issue",grantRevision,null));
+            Assert.NotEqual(Guid.Empty,issued.AttemptId);
+            Assert.NotEqual(grantRevision,issued.ConsentRevision);
+            Assert.Null(await Attempt(db,reference,"issue",grantRevision,null));
+            Assert.Null(await Attempt(db,reference,"issue",issued.ConsentRevision,null));
+            Assert.Null(await Attempt(db,reference,"check",grantRevision,issued.AttemptId));
+            Assert.Null(await Attempt(db,reference,"check",issued.ConsentRevision,Guid.NewGuid()));
+            Assert.Equal(issued,await Attempt(db,reference,"check",issued.ConsentRevision,issued.AttemptId));
+            var fenced=Assert.IsType<AttemptMetadata>(await Attempt(db,reference,"fence",issued.ConsentRevision,issued.AttemptId));
+            Assert.Equal(issued.AttemptId,fenced.AttemptId);
+            Assert.NotEqual(issued.ConsentRevision,fenced.ConsentRevision);
+            Assert.Null(await Attempt(db,reference,"check",issued.ConsentRevision,issued.AttemptId));
+            Assert.Null(await Attempt(db,reference,"issue",fenced.ConsentRevision,null));
+            // No live attempt is left behind; canonical withdrawal is tested below.
+            await tx.RollbackAsync();
+        }
+        await fixture.Sql(fixture.MigrationConnection,$"""
+            REVOKE EXECUTE ON FUNCTION {attemptFunction} FROM "{fixture.ReaderRole}";
+            """);
+        Assert.False(await db.Database.SqlQuery<bool>($"""
+            SELECT has_function_privilege(current_user,{attemptFunction},'EXECUTE') AS "Value"
+            """).SingleAsync());
         var withdrawn = await repository.ApplyAsync(new AiConsentWithdrawalRequest(reference,Guid.NewGuid()),grant.Lifecycle!);
         Assert.Equal(AiConsentOutcome.Withdrawn,withdrawn.Outcome);
         Assert.Equal(AiConsentOutcome.Revoked,(await repository.ReadStatusAsync(reference,grant.Lifecycle!)).Outcome);
@@ -270,6 +309,18 @@ internal static class SocialContextualConversationOwnershipPostgresChecks
             await tx.RollbackAsync();
         }
     }
+
+    private sealed record AttemptMetadata(Guid AttemptId,Guid ConsentRevision);
+
+    private static Task<AttemptMetadata?> Attempt(SocialDbContext db,AiConsentReference reference,
+        string action,Guid revision,Guid? attempt) =>
+        db.Database.SqlQuery<AttemptMetadata>($"""
+            SELECT attempt_id AS "AttemptId",consent_revision AS "ConsentRevision"
+            FROM andril_social_ai.operate_self_attempt_metadata(
+                {reference.Operation.Actor.UserId},{reference.Operation.Actor.ModuleProfileId},
+                {reference.Operation.ConversationId},{reference.Operation.OperationId},
+                {reference.SessionEpoch},{reference.ModuleEpoch},{action},{revision},{attempt})
+            """).SingleOrDefaultAsync();
 
     private static PostgresSocialContextualConversationOwnership Authority(Guid subject,Guid session, out SocialContextualSessionAuthority sessions)
     {
