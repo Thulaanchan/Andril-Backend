@@ -25,7 +25,7 @@ try
         Console.WriteLine("Local deployment input gate verified: 20 tracks / 92 IDs.");
         return 0;
     }
-    if (args is ["--verify-offline"])
+    if (args is ["--verify-offline"] or ["--verify-hosted-inventory"])
     {
         var result = DatabaseDeploymentPlan.VerifyAllTracksOffline();
         var total = 0;
@@ -39,6 +39,11 @@ try
         Console.WriteLine($"Tracks: {result.TrackCount}; migration IDs: {total}");
         foreach (var failure in result.FailedTracks)
             Console.Error.WriteLine(failure);
+        if (args[0] == "--verify-hosted-inventory" && (result.TrackCount != 20 || total != 96))
+        {
+            Console.Error.WriteLine("Compiled inventory differs from the accepted hosted baseline (20 tracks / 96 IDs). No database connection opened.");
+            return 1;
+        }
         return result.AllClean ? 0 : 1;
     }
 
