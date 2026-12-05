@@ -33,6 +33,16 @@ CREATE ROLE andril_accounts_grant_issuer LOGIN NOSUPERUSER NOCREATEDB NOCREATERO
     NOINHERIT NOBYPASSRLS;
 \password andril_accounts_grant_issuer
 
+-- Use only the reviewed owner for schema/object ACLs. Preserve prior SET access.
+SELECT current_user AS acl_admin, pg_has_role(current_user, 'andril_accounts_migrator', 'SET') AS acl_had_set \gset
+\if :acl_had_set
+\else
+DO $owner_access$ BEGIN
+ IF EXISTS(SELECT 1 FROM pg_auth_members WHERE roleid='andril_accounts_migrator'::regrole AND member=current_user::regrole AND grantor=current_user::regrole) THEN RAISE EXCEPTION 'Existing self-granted membership requires reviewed reconciliation'; END IF;
+ EXECUTE format('GRANT andril_accounts_migrator TO %I WITH ADMIN FALSE, INHERIT FALSE, SET TRUE',current_user);
+END $owner_access$;
+\endif
+SET LOCAL ROLE andril_accounts_migrator;
 REVOKE ALL ON SCHEMA andril_identity FROM PUBLIC;
 REVOKE ALL ON TABLE andril_identity.runtime_operation_grants
     FROM PUBLIC, andril_accounts_runtime, andril_accounts_grant_issuer;
@@ -47,6 +57,13 @@ GRANT EXECUTE ON FUNCTION andril_identity.issue_runtime_operation_grant(uuid,tex
 GRANT EXECUTE ON FUNCTION andril_identity.runtime_grant_matches(uuid,text),
     andril_identity.runtime_account_grant_matches(uuid,text)
     TO andril_accounts_runtime;
+RESET ROLE;
+\if :acl_had_set
+\else
+DO $owner_release$ BEGIN
+ EXECUTE format('REVOKE andril_accounts_migrator FROM %I GRANTED BY %I',current_user,current_user);
+END $owner_release$;
+\endif
 DO $target$ BEGIN
     EXECUTE format('GRANT CONNECT ON DATABASE %I TO andril_accounts_grant_issuer',
                    current_database());

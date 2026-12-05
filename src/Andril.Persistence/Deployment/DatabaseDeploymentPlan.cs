@@ -77,6 +77,21 @@ public static class DatabaseDeploymentPlan
             cs => new NotificationsDbContext(new DbContextOptionsBuilder<NotificationsDbContext>().UseNpgsql(cs, o => o.MigrationsHistoryTable("__EFMigrationsHistory_Notifications", "andril_notifications")).Options))
     ];
 
+    // The dedicated login has SET-only memberships. Each non-pooled connection
+    // starts under a fixed owner; no mutable session role leaks across tracks.
+    private static string TrackConnection(string connectionString, MigrationTrack track)
+    {
+        var settings = new NpgsqlConnectionStringBuilder(connectionString);
+        var login = (settings.Username ?? string.Empty).Split('.')[0];
+        if (login != "andril_deployment_migrator") return connectionString;
+        if (!string.IsNullOrEmpty(settings.Options))
+            throw new InvalidOperationException("Deployment owner selection rejects caller options.");
+        settings.Pooling = false;
+        settings.Options = track.Order == 1
+            ? "-c role=andril_accounts_migrator"
+            : "-c role=andril_application_owner";
+        return settings.ConnectionString;
+    }
     public static OfflineVerificationResult VerifyAllTracksOffline()
     {
         const string offlineConnection = "Host=127.0.0.1;Database=andril_offline_check;Username=unused;Password=unused";
@@ -140,7 +155,7 @@ public static class DatabaseDeploymentPlan
             if (track.ContextType == typeof(GroupsDbContext)
                 && !string.IsNullOrWhiteSpace(installCanonicalEntitlementsSql))
             {
-                await using var conn = new NpgsqlConnection(connectionString);
+                await using var conn = new NpgsqlConnection(TrackConnection(connectionString, track));
                 await conn.OpenAsync(cancellationToken);
                 var state = await ReadCanonicalEntitlementStateAsync(conn, cancellationToken);
                 if (state == 1)
@@ -155,14 +170,27 @@ public static class DatabaseDeploymentPlan
                 installedEntitlements = true;
             }
 
-            await using var db = track.CreateDbContext(connectionString);
-            await db.Database.MigrateAsync(cancellationToken);
+            await using var db = track.CreateDbContext(TrackConnection(connectionString, track));
+            try { await db.Database.MigrateAsync(cancellationToken); } catch (Exception error) { throw new InvalidOperationException($"Migration track {track.Name} failed: {error.Message}", error); }
             var expected = db.Database.GetMigrations().Order(StringComparer.Ordinal).ToArray();
             var actual = (await db.Database.GetAppliedMigrationsAsync(cancellationToken))
                 .Order(StringComparer.Ordinal).ToArray();
             if (!expected.SequenceEqual(actual, StringComparer.Ordinal))
                 throw new InvalidOperationException($"Migration history mismatch in {track.Name}.");
-            migrated++;
+            if (track.Order == 1 && (builder.Username ?? string.Empty).Split('.')[0] == "andril_deployment_migrator")
+            {
+                await using var owner = new NpgsqlConnection(TrackConnection(connectionString, track));
+                await owner.OpenAsync(cancellationToken);
+                await using var grant = new NpgsqlCommand("""
+                    GRANT USAGE ON SCHEMA andril_identity TO andril_application_owner;
+                    GRANT SELECT, REFERENCES ON TABLE andril_identity.accounts,
+                        andril_identity.private_module_profiles, andril_identity.account_demographics,
+                        andril_identity.account_module_lifecycles, andril_identity.account_owner_states,
+                        andril_identity.account_policy_records, andril_identity.account_privacy_settings,
+                        andril_identity.account_starter_memberships TO andril_application_owner;
+                    """, owner);
+                await grant.ExecuteNonQueryAsync(cancellationToken);
+            }            migrated++;
         }
 
         return new DeploymentSummary(migrated, installedEntitlements);
@@ -174,7 +202,7 @@ public static class DatabaseDeploymentPlan
         foreach (var track in OrderedTracks)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            await using var db = track.CreateDbContext(connectionString);
+            await using var db = track.CreateDbContext(TrackConnection(connectionString, track));
             var source = db.Database.GetMigrations().Order(StringComparer.Ordinal).ToArray();
             var applied = (await db.Database.GetAppliedMigrationsAsync(cancellationToken))
                 .Order(StringComparer.Ordinal).ToArray();

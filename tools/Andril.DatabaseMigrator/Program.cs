@@ -15,8 +15,14 @@ try
     }
     if (args is ["--verify-deployment-inputs", var inputManifest, var digest, var verifySql])
     {
-        await AcceptedDeploymentInputs.VerifyAsync(inputManifest, digest, verifySql, 96);
-        Console.WriteLine("Accepted deployment inputs verified: 20 tracks / 96 IDs.");
+        await AcceptedDeploymentInputs.VerifyAsync(inputManifest, digest, verifySql, 98);
+        Console.WriteLine("Accepted deployment inputs verified: 20 tracks / 98 IDs.");
+        return 0;
+    }
+    if (args is ["--verify-recovery-backup", var recoveryManifest])
+    {
+        await HostedMigrationGate.VerifyBackupAsync(recoveryManifest);
+        Console.WriteLine("Recovery backup gate verified without a hosted connection.");
         return 0;
     }
     if (args is ["--verify-deployment-inputs-local", var localManifest, var localDigest, var localSql])
@@ -39,9 +45,9 @@ try
         Console.WriteLine($"Tracks: {result.TrackCount}; migration IDs: {total}");
         foreach (var failure in result.FailedTracks)
             Console.Error.WriteLine(failure);
-        if (args[0] == "--verify-hosted-inventory" && (result.TrackCount != 20 || total != 96))
+        if (args[0] == "--verify-hosted-inventory" && (result.TrackCount != 20 || total != 98))
         {
-            Console.Error.WriteLine("Compiled inventory differs from the accepted hosted baseline (20 tracks / 96 IDs). No database connection opened.");
+            Console.Error.WriteLine("Compiled inventory differs from the accepted hosted baseline (20 tracks / 98 IDs). No database connection opened.");
             return 1;
         }
         return result.AllClean ? 0 : 1;

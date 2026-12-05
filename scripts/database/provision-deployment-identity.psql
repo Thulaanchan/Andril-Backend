@@ -1,0 +1,54 @@
+-- B04-D16-D22. Run only after accepted candidate, maintenance and recovery gates.
+-- First installation only: conflicting existing deployment roles/schemas abort.
+\set ON_ERROR_STOP on
+SELECT current_database() = :'expected_database' AND (current_database()='postgres' OR current_database() LIKE 'andril_rehearsal_%') AS safe_target \gset
+\if :safe_target
+\else
+SELECT 1/0;
+\endif
+BEGIN;
+DO $guard$
+DECLARE s text;
+BEGIN
+ IF NOT EXISTS(SELECT 1 FROM pg_roles WHERE rolname='andril_accounts_migrator' AND NOT rolsuper AND NOT rolbypassrls AND NOT rolcreaterole AND NOT rolcreatedb) THEN RAISE EXCEPTION 'Restricted Accounts owner missing'; END IF;
+ IF (SELECT pg_get_userbyid(nspowner) FROM pg_namespace WHERE nspname='andril_identity') IS DISTINCT FROM 'andril_accounts_migrator' THEN RAISE EXCEPTION 'Identity ownership mismatch'; END IF;
+ IF has_database_privilege('andril_accounts_migrator',current_database(),'CREATE') THEN RAISE EXCEPTION 'Unexpected prior Accounts database CREATE grant'; END IF;
+ IF EXISTS(SELECT 1 FROM pg_roles WHERE rolname IN ('andril_deployment_migrator','andril_application_owner')) THEN RAISE EXCEPTION 'Deployment role already exists: reconcile recorded state, do not overwrite'; END IF;
+ FOREACH s IN ARRAY ARRAY['andril_economy','andril_security_authority','andril_social','andril_social_ai','andril_moderation','andril_groups','andril_learning','andril_ai','andril_diary','andril_hobbies','andril_chat','andril_notifications'] LOOP
+  IF EXISTS(SELECT 1 FROM pg_namespace WHERE nspname=s) THEN RAISE EXCEPTION 'Application schema already exists: %',s; END IF;
+ END LOOP;
+END $guard$;
+CREATE ROLE andril_application_owner NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS;
+CREATE ROLE andril_deployment_migrator LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS;
+GRANT andril_accounts_migrator, andril_application_owner TO andril_deployment_migrator WITH ADMIN FALSE, INHERIT FALSE, SET TRUE;
+-- Existing FinancialAuthority migrations create policies on both identity and
+-- Economy tables in one migration. This temporary owner membership is removed
+-- before runtime acceptance; physical Accounts ownership is unchanged.
+GRANT andril_accounts_migrator TO andril_application_owner WITH ADMIN FALSE, INHERIT TRUE, SET FALSE;
+-- PostgreSQL CREATEROLE does not automatically confer SET on a created role.
+DO $admin_set$ BEGIN
+ IF NOT (SELECT rolsuper FROM pg_roles WHERE rolname=current_user) THEN
+  EXECUTE format('GRANT andril_application_owner TO %I WITH INHERIT FALSE, SET TRUE',current_user);
+ END IF;
+END $admin_set$;DO $provision$
+DECLARE s text;
+BEGIN
+ FOREACH s IN ARRAY ARRAY['andril_economy','andril_security_authority','andril_social','andril_social_ai','andril_moderation','andril_groups','andril_learning','andril_ai','andril_diary','andril_hobbies','andril_chat','andril_notifications'] LOOP
+  IF s='andril_social_ai' THEN CONTINUE; END IF; -- Initial Social migration creates this schema unconditionally.
+  EXECUTE format('CREATE SCHEMA %I AUTHORIZATION andril_application_owner',s);
+  EXECUTE 'SET LOCAL ROLE andril_application_owner';
+  EXECUTE format('REVOKE ALL ON SCHEMA %I FROM PUBLIC',s);
+  EXECUTE 'RESET ROLE';
+ END LOOP;
+ EXECUTE format('GRANT CONNECT ON DATABASE %I TO andril_deployment_migrator',current_database());
+ -- EF history bootstrap checks database CREATE even for precreated schemas.
+ EXECUTE format('GRANT CREATE ON DATABASE %I TO andril_accounts_migrator, andril_application_owner',current_database());
+END $provision$;
+DO $admin_reset$ BEGIN
+ IF NOT (SELECT rolsuper FROM pg_roles WHERE rolname=current_user) THEN
+  EXECUTE format('GRANT andril_application_owner TO %I WITH INHERIT FALSE, SET FALSE',current_user);
+ END IF;
+END $admin_reset$;
+COMMIT;
+-- Credential setup is a separate private native psql \password operation after
+-- metadata capture. No password reset or password value appears in this file.
