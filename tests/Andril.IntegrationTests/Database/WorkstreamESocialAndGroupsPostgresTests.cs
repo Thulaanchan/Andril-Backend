@@ -300,16 +300,6 @@ public sealed class WorkstreamESocialAndGroupsPostgresTests
         var adultActor = await CreateSocialActorAsync(store, adult: true);
         var underageActor = await CreateSocialActorAsync(store, adult: false);
 
-        using var host = new SocialHttpHost(
-            store,
-            explicitEligibility: false,
-            personality: false,
-            abuseReporting: false,
-            contextualAi: true);
-
-        using var adultClient = ClientFor(host, adultActor, sessionId);
-        using var underageClient = ClientFor(host, underageActor, Guid.NewGuid());
-
         Guid moduleEpoch;
         await using (var db = store.Database.Open())
         {
@@ -320,6 +310,44 @@ public sealed class WorkstreamESocialAndGroupsPostgresTests
 
         var conversationId = Guid.NewGuid();
         var operationId = Guid.NewGuid();
+        var scope = new AiConsentReference(
+            new AiOperationReference(new AiAuthorizedActor(adultActor.Account, adultActor.Profile, AiModule.Social),
+                conversationId, operationId),
+            new AiConsentPurpose(PostgresSocialConsentTransactionAuthority.DefaultPurposeId,
+                PostgresSocialConsentTransactionAuthority.DefaultPurposeVersion,
+                PostgresSocialConsentTransactionAuthority.DefaultScopeId),
+            sessionId, moduleEpoch);
+        var fixtureEvidence = new ContextualEvidenceFixture(scope);
+
+        // A normal host, even with contextual AI enabled, lacks the missing production evidence authority.
+        using (var unavailableHost = new SocialHttpHost(store, false, false, false, true))
+        using (var unavailableClient = ClientFor(unavailableHost, adultActor, sessionId))
+        using (var unavailable = await unavailableClient.PostAsJsonAsync("/api/v1/social/ai/contextual/consent/apply", new
+        {
+            action = "offer", conversationId, operationId, requestId = Guid.NewGuid(),
+            sessionEpoch = sessionId, moduleEpoch
+        }))
+        {
+            Assert.Equal(HttpStatusCode.Forbidden, unavailable.StatusCode);
+        }
+
+        // Supply an independently established, exact scope in this isolated test host only.
+        using var host = new SocialHttpHost(store, false, false, false, true, fixtureEvidence);
+        using var adultClient = ClientFor(host, adultActor, sessionId);
+        using var underageClient = ClientFor(host, underageActor, Guid.NewGuid());
+
+        using var wrongConversation = await adultClient.PostAsJsonAsync("/api/v1/social/ai/contextual/consent/apply", new
+        {
+            action = "offer", conversationId = Guid.NewGuid(), operationId, requestId = Guid.NewGuid(),
+            sessionEpoch = sessionId, moduleEpoch
+        });
+        Assert.Equal(HttpStatusCode.Forbidden, wrongConversation.StatusCode);
+        using var wrongEpoch = await adultClient.PostAsJsonAsync("/api/v1/social/ai/contextual/consent/apply", new
+        {
+            action = "offer", conversationId, operationId, requestId = Guid.NewGuid(),
+            sessionEpoch = sessionId, moduleEpoch = Guid.NewGuid()
+        });
+        Assert.Equal(HttpStatusCode.Forbidden, wrongEpoch.StatusCode);
 
         // Underage Social caller must be rejected (403 Forbidden):
         using var underageOffer = await underageClient.PostAsJsonAsync("/api/v1/social/ai/contextual/consent/apply", new
@@ -348,6 +376,17 @@ public sealed class WorkstreamESocialAndGroupsPostgresTests
         Assert.Equal("Offered", offerPayload.GetProperty("outcome").GetString());
         var offerRevision = offerPayload.GetProperty("revision").GetGuid();
 
+        // A valid-looking client UUID without a server-recorded interaction cannot grant consent.
+        using var forgedDecision = await adultClient.PostAsJsonAsync("/api/v1/social/ai/contextual/consent/apply", new
+        {
+            action = "allow", conversationId, operationId, requestId = Guid.NewGuid(),
+            sessionEpoch = sessionId, moduleEpoch, offerRevision, evidenceId = Guid.NewGuid()
+        });
+        Assert.Equal(HttpStatusCode.OK, forgedDecision.StatusCode);
+        var forgedPayload = await forgedDecision.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("Denied", forgedPayload.GetProperty("outcome").GetString());
+        var evidenceId = fixtureEvidence.RecordAllow(offerRevision);
+
         using var allowResponse = await adultClient.PostAsJsonAsync("/api/v1/social/ai/contextual/consent/apply", new
         {
             action = "allow",
@@ -357,7 +396,7 @@ public sealed class WorkstreamESocialAndGroupsPostgresTests
             sessionEpoch = sessionId,
             moduleEpoch,
             offerRevision,
-            evidenceId = Guid.NewGuid()
+            evidenceId
         });
         Assert.Equal(HttpStatusCode.OK, allowResponse.StatusCode);
         var allowPayload = await allowResponse.Content.ReadFromJsonAsync<JsonElement>();
@@ -521,7 +560,8 @@ public sealed class WorkstreamESocialAndGroupsPostgresTests
         bool explicitEligibility,
         bool personality,
         bool abuseReporting,
-        bool contextualAi) : WebApplicationFactory<Program>
+        bool contextualAi,
+        ISocialConsentRuntimeEvidence? fixtureEvidence = null) : WebApplicationFactory<Program>
     {
         protected override IHost CreateHost(IHostBuilder builder)
         {
@@ -556,8 +596,50 @@ public sealed class WorkstreamESocialAndGroupsPostgresTests
                 services.RemoveAll<ISupabaseUserVerifier>();
                 services.AddSingleton<ISupabaseUserVerifier, SessionAwareUserVerifier>();
                 services.AddSingleton<IStartupFilter, QuestionnaireHarness.Loopback>();
+                if (fixtureEvidence is not null)
+                    services.AddSingleton<ISocialConsentRuntimeEvidence>(fixtureEvidence);
             });
         }
+    }
+
+    // Synthetic, exact-scope interaction authority for this HTTP/relational test only.
+    // Production never registers this fixture; no claim of durable production evidence is made.
+    private sealed class ContextualEvidenceFixture(AiConsentReference scope) : ISocialConsentRuntimeEvidence
+    {
+        private AiConsentDecisionRequest? _recorded;
+        public Guid RecordAllow(Guid offerRevision)
+        {
+            var id = Guid.NewGuid();
+            _recorded = new AiConsentDecisionRequest(scope, Guid.NewGuid(), offerRevision, AiConsentDecision.Allow, id);
+            return id;
+        }
+
+        public Task<bool> VerifyLiveScopeAsync(SocialDbContext database, AiOperationReference operation,
+            Guid sessionEpoch, Guid moduleEpoch, CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            return Task.FromResult(database.Database.CurrentTransaction is not null &&
+                operation == scope.Operation && sessionEpoch == scope.SessionEpoch && moduleEpoch == scope.ModuleEpoch);
+        }
+
+        public Task<bool> VerifyExplicitRequestAsync(SocialDbContext database, AiConsentOfferRequest request,
+            CancellationToken token) => Task.FromResult(false);
+
+        public Task<bool> VerifyDecisionAsync(SocialDbContext database, AiConsentDecisionRequest request,
+            CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            return Task.FromResult(database.Database.CurrentTransaction is not null &&
+                _recorded is { } recorded && request.Reference == recorded.Reference &&
+                request.OfferRevision == recorded.OfferRevision && request.Decision == recorded.Decision &&
+                request.DecisionEvidenceId == recorded.DecisionEvidenceId);
+        }
+
+        public Task<bool> FencePendingAsync(SocialDbContext database, AiConsentReference reference,
+            Guid attemptId, CancellationToken token) => Task.FromResult(false);
+
+        public Task<bool> VerifySystemEventAsync(SocialDbContext database, AiConsentSystemInvalidation evidence,
+            CancellationToken token) => Task.FromResult(false);
     }
 
     private sealed class SessionAwareUserVerifier : ISupabaseUserVerifier
