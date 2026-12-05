@@ -143,6 +143,40 @@ paths:
         '403': {description: Denied}
         '409': {description: Decision conflict}
         '503': {description: Authority unavailable}
+  /api/v1/social/ai/contextual/consent/apply:
+    post:
+      operationId: withdrawSocialContextualConsent
+      description: Self-context client withdrawal only. No provider dispatch or attempt identifiers returned.
+      security: [{bearerAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [action, conversationId, operationId, requestId, sessionEpoch, moduleEpoch]
+              properties:
+                action: {type: string, enum: [withdraw]}
+                conversationId: {type: string, format: uuid}
+                operationId: {type: string, format: uuid}
+                requestId: {type: string, format: uuid}
+                sessionEpoch: {type: string, format: uuid}
+                moduleEpoch: {type: string, format: uuid}
+      responses:
+        '200':
+          description: Canonical withdrawal outcome; HTTP success alone does not establish withdrawal.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [outcome, state, revision]
+                properties:
+                  outcome: {type: string}
+                  state: {type: string, nullable: true}
+                  revision: {type: string, format: uuid, nullable: true}
+        '400': {description: Invalid request}
+        '401': {description: Authentication required}
+        '403': {description: Denied}
 components:
   securitySchemes:
     bearerAuth: {type: http, scheme: bearer, bearerFormat: JWT}
