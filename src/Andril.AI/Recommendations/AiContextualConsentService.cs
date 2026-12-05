@@ -18,6 +18,39 @@ public sealed class AiContextualConsentService
         _repository = repository ?? throw new ArgumentNullException(nameof(repository));
     }
 
+    /// <summary>Internal first offer issuance: caller-owned selectors plus independently
+    /// verified event evidence. No client-provided epoch, no new context or dispatch.</summary>
+    public async Task<AiConsentResult> IssueOfferForVerifiedRequestAsync(
+        Andril.AI.DTOs.AiOperationReference operation, AiConsentPurpose purpose,
+        Guid requestId, Guid explicitRequestEvidenceId, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!AiOperationPolicy.ValidReference(operation) || !AiContextualConsentPolicy.ValidPurpose(purpose) ||
+            requestId == Guid.Empty || explicitRequestEvidenceId == Guid.Empty)
+            return new(AiConsentOutcome.Denied);
+
+        var actor = await _authorization.GetAuthorizedActorAsync(operation.Actor.Module, cancellationToken);
+        if (actor != operation.Actor) return new(AiConsentOutcome.Denied);
+        var result = await _repository.IssueOfferForVerifiedRequestAsync(operation, purpose,
+            requestId, explicitRequestEvidenceId, cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (result is null) throw Invalid();
+        if (result.Outcome is AiConsentOutcome.Offered or AiConsentOutcome.AlreadyRecorded)
+        {
+            if (result.Snapshot is not { State: AiConsentState.AwaitingConsent } snapshot ||
+                snapshot.Reference.Operation != operation || snapshot.Reference.Purpose != purpose ||
+                result.RequestId != requestId ||
+                !AiContextualConsentPolicy.CurrentSnapshot(snapshot, snapshot.Reference, result.Lifecycle))
+                throw Invalid();
+        }
+        else if (result.Outcome is not (AiConsentOutcome.Suppressed or AiConsentOutcome.Denied or
+            AiConsentOutcome.Expired or AiConsentOutcome.Revoked or AiConsentOutcome.Conflict or
+            AiConsentOutcome.ReconciliationRequired) || result.Snapshot is not null ||
+            result.Lifecycle is not null || result.RequestId is not null)
+            throw Invalid();
+        return result;
+    }
+
     /// <summary>Internal recovery of an existing consent reference, not first-time issuance.
     /// Resolve the caller before querying; a selector supplied by a client is not an identity.</summary>
     public async Task<AiConsentReference?> RecoverExistingReferenceAsync(

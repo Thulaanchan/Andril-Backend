@@ -13,7 +13,7 @@ namespace Andril.API.Authorization.Social;
 /// M5-owned metadata-only PostgreSQL ownership source for a private Social contextual
 /// conversation. Reuses M1's exact actor/module ownership principle and M2's verified
 /// session fence. Never reads Learning AI or participant messages. No OpenAI dispatch.
-/// Not registered by default; the interaction writer and deployment/cleanup contract
+/// Not registered by default; the authenticated action handler and deployment/cleanup contract
 /// must be completed before user-facing activation.
 /// </summary>
 internal sealed class PostgresSocialContextualConversationOwnership(
@@ -74,10 +74,72 @@ internal sealed class PostgresSocialContextualConversationOwnership(
             """).SingleAsync(token);
     }
 
-    // This slice deliberately cannot manufacture interaction or system evidence.
-    public Task<SocialConsentInteractionObservation?> ReadInteractionAsync(SocialDbContext db,
+    // Called by an authenticated explicit action handler only. The server chooses
+    // evidence ID and current approved notice; the request ID is an idempotency key.
+    internal async Task<Guid?> RecordInteractionAsync(SocialDbContext db, AiConsentReference reference,
+        Guid requestId, SocialConsentInteractionKind kind, Guid? offerRevision, CancellationToken token = default)
+    {
+        if (!Valid(reference) || requestId == Guid.Empty ||
+            kind is not (SocialConsentInteractionKind.ExplicitRequest or SocialConsentInteractionKind.Allow or SocialConsentInteractionKind.NotNow) ||
+            (kind == SocialConsentInteractionKind.ExplicitRequest ? offerRevision is not null :
+                offerRevision is null || offerRevision == Guid.Empty))
+            return null;
+        var actor = reference.Operation.Actor;
+        var binding = await ResolveAsync(db, actor, reference.SessionEpoch, token);
+        if (binding is null || binding.ModuleEpoch != reference.ModuleEpoch) return null;
+        return await db.Database.SqlQuery<Guid?>($"""
+            SELECT andril_social_ai.record_self_interaction({binding.Subject}, {actor.UserId},
+                {actor.ModuleProfileId}, {reference.SessionEpoch}, {reference.ModuleEpoch},
+                {reference.Operation.ConversationId}, {reference.Operation.OperationId}, {requestId},
+                {(int)kind}, {PostgresSocialConsentTransactionAuthority.DefaultNoticeRevision}, {offerRevision}) AS "Value"
+            """).SingleAsync(token);
+    }
+
+    internal async Task<(AiConsentReference Reference, Guid EvidenceId)?> ContinueAsync(SocialDbContext db,
+        AiConsentReference previous, Guid explicitRequestId, CancellationToken token = default)
+    {
+        if (!Valid(previous) || explicitRequestId == Guid.Empty) return null;
+        var actor = previous.Operation.Actor;
+        var binding = await ResolveAsync(db, actor, previous.SessionEpoch, token);
+        if (binding is null || binding.ModuleEpoch != previous.ModuleEpoch) return null;
+        var row = await db.Database.SqlQuery<ContinuationIds>($"""
+            SELECT operation_id AS "OperationId", evidence_id AS "EvidenceId"
+            FROM andril_social_ai.continue_self_context({binding.Subject}, {actor.UserId}, {actor.ModuleProfileId},
+                {previous.SessionEpoch}, {previous.ModuleEpoch}, {previous.Operation.ConversationId},
+                {previous.Operation.OperationId}, {explicitRequestId})
+            """).SingleOrDefaultAsync(token);
+        if (row is null || row.OperationId == Guid.Empty || row.EvidenceId == Guid.Empty ||
+            row.OperationId == previous.Operation.OperationId) return null;
+        return (previous with { Operation = previous.Operation with { OperationId = row.OperationId } }, row.EvidenceId);
+    }
+
+    public async Task<SocialConsentInteractionObservation?> ReadInteractionAsync(SocialDbContext db,
         Guid evidenceId, CancellationToken token)
-    { token.ThrowIfCancellationRequested(); return Task.FromResult<SocialConsentInteractionObservation?>(null); }
+    {
+        token.ThrowIfCancellationRequested();
+        var tx = db.Database.CurrentTransaction;
+        if (tx is null || evidenceId == Guid.Empty || !currentUser.IsAuthenticated ||
+            currentUser.UserId is not Guid subject || subject == Guid.Empty) return null;
+        var row = await db.Database.SqlQuery<InteractionRow>($"""
+            SELECT evidence_id AS "EvidenceId", account_id AS "AccountId", profile_id AS "ProfileId",
+                conversation_id AS "ConversationId", operation_id AS "OperationId", session_epoch AS "SessionEpoch",
+                module_epoch AS "ModuleEpoch", request_id AS "RequestId", kind AS "Kind",
+                notice_revision AS "NoticeRevision", offer_revision AS "OfferRevision"
+            FROM andril_social_ai.read_self_interaction({subject}, {evidenceId})
+            """).SingleOrDefaultAsync(token);
+        if (row is null || row.EvidenceId != evidenceId || row.RequestId == Guid.Empty ||
+            row.Kind is < 1 or > 3 || row.NoticeRevision != PostgresSocialConsentTransactionAuthority.DefaultNoticeRevision)
+            return null;
+        var actor = new AiAuthorizedActor(row.AccountId, row.ProfileId, AiModule.Social);
+        var reference = new AiConsentReference(new AiOperationReference(actor, row.ConversationId, row.OperationId),
+            Purpose, row.SessionEpoch, row.ModuleEpoch);
+        if (!Valid(reference) || await ReadScopeAsync(db, reference, token) is null ||
+            !ReferenceEquals(tx, db.Database.CurrentTransaction)) return null;
+        return new(evidenceId, reference, row.RequestId, (SocialConsentInteractionKind)row.Kind,
+            row.NoticeRevision, row.OfferRevision);
+    }
+
+    // Provider work/system invalidation still require independent durable authorities.
 
     public Task<SocialConsentPendingFenceObservation?> FencePendingAsync(SocialDbContext db,
         AiConsentReference reference, Guid attemptId, CancellationToken token)
@@ -118,4 +180,7 @@ internal sealed class PostgresSocialContextualConversationOwnership(
 
     private sealed record ActorBinding(Guid Subject, Guid ModuleEpoch);
     private sealed record ScopeIds(Guid ConversationId, Guid OperationId);
+    private sealed record ContinuationIds(Guid OperationId, Guid EvidenceId);
+    private sealed record InteractionRow(Guid EvidenceId, Guid AccountId, Guid ProfileId, Guid ConversationId,
+        Guid OperationId, Guid SessionEpoch, Guid ModuleEpoch, Guid RequestId, int Kind, string NoticeRevision, Guid? OfferRevision);
 }

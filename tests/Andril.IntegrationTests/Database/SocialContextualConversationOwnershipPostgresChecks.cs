@@ -53,7 +53,10 @@ internal static class SocialContextualConversationOwnershipPostgresChecks
                 andril_social_ai.read_social_contextual_actor_state(uuid),
                 andril_social_ai.create_self_context(uuid,uuid,uuid,uuid,uuid,uuid),
                 andril_social_ai.read_self_context(uuid,uuid,uuid,uuid,uuid,uuid,uuid),
-                andril_social_ai.close_self_context(uuid,uuid,uuid,uuid,uuid,uuid,uuid) TO "{fixture.ReaderRole}";
+                andril_social_ai.close_self_context(uuid,uuid,uuid,uuid,uuid,uuid,uuid),
+                andril_social_ai.record_self_interaction(uuid,uuid,uuid,uuid,uuid,uuid,uuid,uuid,integer,text,uuid),
+                andril_social_ai.read_self_interaction(uuid,uuid),
+                andril_social_ai.continue_self_context(uuid,uuid,uuid,uuid,uuid,uuid,uuid,uuid) TO "{fixture.ReaderRole}";
             """);
 
         var a = new AiAuthorizedActor(fixture.AccountA,profileA,AiModule.Social);
@@ -89,6 +92,18 @@ internal static class SocialContextualConversationOwnershipPostgresChecks
             Assert.Null(await foreign.ReadScopeAsync(db,reference with
                 { Operation=reference.Operation with { Actor=b },SessionEpoch=fixture.SessionB },default));
             Assert.Null(await owner.ReadInteractionAsync(db,Guid.NewGuid(),default));
+            var explicitRequest = Guid.NewGuid();
+            var evidence = await owner.RecordInteractionAsync(db,reference,explicitRequest,SocialConsentInteractionKind.ExplicitRequest,null);
+            Assert.NotNull(evidence);
+            Assert.Equal(evidence,await owner.RecordInteractionAsync(db,reference,explicitRequest,SocialConsentInteractionKind.ExplicitRequest,null));
+            Assert.Null(await owner.RecordInteractionAsync(db,reference,Guid.NewGuid(),SocialConsentInteractionKind.ExplicitRequest,null));
+            Assert.Null(await owner.RecordInteractionAsync(db,reference,explicitRequest,SocialConsentInteractionKind.Allow,Guid.NewGuid()));
+            var observation = Assert.IsType<SocialConsentInteractionObservation>(await owner.ReadInteractionAsync(db,evidence!.Value,default));
+            Assert.Equal(reference,observation.Reference);
+            Assert.Equal(explicitRequest,observation.RequestId);
+            Assert.Equal(SocialConsentInteractionKind.ExplicitRequest,observation.Kind);
+            Assert.Null(await foreign.ReadInteractionAsync(db,evidence.Value,default));
+            Assert.Null(await owner.ContinueAsync(db,reference,Guid.NewGuid()));
             await tx.CommitAsync();
         }
         await using (var tx = await db.Database.BeginTransactionAsync())
@@ -98,6 +113,53 @@ internal static class SocialContextualConversationOwnershipPostgresChecks
             Assert.Null(await owner.CreateAsync(db,a,fixture.SessionA,request));
             reference = Assert.IsType<Andril.AI.Policies.AiConsentReference>(
                 await owner.CreateAsync(db,a,fixture.SessionA,Guid.NewGuid()));
+            await tx.CommitAsync();
+        }
+
+        // Controlled canonical consent row (not a mocked ownership or event source).
+        var revision = Guid.NewGuid();
+        await fixture.Sql(fixture.MigrationConnection, """
+            INSERT INTO andril_social_ai.consents(operation_id,account_id,profile_id,conversation_id,session_epoch,module_epoch,
+                purpose_id,purpose_version,scope_id,notice_revision,state,revision,offered_at_utc)
+            VALUES(@p0,@p1,@p2,@p3,@p4,@p5,'social-contextual-recommendation','v1','self','social-contextual-ai-notice-v1',
+                1,@p6,clock_timestamp())
+            """,reference.Operation.OperationId,fixture.AccountA,profileA,reference.Operation.ConversationId,
+                reference.SessionEpoch,reference.ModuleEpoch,revision);
+        await using (var tx = await db.Database.BeginTransactionAsync())
+        {
+            Assert.False(await owner.CloseAsync(db,reference));
+            Assert.Null(await owner.ContinueAsync(db,reference,Guid.NewGuid()));
+            var requestId = Guid.NewGuid();
+            Assert.Null(await owner.RecordInteractionAsync(db,reference,requestId,SocialConsentInteractionKind.NotNow,Guid.NewGuid()));
+            var eventId = await owner.RecordInteractionAsync(db,reference,requestId,SocialConsentInteractionKind.NotNow,revision);
+            Assert.NotNull(eventId);
+            var decision = Assert.IsType<SocialConsentInteractionObservation>(await owner.ReadInteractionAsync(db,eventId!.Value,default));
+            Assert.Equal(revision,decision.OfferRevision);
+            Assert.Equal(SocialConsentInteractionKind.NotNow,decision.Kind);
+            Assert.Null(await owner.RecordInteractionAsync(db,reference,Guid.NewGuid(),SocialConsentInteractionKind.Allow,revision));
+            await tx.CommitAsync();
+        }
+        // Simulate the existing canonical Not now transition to test the next explicit request.
+        await fixture.Sql(fixture.MigrationConnection, """
+            UPDATE andril_social_ai.consents SET state=4,revision=gen_random_uuid() WHERE operation_id=@p0
+            """,reference.Operation.OperationId);
+        await using (var tx = await db.Database.BeginTransactionAsync())
+        {
+            var previous = reference;
+            var requestId = Guid.NewGuid();
+            var continued = await owner.ContinueAsync(db,previous,requestId);
+            Assert.NotNull(continued);
+            reference = continued!.Value.Reference;
+            Assert.Equal(previous.Operation.ConversationId,reference.Operation.ConversationId);
+            Assert.NotEqual(previous.Operation.OperationId,reference.Operation.OperationId);
+            Assert.Equal(continued,await owner.ContinueAsync(db,previous,requestId));
+            Assert.Null(await owner.ContinueAsync(db,previous,Guid.NewGuid()));
+            Assert.Null(await owner.ReadScopeAsync(db,previous,default));
+            var explicitEvent = Assert.IsType<SocialConsentInteractionObservation>(
+                await owner.ReadInteractionAsync(db,continued.Value.EvidenceId,default));
+            Assert.Equal(reference,explicitEvent.Reference);
+            Assert.Equal(requestId,explicitEvent.RequestId);
+            Assert.Equal(SocialConsentInteractionKind.ExplicitRequest,explicitEvent.Kind);
             await tx.CommitAsync();
         }
 
