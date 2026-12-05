@@ -61,8 +61,8 @@ internal static class SocialContextualConversationOwnershipPostgresChecks
 
         var a = new AiAuthorizedActor(fixture.AccountA,profileA,AiModule.Social);
         var b = new AiAuthorizedActor(fixture.AccountB,profileB,AiModule.Social);
-        var owner = Authority(fixture.SubjectA,fixture.SessionA);
-        var foreign = Authority(fixture.SubjectB,fixture.SessionB);
+        var owner = Authority(fixture.SubjectA,fixture.SessionA, out var ownerSessions);
+        var foreign = Authority(fixture.SubjectB,fixture.SessionB, out _);
         await using var db = new SocialDbContext(new DbContextOptionsBuilder<SocialDbContext>()
             .UseNpgsql(fixture.ReaderConnection).Options);
         var request = Guid.NewGuid();
@@ -78,6 +78,12 @@ internal static class SocialContextualConversationOwnershipPostgresChecks
             Assert.Null(await owner.CreateAsync(db,b,fixture.SessionA,request));
             Assert.Null(await owner.CreateAsync(db,a with { Module=AiModule.Learning },fixture.SessionA,request));
             Assert.Null(await owner.CreateAsync(db,a,fixture.SessionB,request));
+            Assert.True(await ownerSessions.VerifyAsync(db,fixture.AccountA,fixture.SessionA),
+                "The owner fixture must retain its own authenticated session after the foreign fixture is created.");
+            Assert.NotNull(await db.Database.SqlQuery<Guid?>($"""
+                SELECT andril_social_ai.read_self_context_actor_epoch({fixture.SubjectA},{fixture.AccountA},
+                    {profileA},{fixture.SessionA}) AS "Value"
+                """).SingleAsync());
             reference = Assert.IsType<Andril.AI.Policies.AiConsentReference>(
                 await owner.CreateAsync(db,a,fixture.SessionA,request));
             Assert.NotEqual(request,reference.Operation.ConversationId);
@@ -201,7 +207,7 @@ internal static class SocialContextualConversationOwnershipPostgresChecks
         }
     }
 
-    private static PostgresSocialContextualConversationOwnership Authority(Guid subject,Guid session)
+    private static PostgresSocialContextualConversationOwnership Authority(Guid subject,Guid session, out SocialContextualSessionAuthority sessions)
     {
         var user = new CurrentUser(subject);
         var context = new DefaultHttpContext
@@ -214,10 +220,15 @@ internal static class SocialContextualConversationOwnershipPostgresChecks
                     .ToString(System.Globalization.CultureInfo.InvariantCulture))
             },"fixture"))
         };
-        var sessions = new SocialContextualSessionAuthority(user,new ConfirmedIdentity(subject),
-            new HttpContextAccessor { HttpContext=context },TimeProvider.System,new ProviderFixture(subject,session));
+        sessions = new SocialContextualSessionAuthority(user,new ConfirmedIdentity(subject),
+            new FixtureAccessor(context),TimeProvider.System,new ProviderFixture(subject,session));
         return new(user,sessions);
     }
+
+    // HttpContextAccessor uses a shared AsyncLocal; two instances in one test do not
+    // represent two independent requests. Keep fixture request bindings independent.
+    private sealed class FixtureAccessor(HttpContext context) : IHttpContextAccessor
+    { public HttpContext? HttpContext { get; set; } = context; }
 
     private sealed class CurrentUser(Guid subject) : ICurrentUser
     { public Guid? UserId => subject; public bool IsAuthenticated => true; }
