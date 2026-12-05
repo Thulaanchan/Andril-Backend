@@ -30,7 +30,7 @@ internal static class SocialContextualConversationOwnershipPostgresChecks
             await social.Database.MigrateAsync();
         await using (var runtime = new SocialRuntimeDbContext(new DbContextOptionsBuilder<SocialRuntimeDbContext>()
             .UseNpgsql(fixture.MigrationConnection).Options))
-            await runtime.GetService<IMigrator>().MigrateAsync("20261205120000_SocialAttemptMetadataAuthority");
+            await runtime.GetService<IMigrator>().MigrateAsync("20261205130000_SocialStartedMetadataWithdrawal");
 
         var profileA = Guid.NewGuid();
         var profileB = Guid.NewGuid();
@@ -234,6 +234,7 @@ internal static class SocialContextualConversationOwnershipPostgresChecks
         Assert.False(await db.Database.SqlQuery<bool>($"""
             SELECT has_function_privilege(current_user,{attemptFunction},'EXECUTE') AS "Value"
             """).SingleAsync());
+        Assert.Null(await repository.IssueServerAttemptMetadataAsync(reference,grant.Snapshot.Revision));
         await fixture.Sql(fixture.MigrationConnection,$"""
             GRANT EXECUTE ON FUNCTION {attemptFunction} TO "{fixture.ReaderRole}";
             """);
@@ -298,6 +299,21 @@ internal static class SocialContextualConversationOwnershipPostgresChecks
                 await restore.CommitAsync();
             }
         }
+        // Commit a real server-issued attempt through the canonical repository,
+        // with two competing requests. Exactly one may consume the original grant.
+        Assert.Null(await repository.IssueServerAttemptMetadataAsync(reference,Guid.NewGuid()));
+        Assert.Null(await repository.IssueServerAttemptMetadataAsync(reference with {ModuleEpoch=Guid.NewGuid()},grant.Snapshot.Revision));
+        var competing=await Task.WhenAll(
+            repository.IssueServerAttemptMetadataAsync(reference,grant.Snapshot.Revision),
+            repository.IssueServerAttemptMetadataAsync(reference,grant.Snapshot.Revision));
+        var pending=Assert.Single(competing.OfType<AiConsentPendingReference>());
+        Assert.Equal(reference,pending.Reference);
+        Assert.NotEqual(Guid.Empty,pending.AttemptId);
+        Assert.NotEqual(grant.Snapshot.Revision,pending.ConsentRevision);
+        Assert.Null(await repository.IssueServerAttemptMetadataAsync(reference,grant.Snapshot.Revision));
+        // Metadata alone cannot authorize provider continuation or execution.
+        Assert.Equal(AiConsentOutcome.Denied,(await repository.CheckPendingAsync(pending,grant.Lifecycle!)).Outcome);
+        Assert.Equal(AiConsentOutcome.Denied,(await repository.ClaimExecutionAsync(pending)).Outcome);
         await fixture.Sql(fixture.MigrationConnection,$"""
             REVOKE EXECUTE ON FUNCTION {attemptFunction} FROM "{fixture.ReaderRole}";
             """);
@@ -306,7 +322,25 @@ internal static class SocialContextualConversationOwnershipPostgresChecks
             """).SingleAsync());
         var withdrawn = await repository.ApplyAsync(new AiConsentWithdrawalRequest(reference,Guid.NewGuid()),grant.Lifecycle!);
         Assert.Equal(AiConsentOutcome.Withdrawn,withdrawn.Outcome);
+        Assert.Equal(AiConsentState.Revoked,withdrawn.Snapshot!.State);
+        Assert.Null(withdrawn.Snapshot.AttemptId);
+        Assert.Null(withdrawn.Snapshot.StartedAtUtc);
         Assert.Equal(AiConsentOutcome.Revoked,(await repository.ReadStatusAsync(reference,grant.Lifecycle!)).Outcome);
+        // Verify the persisted fence using the disposable restricted test grant,
+        // not an unrestricted table read or a provider call.
+        await fixture.Sql(fixture.MigrationConnection,$"""
+            GRANT EXECUTE ON FUNCTION {attemptFunction} TO "{fixture.ReaderRole}";
+            """);
+        await using (var revokedTx=await db.Database.BeginTransactionAsync())
+        {
+            Assert.NotNull(await canonical.ResolveAsync(db,reference.Operation,reference.Purpose,default));
+            Assert.Null(await Attempt(db,reference,"check",pending.ConsentRevision,pending.AttemptId));
+            Assert.Null(await Attempt(db,reference,"issue",withdrawn.Snapshot.Revision,null));
+            await revokedTx.RollbackAsync();
+        }
+        await fixture.Sql(fixture.MigrationConnection,$"""
+            REVOKE EXECUTE ON FUNCTION {attemptFunction} FROM "{fixture.ReaderRole}";
+            """);
 
         await fixture.Sql(fixture.MigrationConnection, """
             BEGIN;

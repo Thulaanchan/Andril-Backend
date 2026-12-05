@@ -87,6 +87,42 @@ public sealed class PostgresSocialContextualConsentRepository(DbContextOptions<S
         }, cancellationToken);
     }
 
+    /// <summary>
+    /// Internal metadata issuance through the canonical transaction. The consent-only
+    /// production login has no EXECUTE grant, so it cannot consume an Allow here.
+    /// A returned reference is not provider admission or execution authority.
+    /// </summary>
+    public Task<AiConsentPendingReference?> IssueServerAttemptMetadataAsync(AiConsentReference reference,
+        Guid grantRevision, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!functionOnlySelfContext || !AiContextualConsentPolicy.ValidReference(reference) || grantRevision == Guid.Empty)
+            return Task.FromResult<AiConsentPendingReference?>(null);
+        return RunAsync<AiConsentPendingReference?>(reference.Operation, null, async (db, ct) =>
+        {
+            var evidence = await ResolveAsync(db, reference, ct);
+            if (evidence is null || !await db.Database.SqlQueryRaw<bool>("""
+                SELECT coalesce(has_function_privilege(
+                    to_regprocedure('andril_social_ai.operate_self_attempt_metadata(uuid,uuid,uuid,uuid,uuid,uuid,text,uuid,uuid)'),
+                    'EXECUTE'),false) AS "Value"
+                """).SingleAsync(ct)) return null;
+            var actor = reference.Operation.Actor;
+            var issued = await db.Database.SqlQuery<AttemptMetadata>($"""
+                SELECT attempt_id AS "AttemptId", consent_revision AS "ConsentRevision"
+                FROM andril_social_ai.operate_self_attempt_metadata({actor.UserId},{actor.ModuleProfileId},
+                    {reference.Operation.ConversationId},{reference.Operation.OperationId},
+                    {reference.SessionEpoch},{reference.ModuleEpoch},'issue',{grantRevision},NULL::uuid)
+                """).SingleOrDefaultAsync(ct);
+            if (issued is null) return null;
+            if (issued.AttemptId == Guid.Empty || issued.ConsentRevision == Guid.Empty ||
+                issued.ConsentRevision == grantRevision)
+                throw new InvalidOperationException("Invalid server attempt metadata.");
+            return new AiConsentPendingReference(reference,issued.ConsentRevision,issued.AttemptId);
+        }, cancellationToken);
+    }
+
+    private sealed record AttemptMetadata(Guid AttemptId, Guid ConsentRevision);
+
     public Task<AiConsentLifecycle?> ReadLifecycleAsync(AiOperationReference operation, CancellationToken cancellationToken = default) =>
         RunAsync<AiConsentLifecycle?>(operation, null, async (db, ct) =>
         {
