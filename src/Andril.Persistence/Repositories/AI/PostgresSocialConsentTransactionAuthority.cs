@@ -1,3 +1,4 @@
+using Andril.AI.ChatBox;
 using Andril.AI.DTOs;
 using Andril.AI.Interfaces;
 using Andril.AI.Policies;
@@ -40,7 +41,8 @@ public sealed class PostgresSocialConsentTransactionAuthority(
         token.ThrowIfCancellationRequested();
 
         // A JWT claim and Social membership are not conversation or interaction authority.
-        if (runtimeEvidence is null || database.Database.CurrentTransaction is null ||
+        if (!AiOperationPolicy.ValidReference(operation) || operation.Actor.Module != AiModule.Social ||
+            runtimeEvidence is null || database.Database.CurrentTransaction is null ||
             !currentUser.IsAuthenticated || currentUser.UserId is not Guid subject || subject == Guid.Empty)
             return null;
 

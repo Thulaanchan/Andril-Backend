@@ -1,3 +1,5 @@
+using Andril.API.Authorization.Social;
+using Andril.Persistence.Repositories.Economy.Authority;
 using System.Security.Claims;
 using Andril.API.Authentication;
 using Andril.AI.ChatBox;
@@ -63,6 +65,15 @@ public static class SocialContextualAiRuntimeExtensions
         services.TryAddScoped<ISocialConsentTransactionAuthority>(sp =>
         {
             var accessor = sp.GetService<IHttpContextAccessor>();
+            // Existing explicit fixture/owner registration is preserved. No source is installed by default.
+            var evidence = sp.GetService<ISocialConsentRuntimeEvidence>();
+            if (evidence is null && sp.GetService<ISocialConsentEvidenceSource>() is { } source)
+            {
+                var session = new SocialContextualSessionAuthority(sp.GetRequiredService<ICurrentUser>(),
+                    sp.GetRequiredService<IOnboardingIdentity>(), sp.GetRequiredService<IHttpContextAccessor>(),
+                    sp.GetService<TimeProvider>() ?? TimeProvider.System, sp.GetService<IProviderCurrentSessionReader>());
+                evidence = new SocialConsentRuntimeEvidenceAdapter(session, source);
+            }
             return new PostgresSocialConsentTransactionAuthority(
                 sp.GetRequiredService<ICurrentUser>(),
                 () =>
@@ -75,7 +86,7 @@ public static class SocialContextualAiRuntimeExtensions
                            sessionEpoch != Guid.Empty
                         ? sessionEpoch
                         : null;
-                }, sp.GetService<ISocialConsentRuntimeEvidence>());
+                }, evidence);
         });
         services.TryAddScoped<IAiContextualConsentRepository>(sp =>
             new PostgresSocialContextualConsentRepository(
