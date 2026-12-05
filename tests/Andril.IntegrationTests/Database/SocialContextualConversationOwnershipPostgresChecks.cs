@@ -43,6 +43,7 @@ internal static class SocialContextualConversationOwnershipPostgresChecks
             var rollback = await Assert.ThrowsAsync<Npgsql.PostgresException>(
                 () => migrator.MigrateAsync(migrations[^2]));
             Assert.Equal("42883", rollback.SqlState);
+            Assert.Equal(1, await runtime.Database.SqlQueryRaw<int>("SELECT count(*) AS \"Value\" FROM andril_social.\"__EFMigrationsHistory_SocialRuntime\" WHERE \"MigrationId\" = '20261206100000_SocialMockResultAuthority'").SingleAsync());
             Assert.True(await runtime.Database.SqlQuery<bool>($"SELECT to_regprocedure({signature}) IS NOT NULL AS \"Value\"").SingleAsync());
             // Never run recovery surgery against a hosted or persistent database.
             // The failed EF migration is transactional; its history remains applied.
