@@ -41,7 +41,7 @@ internal static class SocialContextualConversationOwnershipPostgresChecks
                 INSERT INTO andril_identity.account_demographics(account_id,date_of_birth,gender,created_at_utc,updated_at_utc)
                     VALUES(@p0,current_date-interval '28 years','fixture',clock_timestamp(),clock_timestamp());
                 INSERT INTO andril_identity.account_starter_memberships(account_id,module,activated_at_utc,social_opt_in_at_utc)
-                    VALUES(@p0,'social',clock_timestamp(),clock_timestamp());
+                    VALUES(@p0,'social',statement_timestamp(),statement_timestamp());
                 INSERT INTO andril_identity.account_module_lifecycles(account_id,module,state,revision)
                     VALUES(@p0,'social','active',1);
                 COMMIT;
