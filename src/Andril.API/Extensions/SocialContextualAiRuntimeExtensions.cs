@@ -130,6 +130,7 @@ public static class SocialContextualAiRuntimeExtensions
             AiContextualConsentService consentService,
             CancellationToken cancellationToken) =>
         {
+            httpContext.Response.Headers.CacheControl = "no-store";
             if (VerifiedUserSubject.GetId(httpContext.User) is not { } subject ||
                 !currentUser.IsAuthenticated ||
                 currentUser.UserId != subject ||
@@ -212,6 +213,7 @@ public static class SocialContextualAiRuntimeExtensions
             AiContextualConsentService consentService,
             CancellationToken cancellationToken) =>
         {
+            httpContext.Response.Headers.CacheControl = "no-store";
             if (VerifiedUserSubject.GetId(httpContext.User) is not { } subject ||
                 !currentUser.IsAuthenticated ||
                 currentUser.UserId != subject ||
@@ -267,6 +269,7 @@ public static class SocialContextualAiRuntimeExtensions
             AiContextualRecommendationService recommendations,
             CancellationToken cancellationToken) =>
         {
+            httpContext.Response.Headers.CacheControl = "no-store";
             if (VerifiedUserSubject.GetId(httpContext.User) is not { } subject ||
                 !currentUser.IsAuthenticated ||
                 currentUser.UserId != subject ||
@@ -289,6 +292,12 @@ public static class SocialContextualAiRuntimeExtensions
             {
                 return Results.BadRequest(new { error = "invalid_contextual_recommendation_request" });
             }
+
+            // Self-context is currently approved for consent metadata only. Do not
+            // enter the recommendation service on the strength of a client-supplied
+            // attempt, even when the shared Learning provider is configured.
+            if (runtime.SelfContext)
+                return Results.Forbid();
 
             var pending = new AiConsentPendingReference(
                 new AiConsentReference(
