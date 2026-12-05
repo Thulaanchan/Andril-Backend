@@ -17,7 +17,8 @@ namespace Andril.Persistence.Repositories.AI;
 public sealed class PostgresSocialConsentTransactionAuthority(
     ICurrentUser currentUser,
     Func<Guid?>? readSessionEpoch = null,
-    ISocialConsentRuntimeEvidence? runtimeEvidence = null)
+    ISocialConsentRuntimeEvidence? runtimeEvidence = null,
+    bool useSelfContextOwnership = false)
     : ISocialConsentTransactionAuthority
 {
     public const string DefaultPurposeId = "social-contextual-recommendation";
@@ -55,6 +56,32 @@ public sealed class PostgresSocialConsentTransactionAuthority(
              !string.Equals(purpose.ScopeId, DefaultScopeId, StringComparison.Ordinal)))
         {
             return null;
+        }
+
+        if (useSelfContextOwnership)
+        {
+            // This narrow reader establishes/restores identity scope even under FORCE RLS.
+            // The exact source adapter must still prove selected operation and live provider session.
+            var verifiedEpoch = await database.Database.SqlQuery<Guid?>($"""
+                SELECT andril_social_ai.read_self_context_actor_epoch({subject},
+                    {operation.Actor.UserId}, {operation.Actor.ModuleProfileId}, {sessionEpoch}) AS "Value"
+                """).SingleAsync(token);
+            if (verifiedEpoch is not Guid epoch || epoch == Guid.Empty ||
+                !await runtimeEvidence.VerifyLiveScopeAsync(database, operation, sessionEpoch, epoch, token))
+                return null;
+
+            // Bind the canonical repository's subsequent current-epoch checks to this
+            // exact authenticated owner. Settings are local to the existing transaction.
+            await database.Database.ExecuteSqlInterpolatedAsync($"""
+                SELECT set_config('andril.subject', {subject.ToString("D")}, true),
+                    set_config('andril.account', {operation.Actor.UserId.ToString("D")}, true),
+                    set_config('andril.module', 'social', true),
+                    set_config('andril.social_consent_session', {sessionEpoch.ToString("D")}, true)
+                """, token);
+            var observedAt = await database.Database.SqlQueryRaw<DateTimeOffset>(
+                "SELECT clock_timestamp() AS \"Value\"").SingleAsync(token);
+            return new SocialConsentAuthorityEvidence(new AiConsentLifecycle(operation, sessionEpoch,
+                epoch, observedAt, true, true, true, true), ApprovedNotice);
         }
 
         var row = await database.Database.SqlQuery<ActorStateRow>($"""

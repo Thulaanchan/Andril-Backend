@@ -1,15 +1,22 @@
-namespace Andril.API.Authorization.Social;
+using Andril.Persistence.DbContexts;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Migrations;
 
-/// <summary>
-/// Executable additive schema candidate, applied only by the disposable PostgreSQL
-/// regression until deployment/cleanup is coordinated with M2. Contains no message
-/// text, prompt, recommendation, embedding or provider identifier. No runtime grants
-/// or automatic migration registration. Access expires with the existing session and
-/// module epoch; physical cleanup/retention is not established by this candidate.
-/// </summary>
-internal static class SocialContextualConversationOwnershipSchema
+#nullable disable
+
+namespace Andril.Persistence.Migrations.SocialRuntime;
+
+/// <summary>Private Social ownership and interaction metadata only. No public grants,
+/// automatic provider admission, content storage, or new retention interval.</summary>
+[DbContext(typeof(SocialRuntimeDbContext))]
+[Migration("20261205090000_SocialSelfContextOwnership")]
+public partial class SocialSelfContextOwnership : Migration
 {
-    internal const string CreateSql = """
+    protected override void BuildTargetModel(ModelBuilder modelBuilder) =>
+        modelBuilder.HasDefaultSchema("andril_social");
+
+    protected override void Up(MigrationBuilder migrationBuilder) => migrationBuilder.Sql("""
         CREATE TABLE andril_social_ai.self_context_ownership (
             conversation_id uuid NOT NULL DEFAULT gen_random_uuid(),
             operation_id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -250,5 +257,25 @@ internal static class SocialContextualConversationOwnershipSchema
             andril_social_ai.read_self_interaction(uuid,uuid),
             andril_social_ai.continue_self_context(uuid,uuid,uuid,uuid,uuid,uuid,uuid,uuid)
             FROM PUBLIC;
-        """;
+        """);
+
+    protected override void Down(MigrationBuilder migrationBuilder) => migrationBuilder.Sql("""
+        LOCK TABLE andril_social_ai.self_context_interactions, andril_social_ai.self_context_ownership
+            IN ACCESS EXCLUSIVE MODE;
+        DO $retained$ BEGIN
+            IF EXISTS (SELECT 1 FROM andril_social_ai.self_context_interactions)
+                OR EXISTS (SELECT 1 FROM andril_social_ai.self_context_ownership)
+            THEN RAISE EXCEPTION 'Retained Social context metadata prevents downgrade'; END IF;
+        END $retained$;
+        DROP FUNCTION andril_social_ai.continue_self_context(uuid,uuid,uuid,uuid,uuid,uuid,uuid,uuid);
+        DROP FUNCTION andril_social_ai.read_self_interaction(uuid,uuid);
+        DROP FUNCTION andril_social_ai.record_self_interaction(uuid,uuid,uuid,uuid,uuid,uuid,uuid,uuid,integer,text,uuid);
+        DROP FUNCTION andril_social_ai.close_self_context(uuid,uuid,uuid,uuid,uuid,uuid,uuid);
+        DROP FUNCTION andril_social_ai.read_self_context(uuid,uuid,uuid,uuid,uuid,uuid,uuid);
+        DROP FUNCTION andril_social_ai.create_self_context(uuid,uuid,uuid,uuid,uuid,uuid);
+        DROP FUNCTION andril_social_ai.self_context_actor_current(uuid,uuid,uuid,uuid,uuid);
+        DROP FUNCTION andril_social_ai.read_self_context_actor_epoch(uuid,uuid,uuid,uuid);
+        DROP TABLE andril_social_ai.self_context_interactions;
+        DROP TABLE andril_social_ai.self_context_ownership;
+        """);
 }
