@@ -69,7 +69,15 @@ paths:
                   currentConversationUseDescription: {type: string, nullable: true}
         '401': {description: Authentication required}
         '403': {description: Denied}
-        '404': {description: No selected scope}
+        '404':
+          description: No selected scope for the verified session and epoch
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [error]
+                properties:
+                  error: {type: string, enum: [no_selected_context]}
         '409': {description: Context status unavailable}
         '503': {description: Authority unavailable}
   /api/v1/social/ai/contextual/consent/decision:

@@ -58,7 +58,7 @@ internal static class SocialContextualAcquisitionEndpoints
                 reference=await ownership.ReadSelectedAsync(db,actor,session,token);
                 await tx.RollbackAsync(token);
             }
-            if (reference is null) return Results.NotFound();
+            if (reference is null) return Results.NotFound(new {error="no_selected_context"});
             var result=await consent.ReadStatusAsync(reference,token);
             var snapshot=result.Snapshot;
             var state=result.Outcome switch
