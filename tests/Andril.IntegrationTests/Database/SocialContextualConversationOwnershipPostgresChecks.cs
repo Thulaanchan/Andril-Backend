@@ -424,7 +424,15 @@ internal static class SocialContextualConversationOwnershipPostgresChecks
 
         // The actual M2 writer is used by the HTTP fixture for B's logout.
         // It must not change A's started metadata.
+        // The HTTP runtime must start without the test-only attempt privilege.
+        // The pending metadata and held mock response remain intact across B's logout.
+        await fixture.Sql(fixture.MigrationConnection,$"""
+            REVOKE EXECUTE ON FUNCTION {attemptFunction} FROM "{fixture.ReaderRole}";
+            """);
         await SocialContextualAcquisitionHttpChecks.RunAsync(fixture,a,b);
+        await fixture.Sql(fixture.MigrationConnection,$"""
+            GRANT EXECUTE ON FUNCTION {attemptFunction} TO "{fixture.ReaderRole}";
+            """);
         await using var inspection=new SocialDbContext(new DbContextOptionsBuilder<SocialDbContext>()
             .UseNpgsql(fixture.MigrationConnection).Options);
         async Task<int> State()=>await inspection.Database.SqlQuery<int>($"""
