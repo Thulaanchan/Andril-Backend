@@ -62,7 +62,7 @@ public sealed class AccountPolicyPersistenceTests
     }
 
     [LocalPostgresFact]
-    public async Task ConstraintsRejectInvalidRows_AndRlsHasNoPublicPolicy()
+    public async Task ConstraintsRejectInvalidRows_AndRlsHasRestrictiveRuntimeGuard()
     {
         await using var database = await LocalAccountDatabase.CreateAsync();
         await using var db = database.Open();
@@ -82,7 +82,11 @@ public sealed class AccountPolicyPersistenceTests
         await Reject(account.Id, PolicyActions.TermsAgreed, "test", PostgresErrorCodes.UniqueViolation);
         var enabled = await db.Database.SqlQueryRaw<bool>("SELECT relrowsecurity AS \"Value\" FROM pg_class WHERE oid = 'andril_identity.account_policy_records'::regclass").SingleAsync();
         Assert.True(enabled);
-        Assert.Equal(0, await db.Database.SqlQueryRaw<int>("SELECT count(*)::int AS \"Value\" FROM pg_policies WHERE schemaname = 'andril_identity' AND tablename = 'account_policy_records'").SingleAsync());
+        Assert.Equal(1, await db.Database.SqlQueryRaw<int>("""
+            SELECT count(*)::int AS "Value" FROM pg_policies
+            WHERE schemaname = 'andril_identity' AND tablename = 'account_policy_records'
+              AND policyname = 'accounts_runtime_guard' AND permissive = 'RESTRICTIVE'
+            """).SingleAsync());
     }
 
     [LocalPostgresFact]

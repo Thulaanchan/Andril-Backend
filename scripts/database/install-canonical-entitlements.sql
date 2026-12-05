@@ -1,5 +1,16 @@
 BEGIN;
 
+-- Direct execution must never overlay a partially installed authority. The
+-- deployment plan recognizes a verified complete installation before calling
+-- this script on retry.
+DO $$ BEGIN
+    IF to_regclass('andril_economy.premium_entitlement_transitions') IS NOT NULL
+       OR to_regprocedure('andril_economy.subscription_transition_revision(uuid)') IS NOT NULL
+       OR to_regprocedure('andril_economy.apply_subscription_transition(uuid,uuid,timestamptz,integer,timestamptz,text,text)') IS NOT NULL THEN
+        RAISE EXCEPTION 'Canonical entitlement authority already exists; verify complete installation before retry';
+    END IF;
+END $$;
+
 -- Compatible with the entitlement relation in M2's 20261126160000_InitialEconomy candidate.
 CREATE SCHEMA IF NOT EXISTS andril_economy;
 CREATE TABLE IF NOT EXISTS andril_economy.premium_entitlements (
@@ -27,7 +38,13 @@ BEGIN
             AND EXISTS (SELECT FROM pg_catalog.pg_constraint c WHERE c.conrelid = relation.oid
                 AND c.contype = 'f' AND c.convalidated AND c.confdeltype = 'c'
                 AND c.confrelid = 'andril_identity.accounts'::regclass
-                AND c.conname = 'fk_premium_entitlements_accounts')) THEN
+                AND c.conname = 'fk_premium_entitlements_accounts')
+            AND EXISTS (SELECT FROM pg_catalog.pg_attribute a WHERE a.attrelid = relation.oid
+                AND a.attname = 'account_id' AND a.atttypid = 'uuid'::regtype AND a.attnotnull)
+            AND EXISTS (SELECT FROM pg_catalog.pg_attribute a WHERE a.attrelid = relation.oid
+                AND a.attname = 'tier' AND a.atttypid = 'integer'::regtype AND a.attnotnull)
+            AND EXISTS (SELECT FROM pg_catalog.pg_attribute a WHERE a.attrelid = relation.oid
+                AND a.attname = 'updated_at_utc' AND a.atttypid = 'timestamptz'::regtype AND a.attnotnull)) THEN
         RAISE EXCEPTION 'Canonical entitlement ownership or schema is incompatible';
     END IF;
 END;

@@ -127,25 +127,99 @@ public static class DatabaseDeploymentPlan
             throw new InvalidOperationException("Non-loopback PostgreSQL deployments require SslMode=VerifyFull.");
         }
 
+        // Reject unknown or out-of-order history entries before the first DDL statement.
+        // EF's per-track migration call alone does not establish this whole-plan boundary.
+        await VerifyAppliedMigrationPrefixesAsync(connectionString, cancellationToken);
+
         var migrated = 0;
+        var installedEntitlements = false;
+        foreach (var track in OrderedTracks)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            // Canonical entitlements are a dependency of Groups, not a post-deployment step.
+            if (track.ContextType == typeof(GroupsDbContext)
+                && !string.IsNullOrWhiteSpace(installCanonicalEntitlementsSql))
+            {
+                await using var conn = new NpgsqlConnection(connectionString);
+                await conn.OpenAsync(cancellationToken);
+                var state = await ReadCanonicalEntitlementStateAsync(conn, cancellationToken);
+                if (state == 1)
+                {
+                    await using var cmd = new NpgsqlCommand(installCanonicalEntitlementsSql, conn);
+                    await cmd.ExecuteNonQueryAsync(cancellationToken);
+                    if (await ReadCanonicalEntitlementStateAsync(conn, cancellationToken) != 2)
+                        throw new InvalidOperationException("Canonical entitlement installation did not produce the expected objects.");
+                }
+                else if (state != 2)
+                    throw new InvalidOperationException("Canonical entitlement objects are partial or incompatible; review before retry.");
+                installedEntitlements = true;
+            }
+
+            await using var db = track.CreateDbContext(connectionString);
+            await db.Database.MigrateAsync(cancellationToken);
+            var expected = db.Database.GetMigrations().Order(StringComparer.Ordinal).ToArray();
+            var actual = (await db.Database.GetAppliedMigrationsAsync(cancellationToken))
+                .Order(StringComparer.Ordinal).ToArray();
+            if (!expected.SequenceEqual(actual, StringComparer.Ordinal))
+                throw new InvalidOperationException($"Migration history mismatch in {track.Name}.");
+            migrated++;
+        }
+
+        return new DeploymentSummary(migrated, installedEntitlements);
+    }
+
+    public static async Task VerifyAppliedMigrationPrefixesAsync(
+        string connectionString, CancellationToken cancellationToken = default)
+    {
         foreach (var track in OrderedTracks)
         {
             cancellationToken.ThrowIfCancellationRequested();
             await using var db = track.CreateDbContext(connectionString);
-            await db.Database.MigrateAsync(cancellationToken);
-            migrated++;
+            var source = db.Database.GetMigrations().Order(StringComparer.Ordinal).ToArray();
+            var applied = (await db.Database.GetAppliedMigrationsAsync(cancellationToken))
+                .Order(StringComparer.Ordinal).ToArray();
+            if (applied.Length > source.Length ||
+                !applied.SequenceEqual(source.Take(applied.Length), StringComparer.Ordinal))
+                throw new InvalidOperationException($"Migration history is incompatible in {track.Name}.");
         }
+    }
 
-        var installedEntitlements = false;
-        if (!string.IsNullOrWhiteSpace(installCanonicalEntitlementsSql))
-        {
-            await using var conn = new NpgsqlConnection(connectionString);
-            await conn.OpenAsync(cancellationToken);
-            await using var cmd = new NpgsqlCommand(installCanonicalEntitlementsSql, conn);
-            await cmd.ExecuteNonQueryAsync(cancellationToken);
-            installedEntitlements = true;
-        }
-
-        return new DeploymentSummary(migrated, installedEntitlements);
+    // 1 = Economy's base table only, 2 = complete canonical installation,
+    // 0 = partial/incompatible. Never infer completion from one object alone.
+    private static async Task<int> ReadCanonicalEntitlementStateAsync(NpgsqlConnection conn,
+        CancellationToken cancellationToken)
+    {
+        await using var cmd = new NpgsqlCommand("""
+            SELECT
+              to_regclass('andril_economy.premium_entitlements') IS NOT NULL,
+              to_regclass('andril_economy.premium_entitlement_transitions') IS NOT NULL,
+              to_regprocedure('andril_economy.subscription_transition_revision(uuid)') IS NOT NULL,
+              to_regprocedure('andril_economy.apply_subscription_transition(uuid,uuid,timestamptz,integer,timestamptz,text,text)') IS NOT NULL,
+              EXISTS (SELECT 1 FROM pg_catalog.pg_constraint
+                  WHERE conrelid = to_regclass('andril_economy.premium_entitlements')
+                    AND conname = 'ck_premium_entitlements_supported_state'
+                    AND contype = 'c' AND convalidated),
+              EXISTS (SELECT 1 FROM pg_catalog.pg_class c
+                  WHERE c.oid = to_regclass('andril_economy.premium_entitlements')
+                    AND c.relkind = 'r' AND c.relowner = current_user::regrole
+                    AND c.relrowsecurity AND NOT c.relforcerowsecurity),
+              EXISTS (SELECT 1 FROM pg_catalog.pg_class c
+                  WHERE c.oid = to_regclass('andril_economy.premium_entitlement_transitions')
+                    AND c.relkind = 'r' AND c.relowner = current_user::regrole
+                    AND c.relrowsecurity),
+              EXISTS (SELECT 1 FROM pg_catalog.pg_proc p
+                  WHERE p.oid = to_regprocedure('andril_economy.apply_subscription_transition(uuid,uuid,timestamptz,integer,timestamptz,text,text)')
+                    AND p.proowner = current_user::regrole AND p.prosecdef),
+              EXISTS (SELECT 1 FROM pg_catalog.pg_proc p
+                  WHERE p.oid = to_regprocedure('andril_economy.subscription_transition_revision(uuid)')
+                    AND p.proowner = current_user::regrole AND p.prosecdef)
+            """, conn);
+        await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
+        await reader.ReadAsync(cancellationToken);
+        var baseTable = reader.GetBoolean(0);
+        var additions = Enumerable.Range(1, 4).Select(reader.GetBoolean).ToArray();
+        var protections = Enumerable.Range(5, 4).All(reader.GetBoolean);
+        if (additions.All(x => !x)) return 1;
+        return baseTable && additions.All(x => x) && protections ? 2 : 0;
     }
 }

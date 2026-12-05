@@ -13,6 +13,7 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Npgsql;
 
 namespace Andril.API.Extensions;
 
@@ -41,6 +42,11 @@ public static class CommunicationChatRuntimeExtensions
         if (string.IsNullOrWhiteSpace(connectionString))
             throw new InvalidOperationException("Persistent Chat runtime requires ConnectionStrings:AndrilAccounts.");
 
+        var messagingConnection = configuration.GetConnectionString("AndrilMessagingRuntime");
+        var issuerConnection = configuration.GetConnectionString("AndrilMessagingGrantIssuer");
+        if (!ValidMessagingConnections(connectionString, messagingConnection, issuerConnection))
+            throw new InvalidOperationException("Persistent Chat requires separate restricted Messaging runtime and grant issuer connections.");
+
         var realtimeEnabled = chatEnabled && configuration.GetValue<bool>("Communication:Chat:RealtimeEnabled");
 
         services.TryAddSingleton(TimeProvider.System);
@@ -48,8 +54,10 @@ public static class CommunicationChatRuntimeExtensions
         services.TryAddScoped<Andril.Shared.Authentication.ICurrentUser, Andril.API.Authentication.HttpCurrentUser>();
         services.TryAddScoped<Andril.Common.Accounts.Onboarding.IOnboardingIdentity, Andril.API.Authentication.OnboardingIdentity>();
         services.AddDbContext<MessagingStoreDbContext>(options =>
-            options.UseNpgsql(connectionString, npgsql =>
+            options.UseNpgsql(messagingConnection, npgsql =>
                 npgsql.MigrationsHistoryTable("__EFMigrationsHistory_Messaging", "andril_chat")));
+        services.TryAddScoped<VerifiedChatWebhookEvidence>();
+        services.TryAddScoped<IChatOperationGrantIssuer, PostgresChatOperationGrantIssuer>();
         services.TryAddScoped<PostgresMessagingStore>();
         services.AddCommunicationAuthorizationAdapter();
 
@@ -66,6 +74,42 @@ public static class CommunicationChatRuntimeExtensions
 
         services.AddSingleton(new ChatRuntimeOptions(chatEnabled, realtimeEnabled, callingEnabled));
         return services;
+    }
+
+    private static bool ValidMessagingConnections(string accounts, string? runtime, string? issuer)
+    {
+        if (string.IsNullOrWhiteSpace(runtime) || string.IsNullOrWhiteSpace(issuer)) return false;
+        try
+        {
+            var a = new NpgsqlConnectionStringBuilder(accounts);
+            var r = new NpgsqlConnectionStringBuilder(runtime);
+            var i = new NpgsqlConnectionStringBuilder(issuer);
+            static string Role(string? user) => user?.Split('.', 2)[0] ?? "";
+            static string Suffix(string? user)
+            {
+                var index = user?.IndexOf('.') ?? -1;
+                return index < 0 ? "" : user![index..];
+            }
+            static bool Secure(NpgsqlConnectionStringBuilder x) =>
+                !string.IsNullOrWhiteSpace(x.Host) && !string.IsNullOrWhiteSpace(x.Database)
+                && (!string.IsNullOrWhiteSpace(x.Password) || !string.IsNullOrWhiteSpace(x.Passfile))
+                && (x.Host is "127.0.0.1" or "localhost" or "::1"
+                    || (x.SslMode == SslMode.VerifyFull && !string.IsNullOrWhiteSpace(x.RootCertificate)));
+            return Secure(a) && Secure(r) && Secure(i)
+                && Role(r.Username) == "andril_chat_runtime"
+                && Role(i.Username) == "andril_chat_grant_issuer"
+                && Suffix(a.Username) == Suffix(r.Username)
+                && Suffix(a.Username) == Suffix(i.Username)
+                && a.Username != r.Username && a.Username != i.Username
+                && string.Equals(r.Host, a.Host, StringComparison.OrdinalIgnoreCase)
+                && string.Equals(i.Host, a.Host, StringComparison.OrdinalIgnoreCase)
+                && r.Port == a.Port && i.Port == a.Port
+                && r.Database == a.Database && i.Database == a.Database
+                && (a.Host is "127.0.0.1" or "localhost" or "::1"
+                    || (string.Equals(a.RootCertificate, r.RootCertificate, StringComparison.OrdinalIgnoreCase)
+                        && string.Equals(a.RootCertificate, i.RootCertificate, StringComparison.OrdinalIgnoreCase)));
+        }
+        catch (ArgumentException) { return false; }
     }
 
     public static WebApplication MapVerifiedCommunicationChatRuntime(this WebApplication app)
@@ -446,11 +490,15 @@ public static class CommunicationChatRuntimeExtensions
             var roomCreated = await liveKit.CreateOrGetRoomAsync(roomName, cancellationToken);
             if (!roomCreated)
             {
-                await store.TransitionCallSessionAsync(request.CallId, 1, "failed", cancellationToken);
+                await store.TransitionCallSessionAuthorizedAsync(subject, module,
+                    request.ConversationId, actor.ModuleProfileId,
+                    request.CallId, 1, "failed", cancellationToken);
                 return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
             }
 
-            await store.TransitionCallSessionAsync(request.CallId, 1, "ringing", cancellationToken);
+            await store.TransitionCallSessionAuthorizedAsync(subject, module,
+                request.ConversationId, actor.ModuleProfileId,
+                request.CallId, 1, "ringing", cancellationToken);
             return Results.Created($"/api/v1/communication/calls/{request.CallId:D}", new
             {
                 callId = request.CallId,
@@ -583,7 +631,9 @@ public static class CommunicationChatRuntimeExtensions
                 return Results.Conflict(new { error = "call_not_joinable", status = session.Status });
 
             if (session.Status == "accepted")
-                await store.TransitionCallSessionAsync(session.CallId, session.Version, "connecting", cancellationToken);
+                await store.TransitionCallSessionAuthorizedAsync(subject, parsedModule,
+                    session.ConversationId, actor.ModuleProfileId,
+                    session.CallId, session.Version, "connecting", cancellationToken);
 
             var credential = liveKit.IssueParticipantToken(session.RoomName, actor.ModuleProfileId.ToString("N"), session.CallType);
             return Results.Ok(new
@@ -599,6 +649,7 @@ public static class CommunicationChatRuntimeExtensions
         app.MapPost("/api/v1/communication/calls/webhooks/livekit", async (
             HttpContext httpContext,
             LiveKitCallingClient liveKit,
+            VerifiedChatWebhookEvidence webhookEvidence,
             PostgresMessagingStore store,
             CancellationToken cancellationToken) =>
         {
@@ -614,6 +665,8 @@ public static class CommunicationChatRuntimeExtensions
             var evt = liveKit.VerifyWebhook(rawBody, authHeader);
             if (evt is null)
                 return Results.Unauthorized();
+
+            webhookEvidence.Accept(evt);
 
             var recorded = await store.TryRecordCallWebhookEventAsync(
                 evt.EventId,
@@ -661,7 +714,9 @@ public static class CommunicationChatRuntimeExtensions
         if (requireCallee && session.CalleeProfileId != actor.ModuleProfileId)
             return Results.Forbid();
 
-        var transitioned = await store.TransitionCallSessionAsync(callId, request.ExpectedVersion, nextStatus, cancellationToken);
+        var transitioned = await store.TransitionCallSessionAuthorizedAsync(subject, parsedModule,
+            session.ConversationId, actor.ModuleProfileId,
+            callId, request.ExpectedVersion, nextStatus, cancellationToken);
         if (!transitioned)
             return Results.Conflict(new { error = "call_transition_conflict" });
 
@@ -972,7 +1027,7 @@ public sealed class VerifiedChatHub(
 
         var sessionReader = Context.GetHttpContext()?.RequestServices.GetService<IProviderCurrentSessionReader>();
         if (sessionReader is null)
-            return true;
+            return false;
 
         var sessionClaim = Context.User?.FindFirst("session_id")?.Value;
         if (!Guid.TryParse(sessionClaim, out var sessionId) || sessionId == Guid.Empty)

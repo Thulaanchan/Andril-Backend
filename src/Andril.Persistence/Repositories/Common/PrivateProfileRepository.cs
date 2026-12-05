@@ -58,6 +58,10 @@ public sealed class PrivateProfileRepository(AccountsDbContext db) : IPrivatePro
             bool lockAccount = clock is not null || authorizedAction is not null;
             await using var tx = await db.Database.BeginTransactionAsync(
                 serializableLearning ? IsolationLevel.Serializable : lockAccount ? IsolationLevel.ReadCommitted : IsolationLevel.RepeatableRead, ct);
+            // The request's module is selected before any profile read. A separate
+            // issuer binds this selector to the verified subject on the backend.
+            await db.Database.ExecuteSqlInterpolatedAsync(
+                $"SELECT set_config('andril.module',{module},true)", ct);
             // Lock and read account row when executing authorized callbacks or profile creation/updates.
             Account? lockedAccount = null;
             if (lockAccount)

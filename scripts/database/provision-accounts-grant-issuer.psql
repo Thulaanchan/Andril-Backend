@@ -1,0 +1,54 @@
+-- Run interactively as the approved role administrator in the exact target
+-- database, after 20261205010000_AccountsRuntimeOperationGrants is applied.
+-- Supply -v expected_database=NAME; a mismatched target stops before mutation.
+-- The existing andril_accounts_runtime LOGIN is preserved. psql \password
+-- prompts privately; do not provide passwords in -v, environment or chat.
+\set ON_ERROR_STOP on
+-- Failed preflights deliberately raise SQL error so psql exits nonzero.
+\if :{?expected_database}
+\else
+\echo 'Set expected_database to the reviewed target database.'
+SELECT 1/0;
+\endif
+SELECT current_database() = :'expected_database' AS accounts_provision_target_ok \gset
+\if :accounts_provision_target_ok
+\else
+\echo 'STOP: unexpected database target.'
+SELECT 1/0;
+\endif
+BEGIN;
+DO $preflight$ BEGIN
+    IF to_regclass('andril_identity.runtime_operation_grants') IS NULL
+       OR to_regprocedure('andril_identity.issue_runtime_operation_grant(uuid,text,integer,bigint)') IS NULL
+       OR NOT EXISTS (
+           SELECT 1 FROM pg_catalog.pg_roles
+           WHERE rolname = 'andril_accounts_runtime' AND rolcanlogin
+             AND NOT rolsuper AND NOT rolbypassrls AND NOT rolcreatedb
+             AND NOT rolcreaterole AND NOT rolreplication AND NOT rolinherit
+       ) THEN
+        RAISE EXCEPTION 'Accounts migration or restricted runtime role is unavailable';
+    END IF;
+END $preflight$;
+CREATE ROLE andril_accounts_grant_issuer LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE
+    NOINHERIT NOBYPASSRLS;
+\password andril_accounts_grant_issuer
+
+REVOKE ALL ON SCHEMA andril_identity FROM PUBLIC;
+REVOKE ALL ON TABLE andril_identity.runtime_operation_grants
+    FROM PUBLIC, andril_accounts_runtime, andril_accounts_grant_issuer;
+REVOKE ALL ON FUNCTION andril_identity.issue_runtime_operation_grant(uuid,text,integer,bigint)
+    FROM PUBLIC, andril_accounts_runtime;
+REVOKE ALL ON FUNCTION andril_identity.runtime_grant_matches(uuid,text),
+    andril_identity.runtime_account_grant_matches(uuid,text)
+    FROM PUBLIC, andril_accounts_grant_issuer;
+GRANT USAGE ON SCHEMA andril_identity TO andril_accounts_grant_issuer;
+GRANT EXECUTE ON FUNCTION andril_identity.issue_runtime_operation_grant(uuid,text,integer,bigint)
+    TO andril_accounts_grant_issuer;
+GRANT EXECUTE ON FUNCTION andril_identity.runtime_grant_matches(uuid,text),
+    andril_identity.runtime_account_grant_matches(uuid,text)
+    TO andril_accounts_runtime;
+DO $target$ BEGIN
+    EXECUTE format('GRANT CONNECT ON DATABASE %I TO andril_accounts_grant_issuer',
+                   current_database());
+END $target$;
+COMMIT;

@@ -105,7 +105,13 @@ public sealed class ConfirmedAccountIdentityMiddleware(RequestDelegate next)
     {
         var sessionReader = context.RequestServices.GetService<IProviderCurrentSessionReader>();
         if (sessionReader is null)
-            return 200;
+        {
+            // A configured Accounts grant issuer can mint database authority only
+            // after current provider-session authority is available to this host.
+            var configuration = context.RequestServices.GetService<IConfiguration>();
+            return string.IsNullOrWhiteSpace(configuration?.GetConnectionString("AndrilAccountsGrantIssuer"))
+                ? 200 : 503;
+        }
 
         // LiveWalletReadAuthority enforces account existence before provider-session lookup on GET /api/v1/economy/wallet.
         if (HttpMethods.IsGet(context.Request.Method)

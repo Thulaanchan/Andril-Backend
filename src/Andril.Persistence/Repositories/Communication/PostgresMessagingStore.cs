@@ -3,6 +3,7 @@ using Andril.Communication.Interfaces;
 using Andril.Communication.Notifications;
 using Andril.Persistence.DbContexts;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 
 namespace Andril.Persistence.Repositories.Communication;
 
@@ -46,9 +47,84 @@ public sealed record StoredCallSession(
 /// </summary>
 public sealed class PostgresMessagingStore(
     MessagingStoreDbContext db,
-    TimeProvider? clock = null)
+    TimeProvider? clock = null,
+    IChatOperationGrantIssuer? grantIssuer = null)
 {
     private readonly TimeProvider _clock = clock ?? TimeProvider.System;
+
+    private async Task<GrantLease?> BeginGrantAsync(ChatOperationGrantScope scope,
+        CancellationToken cancellationToken)
+    {
+        // Direct construction is used by historical superuser-only fixtures.
+        // Production composition registers a required issuer and a restricted
+        // Messaging login. RLS denies a restricted login with no valid grant.
+        if (grantIssuer is null)
+            return new GrantLease(null);
+
+        var tx = await db.Database.BeginTransactionAsync(cancellationToken);
+        try
+        {
+            var restrictedRuntime = await db.Database.SqlQuery<bool>($"""
+                SELECT current_user = 'andril_chat_runtime'
+                   AND session_user = current_user
+                   AND NOT rolsuper AND NOT rolbypassrls
+                   AND NOT rolcreatedb AND NOT rolcreaterole AND NOT rolreplication
+                   AND NOT has_function_privilege(current_user,
+                       'andril_chat.issue_operation_grant(text,uuid,uuid,text,uuid,uuid,uuid,text,text,uuid,integer,bigint)',
+                       'EXECUTE') AS "Value"
+                FROM pg_catalog.pg_roles WHERE rolname = current_user
+                """).SingleAsync(cancellationToken);
+            if (!restrictedRuntime)
+            {
+                await tx.DisposeAsync();
+                return null;
+            }
+
+            var backend = await db.Database.SqlQuery<BackendIdentity>($"""
+                SELECT pg_backend_pid() AS "BackendPid",
+                       txid_current() AS "TransactionId"
+                """).SingleAsync(cancellationToken);
+            var token = await grantIssuer.IssueAsync(scope, backend.BackendPid,
+                backend.TransactionId, cancellationToken);
+            if (token is null || token.Token == Guid.Empty)
+            {
+                await tx.DisposeAsync();
+                return null;
+            }
+
+            await db.Database.ExecuteSqlInterpolatedAsync($"""
+                SELECT set_config('andril.chat_grant', {token.Token.ToString("D")}, true),
+                       set_config('andril.subject', {scope.SubjectId?.ToString("D") ?? ""}, true),
+                       set_config('andril.account', {token.AccountId?.ToString("D") ?? ""}, true),
+                       set_config('andril.module', {scope.Module ?? ""}, true),
+                       set_config('andril.profile', {scope.ActorProfileId?.ToString("D") ?? ""}, true)
+                """, cancellationToken);
+            return new GrantLease(tx);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            await tx.DisposeAsync();
+            throw;
+        }
+        catch
+        {
+            await tx.DisposeAsync();
+            return null;
+        }
+    }
+
+    private sealed record BackendIdentity(int BackendPid, long TransactionId);
+
+    private sealed class GrantLease(IDbContextTransaction? transaction) : IAsyncDisposable
+    {
+        public Task CommitAsync(CancellationToken cancellationToken) => transaction is null
+            ? Task.CompletedTask
+            : transaction.CommitAsync(cancellationToken);
+
+        public ValueTask DisposeAsync() => transaction is null
+            ? ValueTask.CompletedTask
+            : transaction.DisposeAsync();
+    }
 
     public async Task<IReadOnlyList<StoredChatConversationSummary>> ListConversationsAsync(
         Guid subjectId,
@@ -62,6 +138,9 @@ public sealed class PostgresMessagingStore(
         if (moduleKey is null || subjectId == Guid.Empty || actorProfileId == Guid.Empty || limit is < 1 or > 100)
             return [];
 
+        await using var lease = await BeginGrantAsync(new("list", subjectId, moduleKey, actorProfileId, null), cancellationToken);
+        if (lease is null) return [];
+
         var rows = await db.Database.SqlQuery<ConversationSummaryRow>($"""
             SELECT conversation_id AS "ConversationId",
                    conversation_kind AS "Kind",
@@ -70,6 +149,8 @@ public sealed class PostgresMessagingStore(
                    unread_count AS "UnreadCount"
             FROM andril_chat.list_conversations({subjectId}, {moduleKey}, {actorProfileId}, {limit})
             """).ToListAsync(cancellationToken);
+
+        await lease.CommitAsync(cancellationToken);
 
         return rows
             .Select(r => new StoredChatConversationSummary(r.ConversationId, r.Kind, r.GroupId, r.LastMessageAtUtc, r.UnreadCount))
@@ -96,7 +177,11 @@ public sealed class PostgresMessagingStore(
             return false;
         }
 
-        return await db.Database.SqlQuery<bool>($"""
+        await using var lease = await BeginGrantAsync(new("create_direct", subjectId, moduleKey,
+            actorProfileId, conversationId, peerProfileId), cancellationToken);
+        if (lease is null) return false;
+
+        var created = await db.Database.SqlQuery<bool>($"""
             SELECT andril_chat.create_or_get_conversation(
                 {subjectId},
                 {moduleKey},
@@ -104,6 +189,8 @@ public sealed class PostgresMessagingStore(
                 {actorProfileId},
                 {peerProfileId}) AS "Value"
             """).SingleAsync(cancellationToken);
+        await lease.CommitAsync(cancellationToken);
+        return created;
     }
 
     public async Task<Guid?> CreateOrSyncGroupConversationAsync(
@@ -125,7 +212,11 @@ public sealed class PostgresMessagingStore(
             return null;
         }
 
-        return await db.Database.SqlQuery<Guid?>($"""
+        await using var lease = await BeginGrantAsync(new("sync_group", subjectId, moduleKey,
+            actorProfileId, conversationId, groupId, GroupId: groupId), cancellationToken);
+        if (lease is null) return null;
+
+        var resolved = await db.Database.SqlQuery<Guid?>($"""
             SELECT andril_chat.create_or_sync_group_conversation(
                 {subjectId},
                 {moduleKey},
@@ -133,6 +224,8 @@ public sealed class PostgresMessagingStore(
                 {groupId},
                 {actorProfileId}) AS "Value"
             """).SingleAsync(cancellationToken);
+        await lease.CommitAsync(cancellationToken);
+        return resolved;
     }
 
     public async Task<StoredMessagingMessage?> AppendMessageAsync(
@@ -152,6 +245,10 @@ public sealed class PostgresMessagingStore(
             ?? throw new ArgumentOutOfRangeException(nameof(module), "Unsupported Chat module.");
         if (subjectId == Guid.Empty || messageId == Guid.Empty || senderProfileId == Guid.Empty)
             return null;
+
+        await using var lease = await BeginGrantAsync(new("append", subjectId, moduleKey,
+            senderProfileId, conversationId, messageId), cancellationToken);
+        if (lease is null) return null;
 
         var createdAtUtc = _clock.GetUtcNow();
         var persisted = await db.Database.SqlQuery<bool>($"""
@@ -181,6 +278,8 @@ public sealed class PostgresMessagingStore(
                 {senderProfileId},
                 {messageId})
             """).SingleOrDefaultAsync(cancellationToken);
+
+        await lease.CommitAsync(cancellationToken);
 
         return canonical is null
             ? null
@@ -222,6 +321,10 @@ public sealed class PostgresMessagingStore(
             return [];
         }
 
+        await using var lease = await BeginGrantAsync(new("read", subjectId, moduleKey,
+            actorProfileId, conversationId), cancellationToken);
+        if (lease is null) return [];
+
         IReadOnlyList<MessageRow> rows;
         if (beforeUtc is null)
         {
@@ -256,6 +359,8 @@ public sealed class PostgresMessagingStore(
                 """).ToListAsync(cancellationToken);
         }
 
+        await lease.CommitAsync(cancellationToken);
+
         return rows
             .Select(r => new StoredMessagingMessage(
                 r.MessageId,
@@ -289,8 +394,12 @@ public sealed class PostgresMessagingStore(
             return false;
         }
 
+        await using var lease = await BeginGrantAsync(new("receipt", subjectId, moduleKey,
+            actorProfileId, conversationId, messageId), cancellationToken);
+        if (lease is null) return false;
+
         var now = _clock.GetUtcNow().ToUniversalTime();
-        return await db.Database.SqlQuery<bool>($"""
+        var recorded = await db.Database.SqlQuery<bool>($"""
             SELECT andril_chat.record_message_receipt(
                 {subjectId},
                 {moduleKey},
@@ -300,6 +409,8 @@ public sealed class PostgresMessagingStore(
                 {normalizedKind},
                 {now}) AS "Value"
             """).SingleAsync(cancellationToken);
+        await lease.CommitAsync(cancellationToken);
+        return recorded;
     }
 
     public async Task<IReadOnlyList<StoredMessageReceipt>> ReadMessageReceiptsAsync(
@@ -321,7 +432,11 @@ public sealed class PostgresMessagingStore(
             return [];
         }
 
-        return await db.Database.SqlQuery<StoredMessageReceipt>($"""
+        await using var lease = await BeginGrantAsync(new("read_receipts", subjectId, moduleKey,
+            actorProfileId, conversationId, messageId), cancellationToken);
+        if (lease is null) return [];
+
+        var receipts = await db.Database.SqlQuery<StoredMessageReceipt>($"""
             SELECT reader_profile_id AS "ReaderProfileId",
                    delivered_at_utc AS "DeliveredAtUtc",
                    read_at_utc AS "ReadAtUtc"
@@ -332,6 +447,8 @@ public sealed class PostgresMessagingStore(
                 {actorProfileId},
                 {messageId})
             """).ToListAsync(cancellationToken);
+        await lease.CommitAsync(cancellationToken);
+        return receipts;
     }
 
     public async Task<bool> CreateCallSessionAsync(
@@ -361,8 +478,12 @@ public sealed class PostgresMessagingStore(
             return false;
         }
 
+        await using var lease = await BeginGrantAsync(new("create_call", callerSubjectId, moduleKey,
+            callerProfileId, conversationId, callId), cancellationToken);
+        if (lease is null) return false;
+
         var now = _clock.GetUtcNow().ToUniversalTime();
-        return await db.Database.SqlQuery<bool>($"""
+        var created = await db.Database.SqlQuery<bool>($"""
             SELECT andril_chat.create_call_session(
                 {callId},
                 {moduleKey},
@@ -374,6 +495,8 @@ public sealed class PostgresMessagingStore(
                 {calleeProfileId},
                 {now}) AS "Value"
             """).SingleAsync(cancellationToken);
+        await lease.CommitAsync(cancellationToken);
+        return created;
     }
 
     public async Task<StoredCallSession?> ReadCallSessionAsync(
@@ -388,6 +511,10 @@ public sealed class PostgresMessagingStore(
         if (moduleKey is null || subjectId == Guid.Empty || callId == Guid.Empty || actorProfileId == Guid.Empty)
             return null;
 
+        await using var lease = await BeginGrantAsync(new("read_call", subjectId, moduleKey,
+            actorProfileId, null, callId), cancellationToken);
+        if (lease is null) return null;
+
         var row = await db.Database.SqlQuery<CallSessionRow>($"""
             SELECT call_id AS "CallId",
                    conversation_id AS "ConversationId",
@@ -400,6 +527,8 @@ public sealed class PostgresMessagingStore(
                    updated_at_utc AS "UpdatedAtUtc"
             FROM andril_chat.read_call_session({subjectId}, {moduleKey}, {callId}, {actorProfileId})
             """).SingleOrDefaultAsync(cancellationToken);
+
+        await lease.CommitAsync(cancellationToken);
 
         return row is null
             ? null
@@ -416,24 +545,44 @@ public sealed class PostgresMessagingStore(
                 row.UpdatedAtUtc);
     }
 
-    public async Task<bool> TransitionCallSessionAsync(
+    public Task<bool> TransitionCallSessionAsync(
         Guid callId,
         long expectedVersion,
         string nextStatus,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        TransitionCallSessionCoreAsync(new("transition_call", null, null, null,
+            null, callId, nextStatus?.Trim().ToLowerInvariant()),
+            callId, expectedVersion, nextStatus, cancellationToken);
+
+    public Task<bool> TransitionCallSessionAuthorizedAsync(
+        Guid subjectId, ChatModule module, Guid conversationId, Guid actorProfileId,
+        Guid callId, long expectedVersion, string nextStatus,
+        CancellationToken cancellationToken = default) =>
+        TransitionCallSessionCoreAsync(new("transition_call", subjectId, ToModuleKey(module),
+            actorProfileId, conversationId, callId, nextStatus?.Trim().ToLowerInvariant()),
+            callId, expectedVersion, nextStatus, cancellationToken);
+
+    private async Task<bool> TransitionCallSessionCoreAsync(
+        ChatOperationGrantScope scope, Guid callId, long expectedVersion,
+        string? nextStatus, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (callId == Guid.Empty || expectedVersion < 1 || string.IsNullOrWhiteSpace(nextStatus))
             return false;
 
+        await using var lease = await BeginGrantAsync(scope, cancellationToken);
+        if (lease is null) return false;
+
         var now = _clock.GetUtcNow().ToUniversalTime();
-        return await db.Database.SqlQuery<bool>($"""
+        var transitioned = await db.Database.SqlQuery<bool>($"""
             SELECT andril_chat.transition_call_session(
                 {callId},
                 {expectedVersion},
                 {nextStatus.Trim().ToLowerInvariant()},
                 {now}) AS "Value"
             """).SingleAsync(cancellationToken);
+        await lease.CommitAsync(cancellationToken);
+        return transitioned;
     }
 
     public async Task<bool> TryRecordCallWebhookEventAsync(
@@ -451,8 +600,13 @@ public sealed class PostgresMessagingStore(
             return false;
         }
 
+        await using var lease = await BeginGrantAsync(new("webhook", null, null, null,
+            null, null, providerEventId.Trim(),
+            $"{roomName.Trim()}\n{eventKind.Trim().ToLowerInvariant()}\n{fingerprint.Trim()}"), cancellationToken);
+        if (lease is null) return false;
+
         var now = _clock.GetUtcNow().ToUniversalTime();
-        return await db.Database.SqlQuery<bool>($"""
+        var recorded = await db.Database.SqlQuery<bool>($"""
             SELECT andril_chat.record_call_webhook_event(
                 {providerEventId.Trim()},
                 {roomName.Trim()},
@@ -460,6 +614,8 @@ public sealed class PostgresMessagingStore(
                 {fingerprint.Trim()},
                 {now}) AS "Value"
             """).SingleAsync(cancellationToken);
+        await lease.CommitAsync(cancellationToken);
+        return recorded;
     }
 
     private static string? ToModuleKey(ChatModule module) => module switch

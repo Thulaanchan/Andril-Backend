@@ -1,4 +1,5 @@
 using Andril.API.Authorization.Hobbies;
+using Andril.API.Authentication;
 using Andril.API.Middleware;
 using Andril.API.Configuration;
 using Andril.API.Integrations;
@@ -93,7 +94,10 @@ public static class AccountServiceCollectionExtensions
         services.AddScoped<IAccountEligibilityService, AccountEligibilityService>();
         services.AddScoped<IAccountDemographicsRepository, AccountDemographicsRepository>();
         services.AddExceptionHandler<EligibilityExceptionHandler>();
-        services.AddDbContext<AccountsDbContext>(options =>
+        services.AddHttpContextAccessor();
+        services.AddScoped<AccountsRuntimeGrantInterceptor>();
+        services.AddScoped<AccountsRuntimeTransactionInterceptor>();
+        services.AddDbContext<AccountsDbContext>((provider, options) =>
         {
             var connection = configuration.GetConnectionString("AndrilAccounts");
             if (string.IsNullOrWhiteSpace(connection)) throw new AccountStoreUnavailableException();
@@ -103,10 +107,15 @@ public static class AccountServiceCollectionExtensions
                 settings = new NpgsqlConnectionStringBuilder(connection) { IncludeErrorDetail = false };
                 if (string.IsNullOrWhiteSpace(settings.Host) || string.IsNullOrWhiteSpace(settings.Database))
                     throw new AccountStoreUnavailableException();
+                if (settings.Host is not ("localhost" or "127.0.0.1" or "::1")
+                    && settings.Username?.Split('.', 2)[0] != "andril_accounts_runtime")
+                    throw new AccountStoreUnavailableException();
             }
             catch (ArgumentException) { throw new AccountStoreUnavailableException(); }
             options.UseNpgsql(settings.ConnectionString, npgsql =>
                 npgsql.MigrationsHistoryTable("__EFMigrationsHistory", "andril_identity"));
+            options.AddInterceptors(provider.GetRequiredService<AccountsRuntimeGrantInterceptor>(),
+                provider.GetRequiredService<AccountsRuntimeTransactionInterceptor>());
             // No startup migration, database creation, sensitive logging, or credentials in source.
         });
         services.AddExceptionHandler<AccountExceptionHandler>();
