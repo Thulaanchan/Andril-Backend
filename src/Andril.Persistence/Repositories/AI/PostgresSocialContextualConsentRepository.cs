@@ -121,6 +121,50 @@ public sealed class PostgresSocialContextualConsentRepository(DbContextOptions<S
         }, cancellationToken);
     }
 
+    // Metadata checks are not provider admission. Reauthorize the exact pending
+    // reference in a fresh canonical transaction before any internal continuation.
+    public Task<bool> CheckServerAttemptMetadataAsync(AiConsentPendingReference pending,
+        CancellationToken cancellationToken = default) =>
+        OperateServerAttemptMetadataAsync(pending, false, cancellationToken);
+
+    public Task<bool> FenceServerAttemptMetadataAsync(AiConsentPendingReference pending,
+        CancellationToken cancellationToken = default) =>
+        OperateServerAttemptMetadataAsync(pending, true, cancellationToken);
+
+    private Task<bool> OperateServerAttemptMetadataAsync(AiConsentPendingReference pending,
+        bool fence, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!functionOnlySelfContext || pending is null ||
+            !AiContextualConsentPolicy.ValidReference(pending.Reference) ||
+            pending.ConsentRevision == Guid.Empty || pending.AttemptId == Guid.Empty)
+            return Task.FromResult(false);
+        var reference = pending.Reference;
+        return RunAsync(reference.Operation, false, async (db, ct) =>
+        {
+            if (await ResolveAsync(db, reference, ct) is null ||
+                !await db.Database.SqlQueryRaw<bool>("""
+                    SELECT coalesce(has_function_privilege(
+                        to_regprocedure('andril_social_ai.operate_self_attempt_metadata(uuid,uuid,uuid,uuid,uuid,uuid,text,uuid,uuid)'),
+                        'EXECUTE'),false) AS "Value"
+                    """).SingleAsync(ct)) return false;
+            var actor = reference.Operation.Actor;
+            var action = fence ? "fence" : "check";
+            var result = await db.Database.SqlQuery<AttemptMetadata>($"""
+                SELECT attempt_id AS "AttemptId", consent_revision AS "ConsentRevision"
+                FROM andril_social_ai.operate_self_attempt_metadata({actor.UserId},{actor.ModuleProfileId},
+                    {reference.Operation.ConversationId},{reference.Operation.OperationId},
+                    {reference.SessionEpoch},{reference.ModuleEpoch},{action},{pending.ConsentRevision},{pending.AttemptId})
+                """).SingleOrDefaultAsync(ct);
+            if (result is null) return false;
+            if (result.AttemptId != pending.AttemptId || result.ConsentRevision == Guid.Empty ||
+                (fence ? result.ConsentRevision == pending.ConsentRevision :
+                    result.ConsentRevision != pending.ConsentRevision))
+                throw new InvalidOperationException("Invalid server attempt metadata.");
+            return true;
+        }, cancellationToken);
+    }
+
     private sealed record AttemptMetadata(Guid AttemptId, Guid ConsentRevision);
 
     public Task<AiConsentLifecycle?> ReadLifecycleAsync(AiOperationReference operation, CancellationToken cancellationToken = default) =>
