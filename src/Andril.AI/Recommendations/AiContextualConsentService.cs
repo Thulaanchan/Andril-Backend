@@ -18,6 +18,23 @@ public sealed class AiContextualConsentService
         _repository = repository ?? throw new ArgumentNullException(nameof(repository));
     }
 
+    /// <summary>Internal recovery of an existing consent reference, not first-time issuance.
+    /// Resolve the caller before querying; a selector supplied by a client is not an identity.</summary>
+    public async Task<AiConsentReference?> RecoverExistingReferenceAsync(
+        Andril.AI.DTOs.AiOperationReference operation, AiConsentPurpose purpose,
+        CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!AiOperationPolicy.ValidReference(operation) ||
+            !AiContextualConsentPolicy.ValidPurpose(purpose)) return null;
+        var actor = await _authorization.GetAuthorizedActorAsync(operation.Actor.Module, cancellationToken);
+        if (actor != operation.Actor) return null;
+        var recovered = await _repository.RecoverExistingReferenceAsync(operation, purpose, cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
+        return AiContextualConsentPolicy.ValidReference(recovered) &&
+            recovered!.Operation == operation && recovered.Purpose == purpose ? recovered : null;
+    }
+
     public async Task<AiConsentResult> ApplyAsync(AiConsentRequest request, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();

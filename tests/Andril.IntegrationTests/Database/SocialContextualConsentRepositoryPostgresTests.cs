@@ -43,9 +43,18 @@ public sealed class SocialContextualConsentRepositoryPostgresTests
     {
         await using var fixture = await ConsentFixture.CreateAsync();
         var first = await fixture.AddOperationAsync();
+        Assert.Null(await fixture.Repository.RecoverExistingReferenceAsync(first.Operation, first.Purpose));
         var offer = await fixture.ApplyAsync(new AiConsentOfferRequest(first, Guid.NewGuid()));
+        Assert.Equal(first, await fixture.Repository.RecoverExistingReferenceAsync(first.Operation, first.Purpose));
+        Assert.Null(await fixture.Repository.RecoverExistingReferenceAsync(
+            first.Operation with { ConversationId = Guid.NewGuid() }, first.Purpose));
+        Assert.Null(await fixture.Repository.RecoverExistingReferenceAsync(
+            first.Operation with { Actor = first.Operation.Actor with { ModuleProfileId = Guid.NewGuid() } }, first.Purpose));
+        Assert.Null(await fixture.Repository.RecoverExistingReferenceAsync(
+            first.Operation, first.Purpose with { ScopeId = "participant" }));
         var declined = await fixture.RecordDecisionAsync(first, offer.Snapshot!.Revision, AiConsentDecision.NotNow);
         Assert.Equal(AiConsentOutcome.DecisionRecorded, (await fixture.ApplyAsync(declined)).Outcome);
+        Assert.Null(await fixture.Repository.RecoverExistingReferenceAsync(first.Operation, first.Purpose));
         var second = await fixture.AddOperationAsync(first.Operation.ConversationId);
         Assert.Equal(AiConsentOutcome.Suppressed, (await fixture.ApplyAsync(new AiConsentOfferRequest(second, Guid.NewGuid()))).Outcome);
         var evidence = await fixture.RecordEventAsync(second, "new", null, null);
@@ -61,6 +70,7 @@ public sealed class SocialContextualConsentRepositoryPostgresTests
             UPDATE andril_social_ai.consents SET offered_at_utc = clock_timestamp() - interval '6 minutes',
                 granted_at_utc = clock_timestamp() - interval '5 minutes' WHERE operation_id = {second.Operation.OperationId}
             """);
+        Assert.Null(await fixture.Repository.RecoverExistingReferenceAsync(second.Operation, second.Purpose));
         Assert.Equal(AiConsentOutcome.Expired, (await fixture.ApplyAsync(
             new AiConsentStartRequest(second, Guid.NewGuid(), grant.Snapshot!.Revision, attempt))).Outcome);
 
@@ -70,6 +80,7 @@ public sealed class SocialContextualConsentRepositoryPostgresTests
         Assert.Equal(AiConsentOutcome.Denied, (await fixture.Repository.ReadStatusAsync(otherConversation, fixture.Hint(otherConversation))).Outcome);
         await db.Database.ExecuteSqlInterpolatedAsync($"UPDATE andril_consent_fixture.scopes SET session_epoch = gen_random_uuid(), module_epoch = gen_random_uuid() WHERE operation_id = {pending.Operation.OperationId}");
         Assert.Equal(AiConsentOutcome.Denied, (await fixture.Repository.ReadStatusAsync(pending, fixture.Hint(pending))).Outcome);
+        Assert.Null(await fixture.Repository.RecoverExistingReferenceAsync(pending.Operation, pending.Purpose));
         var eventId = await fixture.RecordEventAsync(pending, "system", null, (int)AiConsentRevocationReason.ModuleSwitch);
         var invalidation = new AiConsentSystemInvalidation(eventId, pending, AiConsentRevocationReason.ModuleSwitch);
         Assert.Equal(AiConsentSystemOutcome.Invalidated, (await fixture.Repository.InvalidateFromSystemAsync(invalidation)).Outcome);
