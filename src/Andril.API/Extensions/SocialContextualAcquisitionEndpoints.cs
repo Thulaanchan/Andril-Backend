@@ -23,6 +23,7 @@ internal static class SocialContextualAcquisitionEndpoints
     {
         group.MapPost("/context/acquire", AcquireAsync);
         group.MapGet("/context/recover", RecoverAsync);
+        group.MapPost("/context/recover", ReconcileAsync);
         group.MapPost("/consent/decision", DecideAsync);
     }
 
@@ -79,6 +80,39 @@ internal static class SocialContextualAcquisitionEndpoints
                 noticeRevision=notice?.Revision,recommendationDescription=notice?.RecommendationDescription,
                 currentConversationUseDescription=notice?.CurrentConversationUseDescription
             });
+        }
+        catch(Exception ex) when(ex is UnauthorizedAccessException or ProfileAccessDeniedException)
+        { return Results.Forbid(); }
+        catch(InvalidOperationException) { return Results.StatusCode(StatusCodes.Status503ServiceUnavailable); }
+    }
+
+    // Explicit user recovery can finish a previously committed request, but never
+    // creates an interaction or grants consent. GET remains read-only.
+    private static async Task<IResult> ReconcileAsync(HttpContext http, ICurrentUser currentUser,
+        IOnboardingIdentity identity, IAiActorAuthorization authorization, SocialDbContext db,
+        PostgresSocialContextualConversationOwnership ownership, AiContextualConsentService consent,
+        CancellationToken token)
+    {
+        http.Response.Headers.CacheControl = "no-store";
+        if (!TrySession(http,currentUser,identity,out var session)) return Results.Unauthorized();
+        try
+        {
+            var actor=await authorization.GetAuthorizedActorAsync(AiModule.Social,token);
+            if (actor is null) return Results.Forbid();
+            (AiConsentReference Reference, Guid RequestId, Guid EvidenceId)? interrupted;
+            await using (var tx=await db.Database.BeginTransactionAsync(token))
+            {
+                interrupted=await ownership.ReadInterruptedAsync(db,actor,session,token);
+                await tx.RollbackAsync(token);
+            }
+            if (interrupted is { } original)
+            {
+                // Canonical consent transaction independently rechecks current ownership,
+                // exact event, session, notice and revision. Concurrent recovery is idempotent.
+                await consent.IssueOfferForVerifiedRequestAsync(original.Reference.Operation,
+                    original.Reference.Purpose,original.RequestId,original.EvidenceId,token);
+            }
+            return await RecoverAsync(http,currentUser,identity,authorization,db,ownership,consent,token);
         }
         catch(Exception ex) when(ex is UnauthorizedAccessException or ProfileAccessDeniedException)
         { return Results.Forbid(); }
