@@ -40,6 +40,14 @@ public sealed class WorkstreamBAdminSafetyPostgresTests
         await using (var accountsMigrate = new AccountsDbContext(accountsOptions))
             await accountsMigrate.Database.MigrateAsync();
 
+        // Social session invalidation depends on the canonical M2 authority chain.
+        await using (var economyPrerequisite = new EconomyDbContext(new DbContextOptionsBuilder<EconomyDbContext>()
+            .UseNpgsql(store.Database.ConnectionString, p => p.MigrationsHistoryTable("__EFMigrationsHistory_Economy", "andril_economy")).Options))
+            await economyPrerequisite.Database.MigrateAsync();
+        await using (var authorityPrerequisite = new FinancialAuthorityDbContext(new DbContextOptionsBuilder<FinancialAuthorityDbContext>()
+            .UseNpgsql(store.Database.ConnectionString, p => p.MigrationsHistoryTable(FinancialAuthorityDbContext.History, FinancialAuthorityDbContext.Schema)).Options))
+            await authorityPrerequisite.Database.MigrateAsync();
+
         var socialRuntimeOptions = new DbContextOptionsBuilder<SocialRuntimeDbContext>()
             .UseNpgsql(store.Database.ConnectionString)
             .Options;

@@ -197,7 +197,24 @@ internal static class SocialContextualAcquisitionHttpChecks
             conversationId=conversation,operationId=finalOperation,
             offerRevision=finalOffer.GetProperty("revision").GetGuid(),noticeRevision=notice,action="allow"},"b"),HttpStatusCode.OK);
         Assert.Equal("GrantedUnused",finalGrant.GetProperty("state").GetString());
-        Assert.Equal(2L,await database.SessionEvent(database.B,"revoke",1));
+        var logoutEvent=Guid.NewGuid();
+        Assert.Equal(2L,await database.SessionEvent(database.B,"revoke",1,logoutEvent));
+        await using (var inspection=new SocialDbContext(new DbContextOptionsBuilder<SocialDbContext>()
+            .UseNpgsql(database.MigrationConnection).Options))
+        {
+            Assert.Equal(6,await inspection.Database.SqlQuery<int>($"""
+                SELECT state AS "Value" FROM andril_social_ai.consents WHERE operation_id={finalOperation}
+                """).SingleAsync());
+            Assert.Equal(1,await inspection.Database.SqlQuery<int>($"""
+                SELECT count(*)::integer AS "Value" FROM andril_social_ai.consent_invalidations
+                WHERE operation_id={finalOperation} AND reason=2
+                """).SingleAsync());
+            Assert.Equal(2L,await database.SessionEvent(database.B,"revoke",1,logoutEvent));
+            Assert.Equal(1,await inspection.Database.SqlQuery<int>($"""
+                SELECT count(*)::integer AS "Value" FROM andril_social_ai.consent_invalidations
+                WHERE operation_id={finalOperation} AND reason=2
+                """).SingleAsync());
+        }
         var staleStatus=new {conversationId=conversation,operationId=finalOperation,sessionEpoch=session,moduleEpoch=epoch};
         using(var stale=await Post("/consent/status",staleStatus,"b"))
         {
