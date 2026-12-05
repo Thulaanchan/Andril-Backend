@@ -43,6 +43,17 @@ internal sealed class PostgresSocialContextualConversationOwnership(
             Purpose, sessionId, binding.ModuleEpoch);
     }
 
+    // Selectors alone never grant access. Resolve current server epochs; the
+    // caller must still prove selection/interaction through the database functions.
+    internal async Task<AiConsentReference?> ResolveReferenceAsync(SocialDbContext db,
+        AiAuthorizedActor actor, Guid sessionId, Guid conversationId, Guid operationId, CancellationToken token)
+    {
+        if (conversationId == Guid.Empty || operationId == Guid.Empty) return null;
+        var binding = await ResolveAsync(db, actor, sessionId, token);
+        return binding is null ? null : new(new AiOperationReference(actor, conversationId, operationId),
+            Purpose, sessionId, binding.ModuleEpoch);
+    }
+
     public async Task<SocialConsentScopeObservation?> ReadScopeAsync(SocialDbContext db,
         AiConsentReference reference, CancellationToken token)
     {

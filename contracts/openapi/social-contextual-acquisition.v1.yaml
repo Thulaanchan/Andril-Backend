@@ -1,0 +1,84 @@
+openapi: 3.0.3
+info:
+  title: ANDRIL Social contextual consent acquisition (candidate)
+  version: '1.0'
+  description: Default-off consent metadata only. Not a generation contract or an active production API inventory entry.
+paths:
+  /api/v1/social/ai/contextual/context/acquire:
+    post:
+      operationId: acquireSocialContextualConsent
+      security: [{bearerAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [requestId]
+              properties:
+                requestId: {type: string, format: uuid}
+                previousConversationId: {type: string, format: uuid, nullable: true}
+                previousOperationId: {type: string, format: uuid, nullable: true}
+              description: Previous IDs must both be absent or both be present. Session, owner and epochs are server-resolved. Request ID is idempotency only.
+      responses:
+        '200':
+          description: Exact new or reconciled awaiting-consent offer; no grant or recommendation.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [outcome, state, revision, conversationId, operationId, sessionEpoch, moduleEpoch, noticeRevision, recommendationDescription, currentConversationUseDescription]
+                properties:
+                  outcome: {type: string, enum: [Offered, AlreadyRecorded]}
+                  state: {type: string, enum: [AwaitingConsent]}
+                  revision: {type: string, format: uuid}
+                  conversationId: {type: string, format: uuid}
+                  operationId: {type: string, format: uuid}
+                  sessionEpoch: {type: string, format: uuid}
+                  moduleEpoch: {type: string, format: uuid}
+                  noticeRevision: {type: string}
+                  recommendationDescription: {type: string}
+                  currentConversationUseDescription: {type: string}
+        '400': {description: Invalid request}
+        '401': {description: Authentication required}
+        '403': {description: Denied}
+        '409': {description: Context or offer unavailable}
+        '503': {description: Authority unavailable}
+  /api/v1/social/ai/contextual/consent/decision:
+    post:
+      operationId: decideSocialContextualConsent
+      security: [{bearerAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [requestId, conversationId, operationId, offerRevision, noticeRevision, action]
+              properties:
+                requestId: {type: string, format: uuid}
+                conversationId: {type: string, format: uuid}
+                operationId: {type: string, format: uuid}
+                offerRevision: {type: string, format: uuid}
+                noticeRevision: {type: string}
+                action: {type: string, enum: [allow, not_now]}
+      responses:
+        '200':
+          description: Content-free canonical consent outcome; never dispatch authorization.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [outcome, state, revision]
+                properties:
+                  outcome: {type: string}
+                  state: {type: string, nullable: true}
+                  revision: {type: string, format: uuid, nullable: true}
+        '400': {description: Invalid request or stale notice}
+        '401': {description: Authentication required}
+        '403': {description: Denied}
+        '409': {description: Decision conflict}
+        '503': {description: Authority unavailable}
+components:
+  securitySchemes:
+    bearerAuth: {type: http, scheme: bearer, bearerFormat: JWT}

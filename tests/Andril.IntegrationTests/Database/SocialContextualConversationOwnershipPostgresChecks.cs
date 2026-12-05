@@ -89,6 +89,12 @@ internal static class SocialContextualConversationOwnershipPostgresChecks
             Assert.Null(await owner.CreateAsync(db,b,fixture.SessionA,request));
             Assert.Null(await owner.CreateAsync(db,a with { Module=AiModule.Learning },fixture.SessionA,request));
             Assert.Null(await owner.CreateAsync(db,a,fixture.SessionB,request));
+            Assert.True(await ownerSessions.VerifyAsync(db,fixture.AccountA,fixture.SessionA),
+                "Independent owner fixture session must remain current.");
+            Assert.NotNull(await db.Database.SqlQuery<Guid?>($"""
+                SELECT andril_social_ai.read_self_context_actor_epoch({fixture.SubjectA},{fixture.AccountA},
+                    {profileA},{fixture.SessionA}) AS "Value"
+                """).SingleAsync());
             reference = Assert.IsType<Andril.AI.Policies.AiConsentReference>(
                 await owner.CreateAsync(db,a,fixture.SessionA,request));
             Assert.NotEqual(request,reference.Operation.ConversationId);
@@ -276,9 +282,12 @@ internal static class SocialContextualConversationOwnershipPostgresChecks
             },"fixture"))
         };
         sessions = new SocialContextualSessionAuthority(user,new ConfirmedIdentity(subject),
-            new HttpContextAccessor { HttpContext=context },TimeProvider.System,new ProviderFixture(subject,session));
+            new FixtureAccessor(context),TimeProvider.System,new ProviderFixture(subject,session));
         return new(user,sessions);
     }
+
+    private sealed class FixtureAccessor(HttpContext context) : IHttpContextAccessor
+    { public HttpContext? HttpContext { get; set; } = context; }
 
     private sealed class CurrentUser(Guid subject) : ICurrentUser
     { public Guid? UserId => subject; public bool IsAuthenticated => true; }

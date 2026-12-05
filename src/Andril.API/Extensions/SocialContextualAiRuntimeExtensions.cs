@@ -45,8 +45,19 @@ public static class SocialContextualAiRuntimeExtensions
         if (string.IsNullOrWhiteSpace(runtimeRole))
             throw new InvalidOperationException("Social contextual AI requires a configured restricted runtime database role.");
 
+        var selfContext = configuration.GetValue<bool>("Social:ContextualAi:EnableSelfContextOwnership");
         services.AddHttpContextAccessor();
-        services.AddSingleton(new SocialContextualAiRuntimeOptions(runtimeRole));
+        services.AddSingleton(new SocialContextualAiRuntimeOptions(runtimeRole, selfContext));
+        if (selfContext)
+        {
+            services.TryAddScoped<SocialContextualSessionAuthority>(sp => new(
+                sp.GetRequiredService<ICurrentUser>(), sp.GetRequiredService<IOnboardingIdentity>(),
+                sp.GetRequiredService<IHttpContextAccessor>(), sp.GetService<TimeProvider>() ?? TimeProvider.System,
+                sp.GetService<IProviderCurrentSessionReader>()));
+            services.TryAddScoped<PostgresSocialContextualConversationOwnership>();
+            services.TryAddScoped<ISocialConsentEvidenceSource>(sp =>
+                sp.GetRequiredService<PostgresSocialContextualConversationOwnership>());
+        }
         services.AddHostedService<SocialContextualAiPrivilegeCheck>();
 
         Andril.API.Integrations.AI.AiProviderReadinessInspector.AddVerifiedAiProviderHttpClient(services, configuration);
@@ -86,12 +97,12 @@ public static class SocialContextualAiRuntimeExtensions
                            sessionEpoch != Guid.Empty
                         ? sessionEpoch
                         : null;
-                }, evidence);
+                }, evidence, useSelfContextOwnership: selfContext);
         });
         services.TryAddScoped<IAiContextualConsentRepository>(sp =>
             new PostgresSocialContextualConsentRepository(
                 sp.GetRequiredService<DbContextOptions<SocialDbContext>>(),
-                sp.GetRequiredService<ISocialConsentTransactionAuthority>()));
+                sp.GetRequiredService<ISocialConsentTransactionAuthority>(), functionOnlySelfContext: selfContext));
         services.AddSocialContextualAiServices();
 
         return services;
@@ -100,11 +111,14 @@ public static class SocialContextualAiRuntimeExtensions
     public static WebApplication MapVerifiedSocialContextualAiRuntime(this WebApplication app)
     {
         ArgumentNullException.ThrowIfNull(app);
-        if (app.Services.GetService<SocialContextualAiRuntimeOptions>() is null)
-            return app;
+        var runtime = app.Services.GetService<SocialContextualAiRuntimeOptions>();
+        if (runtime is null) return app;
 
         var group = app.MapGroup("/api/v1/social/ai/contextual")
             .RequireAuthorization();
+
+        if (runtime.SelfContext)
+            SocialContextualAcquisitionEndpoints.Map(group);
 
         group.MapPost("/consent/apply", async (
             ContextualConsentApplyHttpRequest request,
@@ -333,13 +347,17 @@ public static class SocialContextualAiRuntimeExtensions
         Guid ConsentRevision,
         Guid AttemptId);
 
-    private sealed record SocialContextualAiRuntimeOptions(string Role);
+    private sealed record SocialContextualAiRuntimeOptions(string Role, bool SelfContext);
 
     private sealed class PostgresSocialContextualAiActorAuthorization(
         ICurrentUser currentUser,
         IOnboardingIdentity onboardingIdentity,
         IPrivateProfileService profiles,
-        SocialDbContext socialDb)
+        SocialDbContext socialDb,
+        SocialContextualAiRuntimeOptions runtime,
+        IAccountRepository accounts,
+        IHttpContextAccessor accessor,
+        SocialContextualSessionAuthority? sessions = null)
         : IAiActorAuthorization
     {
         public async Task<AiAuthorizedActor?> GetAuthorizedActorAsync(
@@ -361,6 +379,26 @@ public static class SocialContextualAiRuntimeExtensions
             var profile = await profiles.GetAsync("social", cancellationToken);
             if (profile is null || profile.ProfileId == Guid.Empty)
                 return null;
+
+            if (runtime.SelfContext)
+            {
+                if (sessions is null || accessor.HttpContext is not { } context ||
+                    !AccountSessionRuntimeExtensions.TryReadSessionClaims(context, currentUser,
+                        onboardingIdentity, TimeProvider.System, out var boundSubject, out var sessionId, out _) ||
+                    boundSubject != subject) return null;
+                var account = await accounts.FindBySubjectAsync(subject, cancellationToken);
+                if (account is null || account.Id == Guid.Empty || account.SupabaseUserId != subject) return null;
+                await using var tx = await socialDb.Database.BeginTransactionAsync(cancellationToken);
+                await socialDb.Database.ExecuteSqlRawAsync("SELECT andril_social.social_safety_lock()", cancellationToken);
+                if (!await sessions.VerifyAsync(socialDb, account.Id, sessionId, cancellationToken)) return null;
+                var epoch = await socialDb.Database.SqlQuery<Guid?>($"""
+                    SELECT andril_social_ai.read_self_context_actor_epoch({subject}, {account.Id},
+                        {profile.ProfileId}, {sessionId}) AS "Value"
+                    """).SingleAsync(cancellationToken);
+                await tx.RollbackAsync(cancellationToken);
+                return epoch is Guid verified && verified != Guid.Empty
+                    ? new AiAuthorizedActor(account.Id, profile.ProfileId, AiModule.Social) : null;
+            }
 
             var row = await socialDb.Database.SqlQuery<ActorEligibilityRow>($"""
                 SELECT account_id AS "AccountId",
@@ -482,6 +520,45 @@ public static class SocialContextualAiRuntimeExtensions
             await using var scope = scopes.CreateAsyncScope();
             var db = scope.ServiceProvider.GetRequiredService<SocialDbContext>();
             await using var tx = await db.Database.BeginTransactionAsync(cancellationToken);
+            if (runtime.SelfContext)
+            {
+                // Check the real login used by request transactions, not a temporary
+                // SET ROLE inside startup. Never accept a privileged owner connection.
+                var selfReady = await db.Database.SqlQuery<bool>($"""
+                    SELECT current_user = {runtime.Role} AND session_user = {runtime.Role}
+                    AND NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname IN (current_user,session_user)
+                        AND (rolsuper OR rolbypassrls OR rolcreatedb OR rolcreaterole))
+                    AND NOT EXISTS (
+                        SELECT 1 FROM unnest(ARRAY[
+                            'andril_social_ai.consents','andril_social_ai.consent_requests',
+                            'andril_social_ai.consent_invalidations','andril_social_ai.consent_decision_audit',
+                            'andril_social_ai.consent_audit_holds','andril_social_ai.module_epochs',
+                            'andril_social_ai.self_context_ownership','andril_social_ai.self_context_interactions'
+                        ]) entry(name)
+                        LEFT JOIN pg_class r ON r.oid=to_regclass(entry.name)
+                        WHERE r.oid IS NULL OR NOT r.relforcerowsecurity OR NOT row_security_active(r.oid)
+                            OR pg_has_role(current_user,r.relowner,'MEMBER')
+                            OR has_any_column_privilege(r.oid,'SELECT,INSERT,UPDATE,REFERENCES')
+                            OR has_table_privilege(r.oid,'DELETE,TRUNCATE'))
+                    AND NOT EXISTS (
+                        SELECT 1 FROM unnest(ARRAY[
+                            'andril_social.social_safety_lock()',
+                            'andril_social_ai.read_self_context_actor_epoch(uuid,uuid,uuid,uuid)',
+                            'andril_social_ai.is_current_module_epoch(uuid,uuid,uuid)',
+                            'andril_social_ai.create_self_context(uuid,uuid,uuid,uuid,uuid,uuid)',
+                            'andril_social_ai.read_self_context(uuid,uuid,uuid,uuid,uuid,uuid,uuid)',
+                            'andril_social_ai.record_self_interaction(uuid,uuid,uuid,uuid,uuid,uuid,uuid,uuid,integer,text,uuid)',
+                            'andril_social_ai.read_self_interaction(uuid,uuid)',
+                            'andril_social_ai.continue_self_context(uuid,uuid,uuid,uuid,uuid,uuid,uuid,uuid)',
+                            'andril_social_ai.operate_self_consent(uuid,uuid,uuid,uuid,uuid,uuid,text,uuid,uuid,uuid)'
+                        ]) f(signature)
+                        WHERE NOT coalesce(has_function_privilege(to_regprocedure(f.signature),'EXECUTE'),false))
+                    AS "Value"
+                    """).SingleAsync(cancellationToken);
+                await tx.RollbackAsync(cancellationToken);
+                if (!selfReady) throw new InvalidOperationException("Social self-context runtime privileges are invalid.");
+                return;
+            }
             await db.Database.ExecuteSqlInterpolatedAsync($"SELECT set_config('role', {runtime.Role}, true)", cancellationToken);
             var ready = await db.Database.SqlQuery<bool>($"""
                 SELECT coalesce(has_function_privilege(
