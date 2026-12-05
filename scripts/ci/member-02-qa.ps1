@@ -146,7 +146,7 @@ function Invoke-QaTests([string]$Suite, [string]$Project, $Expected, [switch]$Co
 }
 
 function Invoke-OfflineQa($Inventory) {
-    Remove-Item Env:ANDRIL_M2_TEST_POSTGRES, Env:ANDRIL_M3_TEST_POSTGRES, Env:ANDRIL_M2_TEST_POSTGRES_ALLOW_ROLES, Env:ANDRIL_RUN_LIVEKIT_SANDBOX -ErrorAction SilentlyContinue
+    Remove-Item Env:ANDRIL_M2_TEST_POSTGRES, Env:ANDRIL_M3_TEST_POSTGRES, Env:ANDRIL_M2_TEST_POSTGRES_ALLOW_ROLES, Env:ANDRIL_M2_TEST_ACCOUNTS_RUNTIME_PASSWORD, Env:ANDRIL_RUN_LIVEKIT_SANDBOX -ErrorAction SilentlyContinue
     $suites = [ordered]@{
         unit = 'tests/Andril.UnitTests/Andril.UnitTests.csproj'
         security = 'tests/Andril.SecurityTests/Andril.SecurityTests.csproj'
@@ -226,7 +226,7 @@ function Invoke-RelationalQa($Inventory) {
     if ($env:GITHUB_ACTIONS -ne 'true' -or $ServiceId -cnotmatch '^[0-9a-f]{64}$') {
         throw 'The relational gate requires the isolated GitHub Actions job service.'
     }
-    Remove-Item Env:ANDRIL_M3_TEST_POSTGRES, Env:ANDRIL_M2_TEST_POSTGRES, Env:ANDRIL_M2_TEST_POSTGRES_ALLOW_ROLES -ErrorAction SilentlyContinue
+    Remove-Item Env:ANDRIL_M3_TEST_POSTGRES, Env:ANDRIL_M2_TEST_POSTGRES, Env:ANDRIL_M2_TEST_POSTGRES_ALLOW_ROLES, Env:ANDRIL_M2_TEST_ACCOUNTS_RUNTIME_PASSWORD -ErrorAction SilentlyContinue
     $port = & docker port $ServiceId '5432/tcp' 2>&1
     if ($LASTEXITCODE -ne 0 -or "$port" -cne '127.0.0.1:55432') { throw 'Unexpected PostgreSQL service port binding.' }
     $budget = [Diagnostics.Stopwatch]::StartNew()
@@ -240,8 +240,9 @@ function Invoke-RelationalQa($Inventory) {
     }
     $probesPassed = $false
     $password = [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(24))
+    $runtimePassword = [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(32))
     try {
-        "SET statement_timeout = '15s'; CREATE ROLE andril_qa_fixture LOGIN CREATEDB CREATEROLE NOSUPERUSER NOBYPASSRLS PASSWORD '$password';" |
+        "SET statement_timeout = '15s'; CREATE ROLE andril_qa_fixture LOGIN CREATEDB CREATEROLE NOSUPERUSER NOBYPASSRLS PASSWORD '$password'; CREATE ROLE andril_accounts_runtime LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS PASSWORD '$runtimePassword'; CREATE ROLE anon NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS; CREATE ROLE authenticated NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS; GRANT anon, authenticated TO andril_qa_fixture WITH SET TRUE, INHERIT FALSE;" |
             & docker exec -i $ServiceId psql -X -U postgres -d postgres -v ON_ERROR_STOP=1 *> $null
         if ($LASTEXITCODE -ne 0) { throw 'Could not provision the restricted disposable fixture bootstrap role.' }
         $env:PGPASSWORD = $password
@@ -283,6 +284,7 @@ COMMIT;
         Add-Detail "- Relational selection includes $($expected.Count) M2 methods and excludes $($Inventory.offlineOnlySkips.Count) other environment-dependent methods."
         $env:ANDRIL_M2_TEST_POSTGRES = "Host=127.0.0.1;Port=55432;Database=postgres;Username=andril_qa_fixture;Password=$password;SSL Mode=Disable;Timeout=5"
         $env:ANDRIL_M2_TEST_POSTGRES_ALLOW_ROLES = '1'
+        $env:ANDRIL_M2_TEST_ACCOUNTS_RUNTIME_PASSWORD = $runtimePassword
         foreach ($partition in $partitions.Keys) {
             $state = $states[$partition]
             if ($budget.Elapsed -ge $deadline) {
@@ -296,7 +298,7 @@ COMMIT;
         if (@($states.Values | Where-Object outcome -cne 'Passed').Count) { throw 'M2 relational verification incomplete or unsuccessful.' }
     } finally {
         Remove-Item Env:PGPASSWORD, Env:PGSSLMODE, Env:PGCONNECT_TIMEOUT, Env:PGOPTIONS, Env:ANDRIL_M2_TEST_POSTGRES,
-            Env:ANDRIL_M2_TEST_POSTGRES_ALLOW_ROLES -ErrorAction SilentlyContinue
+            Env:ANDRIL_M2_TEST_POSTGRES_ALLOW_ROLES, Env:ANDRIL_M2_TEST_ACCOUNTS_RUNTIME_PASSWORD -ErrorAction SilentlyContinue
         if ($probesPassed) {
             $cleanup = Get-QaPostgresSnapshot $ServiceId -Cleanup
             Write-QaRelationalEvent $out 'relational' 'Fixture cleanup observation' $cleanup

@@ -42,8 +42,11 @@ public sealed class TeamRuntimeInventoryTests
         // Non-routable fixture database (no network or secret dependency).
         // Use the same loopback database for accounts/economy to exercise the
         // actual standalone-wallet/full-economy route collision.
-        const string connection = "Host=127.0.0.1;Port=65534;Database=andril_route_fixture;Username=fixture_user;Timeout=1";
+        const string connection = "Host=127.0.0.1;Port=65534;Database=andril_route_fixture;Username=fixture_user;Password=fixture-unused;Timeout=1";
         teamSettings["ConnectionStrings:AndrilAccounts"] = connection;
+        // Composition-only loopback credentials; no database connection is made.
+        teamSettings["ConnectionStrings:AndrilMessagingRuntime"] = "Host=127.0.0.1;Port=65534;Database=andril_route_fixture;Username=andril_chat_runtime;Password=fixture-unused;Timeout=1";
+        teamSettings["ConnectionStrings:AndrilMessagingGrantIssuer"] = "Host=127.0.0.1;Port=65534;Database=andril_route_fixture;Username=andril_chat_grant_issuer;Password=fixture-unused;Timeout=1";
         teamSettings["ConnectionStrings:AndrilEconomy"] = connection;
         teamSettings["ConnectionStrings:DefaultConnection"] = connection;
         teamSettings["ControlledQa:CombinedHost"] = "false";

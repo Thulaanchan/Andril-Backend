@@ -239,19 +239,24 @@ public sealed class WorkstreamBRestrictedRolePostgresTests
                 TO "{fixture.IssuerRole}";
             """);
 
-        // This Accounts table has its own FORCE RLS lifecycle writer. Fixture
-        // setup uses the existing maintenance administrator; test runtime and
-        // issuer roles remain restricted and receive no BYPASSRLS privilege.
-        await using (var setup = new NpgsqlConnection(fixture.AdminConnection))
-        {
-            await setup.OpenAsync();
-            await ExecAsync(setup, $"""
-                INSERT INTO andril_identity.account_module_lifecycles(account_id,module,state,revision)
-                VALUES ('{accountA}','social','active',1),
-                       ('{accountB}','social','active',1),
-                       ('{accountC}','social','active',1)
-                """);
-        }
+        // The maintenance login in CI is not a superuser and cannot connect to
+        // this database after PUBLIC revocation. Seed the FORCE RLS lifecycle
+        // table as its actual owner, with an exact fixture-only INSERT policy.
+        // Policy creation, seed and removal are atomic: no other transaction
+        // sees this policy, and no runtime or issuer role receives new rights.
+        await fixture.ExecOwnerAsync($"""
+            BEGIN;
+            CREATE POLICY fixture_lifecycle_seed ON andril_identity.account_module_lifecycles
+                FOR INSERT TO CURRENT_USER WITH CHECK (
+                    module = 'social' AND account_id IN ('{accountA}','{accountB}','{accountC}')
+                    AND state = 'active' AND revision = 1);
+            INSERT INTO andril_identity.account_module_lifecycles(account_id,module,state,revision)
+            VALUES ('{accountA}','social','active',1),
+                   ('{accountB}','social','active',1),
+                   ('{accountC}','social','active',1);
+            DROP POLICY fixture_lifecycle_seed ON andril_identity.account_module_lifecycles;
+            COMMIT;
+            """);
 
         Assert.False(await fixture.ScalarAsync<bool>(fixture.OwnerConnection,
             $"SELECT has_function_privilege('{fixture.RuntimeRole}', 'andril_chat.issue_operation_grant(text,uuid,uuid,text,uuid,uuid,uuid,text,text,uuid,integer,bigint)', 'EXECUTE')"));
@@ -462,20 +467,54 @@ public sealed class WorkstreamBRestrictedRolePostgresTests
             var grant = await IssueMessagingGrantAsync(fixture, runtime, expired, accountA,
                 new("list", subjectA, "social", profileA, null));
             await SetMessagingScopeAsync(runtime, expired, grant, subjectA, accountA, "social", profileA);
-            await using var admin = new NpgsqlConnection(fixture.AdminConnection);
-            await admin.OpenAsync();
-            await ExecAsync(admin, $"UPDATE andril_chat.operation_grants SET expires_at = clock_timestamp() - interval '1 second' WHERE token = '{grant}'");
+            // The owner owns the grant table; neither runtime nor issuer gets
+            // direct UPDATE. Verify that the exact issued grant was expired.
+            Assert.Equal(1L, await fixture.ScalarAsync<long>(fixture.OwnerConnection, $"""
+                WITH changed AS (
+                    UPDATE andril_chat.operation_grants
+                    SET expires_at = clock_timestamp() - interval '1 second'
+                    WHERE token = '{grant}' RETURNING 1
+                ) SELECT count(*) FROM changed
+                """));
             Assert.Equal(0L, await ScalarQueryAsync<long>(runtime,
                 $"SELECT count(*) FROM andril_chat.list_conversations('{subjectA}','social','{profileA}',10)", expired));
             await expired.RollbackAsync();
         }
 
         // Revocation is checked on each use even for a freshly issued grant.
-        await using (var admin = new NpgsqlConnection(fixture.AdminConnection))
-        {
-            await admin.OpenAsync();
-            await ExecAsync(admin, $"UPDATE andril_chat.conversation_participants SET is_active=false WHERE module='social' AND conversation_id='{conversation}' AND module_profile_id='{profileA}'");
-        }
+        // Simulate external revocation in this disposable fixture without
+        // BYPASSRLS or a persistent policy. The owner-only policies are scoped
+        // to exactly one participant and removed before the transaction commits.
+        await fixture.ExecOwnerAsync($"""
+            BEGIN;
+            SET LOCAL lock_timeout = '5s';
+            CREATE POLICY fixture_participant_revoke_read ON andril_chat.conversation_participants
+                FOR SELECT TO CURRENT_USER USING (
+                    module = 'social' AND conversation_id = '{conversation}'
+                    AND module_profile_id = '{profileA}');
+            CREATE POLICY fixture_participant_revoke_write ON andril_chat.conversation_participants
+                FOR UPDATE TO CURRENT_USER USING (
+                    module = 'social' AND conversation_id = '{conversation}'
+                    AND module_profile_id = '{profileA}' AND is_active)
+                WITH CHECK (
+                    module = 'social' AND conversation_id = '{conversation}'
+                    AND module_profile_id = '{profileA}' AND NOT is_active);
+            DO $fixture$
+            DECLARE affected bigint;
+            BEGIN
+                UPDATE andril_chat.conversation_participants SET is_active = false
+                WHERE module = 'social' AND conversation_id = '{conversation}'
+                  AND module_profile_id = '{profileA}' AND is_active;
+                GET DIAGNOSTICS affected = ROW_COUNT;
+                IF affected <> 1 THEN
+                    RAISE EXCEPTION 'Expected exactly one participant revocation';
+                END IF;
+            END;
+            $fixture$;
+            DROP POLICY fixture_participant_revoke_write ON andril_chat.conversation_participants;
+            DROP POLICY fixture_participant_revoke_read ON andril_chat.conversation_participants;
+            COMMIT;
+            """);
         await using (var revoked = await runtime.BeginTransactionAsync())
         {
             var grant = await IssueMessagingGrantAsync(fixture, runtime, revoked, accountA,
@@ -719,9 +758,27 @@ public sealed class WorkstreamBRestrictedRolePostgresTests
                 $"SELECT relrowsecurity FROM pg_catalog.pg_class WHERE oid = 'andril_identity.{table}'::regclass"));
         }
 
-        // Preserve existing contract: policy records and starter memberships keep 0 migration policies.
-        Assert.Equal(0L, await fixture.ScalarAsync<long>(fixture.OwnerConnection,
-            "SELECT count(*) FROM pg_policies WHERE schemaname = 'andril_identity' AND tablename IN ('account_policy_records', 'account_starter_memberships', 'private_module_profiles', 'private_profile_photos')"));
+        // The additive Accounts grant migration introduces four narrowly scoped
+        // policies on each of these three tables. Photos still have none.
+        // Verify exact policy names, commands, mode and dedicated runtime role;
+        // do not simply accept any twelve policies or relax the denial checks.
+        Assert.Equal(12L, await fixture.ScalarAsync<long>(fixture.OwnerConnection, """
+            SELECT count(*) FROM pg_policies
+            WHERE schemaname = 'andril_identity'
+              AND tablename IN ('account_policy_records', 'account_starter_memberships',
+                                'private_module_profiles', 'private_profile_photos')
+            """));
+        Assert.Equal(12L, await fixture.ScalarAsync<long>(fixture.OwnerConnection, """
+            SELECT count(*) FROM pg_policies
+            WHERE schemaname = 'andril_identity'
+              AND tablename IN ('account_policy_records', 'account_starter_memberships', 'private_module_profiles')
+              AND roles = ARRAY['andril_accounts_runtime']::name[]
+              AND (policyname, permissive, cmd) IN (
+                  ('accounts_runtime_bound_read', 'PERMISSIVE', 'SELECT'),
+                  ('accounts_runtime_bound_insert', 'PERMISSIVE', 'INSERT'),
+                  ('accounts_runtime_bound_update', 'PERMISSIVE', 'UPDATE'),
+                  ('accounts_runtime_guard', 'RESTRICTIVE', 'ALL'))
+            """));
 
         await fixture.ExecOwnerAsync($"""
             GRANT USAGE ON SCHEMA andril_identity TO "{fixture.RuntimeRole}";

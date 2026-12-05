@@ -35,6 +35,8 @@ public sealed class WorkstreamFRuntimeContractParityTests(ITestOutputHelper outp
     private static readonly Dictionary<string, string?> FullProductionFlags = new(StringComparer.Ordinal)
     {
         ["ConnectionStrings:AndrilAccounts"] = "Host=127.0.0.1;Port=5432;Database=andril_parity;Username=andril_app;Password=parity-unused",
+        ["ConnectionStrings:AndrilMessagingRuntime"] = "Host=127.0.0.1;Port=5432;Database=andril_parity;Username=andril_chat_runtime;Password=parity-unused",
+        ["ConnectionStrings:AndrilMessagingGrantIssuer"] = "Host=127.0.0.1;Port=5432;Database=andril_parity;Username=andril_chat_grant_issuer;Password=parity-unused",
         ["ConnectionStrings:DefaultConnection"] = "Host=127.0.0.1;Port=5432;Database=andril_parity;Username=andril_app;Password=parity-unused",
         ["ConnectionStrings:AndrilEconomy"] = "Host=127.0.0.1;Port=5432;Database=andril_parity;Username=andril_app;Password=parity-unused",
         ["ConnectionStrings:FinancialSessionAuthorityWriter"] = "Host=127.0.0.1;Port=5432;Database=andril_parity;Username=andril_app;Password=parity-unused",
@@ -230,6 +232,8 @@ public sealed class WorkstreamFRuntimeContractParityTests(ITestOutputHelper outp
             b.UseEnvironment(Environments.Development);
             b.UseSetting("Andril:TeamIntegration:Enabled", "true");
             b.UseSetting("ConnectionStrings:AndrilAccounts", "Host=127.0.0.1;Port=5432;Database=andril_parity;Username=andril_app;Password=parity-unused");
+            b.UseSetting("ConnectionStrings:AndrilMessagingRuntime", "Host=127.0.0.1;Port=5432;Database=andril_parity;Username=andril_chat_runtime;Password=parity-unused");
+            b.UseSetting("ConnectionStrings:AndrilMessagingGrantIssuer", "Host=127.0.0.1;Port=5432;Database=andril_parity;Username=andril_chat_grant_issuer;Password=parity-unused");
             b.UseSetting("ConnectionStrings:DefaultConnection", "Host=127.0.0.1;Port=5432;Database=andril_parity;Username=andril_app;Password=parity-unused");
             b.UseSetting("ConnectionStrings:AndrilEconomy", "Host=127.0.0.1;Port=5432;Database=andril_parity;Username=andril_app;Password=parity-unused");
             b.UseSetting("ConnectionStrings:FinancialSessionAuthorityWriter", "Host=127.0.0.1;Port=5432;Database=andril_parity;Username=andril_app;Password=parity-unused");
