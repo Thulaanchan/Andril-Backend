@@ -261,6 +261,21 @@ internal static class SocialContextualConversationOwnershipPostgresChecks
             // No live attempt is left behind; canonical withdrawal is tested below.
             await tx.RollbackAsync();
         }
+        // Age only the disposable fixture row, in a rolled-back privileged
+        // transaction, to exercise the original-grant deadline without waiting.
+        await using (var agedDb=new SocialDbContext(new DbContextOptionsBuilder<SocialDbContext>()
+            .UseNpgsql(fixture.MigrationConnection).Options))
+        await using (var agedTx=await agedDb.Database.BeginTransactionAsync())
+        {
+            Assert.NotNull(await canonical.ResolveAsync(agedDb,reference.Operation,reference.Purpose,default));
+            Assert.Equal(1,await agedDb.Database.ExecuteSqlInterpolatedAsync($"""
+                UPDATE andril_social_ai.consents SET offered_at_utc=clock_timestamp()-interval '7 minutes',
+                    granted_at_utc=clock_timestamp()-interval '5 minutes'
+                WHERE operation_id={reference.Operation.OperationId}
+                """));
+            Assert.Null(await Attempt(agedDb,reference,"issue",grant.Snapshot.Revision,null));
+            await agedTx.RollbackAsync();
+        }
         await fixture.Sql(fixture.MigrationConnection,$"""
             REVOKE EXECUTE ON FUNCTION {attemptFunction} FROM "{fixture.ReaderRole}";
             """);
