@@ -164,11 +164,21 @@ internal static class SocialContextualAcquisitionHttpChecks
         Assert.Equal("GrantedUnused",recoveredGrant.GetProperty("state").GetString());
         Assert.Equal(grant.GetProperty("revision").GetGuid(),recoveredGrant.GetProperty("revision").GetGuid());
         Assert.Equal(JsonValueKind.Null,recoveredGrant.GetProperty("noticeRevision").ValueKind);
-        // A grant is not an attempt. No privacy/budget/dispatch authority is installed.
-        using(var evaluation=await Post("/recommendations/evaluate",new {status.conversationId,status.operationId,
-            status.sessionEpoch,status.moduleEpoch,consentRevision=grant.GetProperty("revision").GetGuid(),
-            attemptId=Guid.NewGuid()},"b"))
-            Assert.Contains(evaluation.StatusCode,new[]{HttpStatusCode.Forbidden,HttpStatusCode.ServiceUnavailable});
+        // A grant is not an attempt. A client cannot enter provider evaluation
+        // with a fabricated attempt, including a replay of the same selector.
+        var forgedAttempt=new {status.conversationId,status.operationId,status.sessionEpoch,status.moduleEpoch,
+            consentRevision=grant.GetProperty("revision").GetGuid(),attemptId=Guid.NewGuid()};
+        using(var anonymous=await Post("/recommendations/evaluate",forgedAttempt,null))
+            Assert.Equal(HttpStatusCode.Unauthorized,anonymous.StatusCode);
+        foreach(var caller in new[]{"b","b","a"})
+        {
+            using var evaluation=await Post("/recommendations/evaluate",forgedAttempt,caller);
+            Assert.Equal(HttpStatusCode.Forbidden,evaluation.StatusCode);
+            Assert.True(evaluation.Headers.CacheControl?.NoStore == true);
+        }
+        var afterForged=await Read(await Recover("b"),HttpStatusCode.OK);
+        Assert.Equal("GrantedUnused",afterForged.GetProperty("state").GetString());
+        Assert.Equal(grant.GetProperty("revision").GetGuid(),afterForged.GetProperty("revision").GetGuid());
         var withdrawal=await Read(await Post("/consent/apply",new {status.conversationId,status.operationId,
             status.sessionEpoch,status.moduleEpoch,requestId=Guid.NewGuid(),action="withdraw"},"b"),HttpStatusCode.OK);
         Assert.Equal("Withdrawn",withdrawal.GetProperty("outcome").GetString());
@@ -179,7 +189,32 @@ internal static class SocialContextualAcquisitionHttpChecks
         var recoveredRevoked=await Read(await Recover("b"),HttpStatusCode.OK);
         Assert.Equal("Revoked",recoveredRevoked.GetProperty("state").GetString());
         Assert.Equal(JsonValueKind.Null,recoveredRevoked.GetProperty("revision").ValueKind);
+        // Logout while a new, unused grant is active, rather than only after withdrawal.
+        var finalOffer=await Read(await Post("/context/acquire",new {requestId=Guid.NewGuid(),
+            previousConversationId=conversation,previousOperationId=nextOperation},"b"),HttpStatusCode.OK);
+        var finalOperation=finalOffer.GetProperty("operationId").GetGuid();
+        var finalGrant=await Read(await Post("/consent/decision",new {requestId=Guid.NewGuid(),
+            conversationId=conversation,operationId=finalOperation,
+            offerRevision=finalOffer.GetProperty("revision").GetGuid(),noticeRevision=notice,action="allow"},"b"),HttpStatusCode.OK);
+        Assert.Equal("GrantedUnused",finalGrant.GetProperty("state").GetString());
         Assert.Equal(2L,await database.SessionEvent(database.B,"revoke",1));
+        var staleStatus=new {conversationId=conversation,operationId=finalOperation,sessionEpoch=session,moduleEpoch=epoch};
+        using(var stale=await Post("/consent/status",staleStatus,"b"))
+        {
+            if(stale.StatusCode==HttpStatusCode.OK)
+            {
+                using var staleBody=JsonDocument.Parse(await stale.Content.ReadAsStringAsync());
+                Assert.Equal("Denied",staleBody.RootElement.GetProperty("outcome").GetString());
+                Assert.Equal(JsonValueKind.Null,staleBody.RootElement.GetProperty("state").ValueKind);
+            }
+            else Assert.Contains(stale.StatusCode,new[]{HttpStatusCode.Forbidden,HttpStatusCode.Conflict});
+        }
+        using(var staleRecovery=await Reconcile("b"))
+            Assert.Contains(staleRecovery.StatusCode,new[]{HttpStatusCode.Forbidden,HttpStatusCode.NotFound});
+        using(var staleEvaluation=await Post("/recommendations/evaluate",new {staleStatus.conversationId,
+            staleStatus.operationId,staleStatus.sessionEpoch,staleStatus.moduleEpoch,
+            consentRevision=finalGrant.GetProperty("revision").GetGuid(),attemptId=Guid.NewGuid()},"b"))
+            Assert.Equal(HttpStatusCode.Forbidden,staleEvaluation.StatusCode);
         using(var loggedOut=await Post("/context/acquire",new {requestId=Guid.NewGuid()},"b"))
             Assert.Contains(loggedOut.StatusCode,new[]{HttpStatusCode.Forbidden,HttpStatusCode.Conflict});
         using(var lost=await Recover("b"))
