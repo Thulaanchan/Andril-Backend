@@ -44,6 +44,42 @@ paths:
         '403': {description: Denied}
         '409': {description: Context or offer unavailable}
         '503': {description: Authority unavailable}
+  /api/v1/social/ai/contextual/context/recover:
+    get:
+      operationId: recoverSelectedSocialContextualConsent
+      security: [{bearerAuth: []}]
+      responses:
+        '200':
+          description: Existing selected scope and canonical consent status; notice only for an awaiting offer. No new offer or grant.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [outcome, state, revision, conversationId, operationId, sessionEpoch, moduleEpoch, noticeRevision, recommendationDescription, currentConversationUseDescription]
+                properties:
+                  outcome: {type: string, enum: [Status, Expired, Revoked]}
+                  state: {type: string, enum: [AwaitingConsent, GrantedUnused, Declined, Expired, Revoked]}
+                  revision: {type: string, format: uuid, nullable: true}
+                  conversationId: {type: string, format: uuid}
+                  operationId: {type: string, format: uuid}
+                  sessionEpoch: {type: string, format: uuid}
+                  moduleEpoch: {type: string, format: uuid}
+                  noticeRevision: {type: string, nullable: true}
+                  recommendationDescription: {type: string, nullable: true}
+                  currentConversationUseDescription: {type: string, nullable: true}
+        '401': {description: Authentication required}
+        '403': {description: Denied}
+        '404':
+          description: No selected scope for the verified session and epoch
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [error]
+                properties:
+                  error: {type: string, enum: [no_selected_context]}
+        '409': {description: Context status unavailable}
+        '503': {description: Authority unavailable}
   /api/v1/social/ai/contextual/consent/decision:
     post:
       operationId: decideSocialContextualConsent

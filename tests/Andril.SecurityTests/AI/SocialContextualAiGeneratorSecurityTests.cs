@@ -11,6 +11,7 @@ using Andril.AI.Providers;
 using Andril.API.Integrations.AI;
 using Andril.Persistence.DbContexts;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
 using Xunit;
 
 namespace Andril.SecurityTests.AI;
@@ -134,6 +135,42 @@ public sealed class SocialContextualAiGeneratorSecurityTests
             generator.GenerateRecommendationAsync(AiModule.Social, SocialActor, validPending with { AttemptId = Guid.Empty }));
 
         Assert.False(provider.Called);
+    }
+
+    [Fact]
+    public async Task SharedOpenAiBoundaryCannotDispatchSocialWithOnlyNoticeAndConfiguredTransport()
+    {
+        var config = new ConfigurationBuilder().AddInMemoryCollection(new System.Collections.Generic.Dictionary<string,string?>
+        {
+            ["Ai:Provider:Enabled"]="true",
+            ["Ai:Provider:ApiKey"]="synthetic-only-never-real",
+            ["Social:ContextualAi:Enabled"]="true"
+        }).Build();
+        Assert.True(AiProviderReadinessInspector.Inspect(config).Configured);
+        var boundary = new OpenAiResponsesDispatchBoundary(config,new SatisfiedPrivacyGate());
+        var operation = new AiOperationReference(SocialActor,Guid.NewGuid(),Guid.NewGuid());
+        var reference = new AiConsentReference(operation,SelfPurpose,Guid.NewGuid(),Guid.NewGuid());
+        var pending = new AiConsentPendingReference(reference,Guid.NewGuid(),Guid.NewGuid());
+        var binding = new AiProviderDispatchBinding(SocialActor,operation.OperationId,
+            new AiAcknowledgementRevision(Guid.NewGuid(),1));
+        var calls=0;
+        Task Invoke(CancellationToken token) { calls++; return Task.CompletedTask; }
+
+        Assert.Equal(AiProviderDispatchOutcome.Denied,(await boundary.DispatchAsync(binding,Invoke)).Outcome);
+        Assert.Equal(AiProviderDispatchOutcome.Unavailable,
+            (await boundary.DispatchContextualAsync(binding,pending,Invoke)).Outcome);
+        Assert.Equal(0,calls);
+
+        // Preserve the shared M1 Learning execution contract.
+        var learning = binding with { Actor = SocialActor with { Module=AiModule.Learning } };
+        Assert.Equal(AiProviderDispatchOutcome.Sent,(await boundary.DispatchAsync(learning,Invoke)).Outcome);
+        Assert.Equal(1,calls);
+    }
+
+    private sealed class SatisfiedPrivacyGate : IAiPrivacyNoticeGate
+    {
+        public Task<AiPrivacyNoticeGateOutcome> EvaluateAsync(AiAuthorizedActor actor,
+            CancellationToken cancellationToken=default) => Task.FromResult(AiPrivacyNoticeGateOutcome.Satisfied);
     }
 
     private static SocialContextualRecommendationGenerator CreateGenerator(StubResponseProvider provider) =>
