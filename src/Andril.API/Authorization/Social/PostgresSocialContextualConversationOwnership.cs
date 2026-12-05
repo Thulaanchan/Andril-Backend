@@ -165,9 +165,8 @@ internal sealed class PostgresSocialContextualConversationOwnership(
         await db.Database.ExecuteSqlRawAsync("SELECT andril_social.social_safety_lock()", token);
         if (!await sessions.VerifyAsync(db, actor.UserId, sessionId, token)) return null;
         var epoch = await db.Database.SqlQuery<Guid?>($"""
-            SELECT module_epoch AS "Value" FROM andril_social_ai.read_social_contextual_actor_state({subject})
-            WHERE account_id = {actor.UserId} AND profile_id = {actor.ModuleProfileId}
-                AND is_adult AND is_opted_in AND is_active AND NOT is_restricted AND is_owner_active
+            SELECT andril_social_ai.read_self_context_actor_epoch({subject}, {actor.UserId},
+                {actor.ModuleProfileId}, {sessionId}) AS "Value"
             """).SingleOrDefaultAsync(token);
         if (!ReferenceEquals(tx, db.Database.CurrentTransaction) || epoch is not Guid current ||
             current == Guid.Empty || currentUser.UserId != subject) return null;

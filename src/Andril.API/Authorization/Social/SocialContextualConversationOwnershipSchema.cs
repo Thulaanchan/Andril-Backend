@@ -39,22 +39,37 @@ internal static class SocialContextualConversationOwnershipSchema
             TO CURRENT_USER USING(true) WITH CHECK(true);
         REVOKE ALL ON andril_social_ai.self_context_ownership FROM PUBLIC;
 
+        CREATE FUNCTION andril_social_ai.read_self_context_actor_epoch(
+            p_subject uuid,p_account uuid,p_profile uuid,p_session uuid)
+        RETURNS uuid LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path=pg_catalog
+            SET andril.account TO '' SET andril.subject TO '' SET andril.module TO 'social' AS $fn$
+        DECLARE result uuid;
+        BEGIN
+            IF p_subject IS NULL OR p_account IS NULL OR p_profile IS NULL OR p_session IS NULL
+            THEN RETURN NULL; END IF;
+            PERFORM andril_social.social_safety_lock();
+            PERFORM pg_advisory_xact_lock_shared(hashtextextended(p_subject::text,0));
+            -- FORCE RLS applies even to the definer. Establish only this exact
+            -- caller scope, and restore settings on function exit via SET clauses.
+            PERFORM set_config('andril.account',p_account::text,true);
+            PERFORM set_config('andril.subject',p_subject::text,true);
+            SELECT a.module_epoch INTO result
+                FROM andril_social_ai.read_social_contextual_actor_state(p_subject) a
+                JOIN andril_security_authority.sessions s ON s.account_id=a.account_id
+                WHERE a.account_id=p_account AND a.profile_id=p_profile
+                    AND a.is_adult AND a.is_opted_in AND a.is_active AND NOT a.is_restricted AND a.is_owner_active
+                    AND s.session_id=p_session AND s.revoked_at IS NULL AND s.invalidated_at IS NULL
+                    AND s.expires_at IS NOT NULL AND isfinite(s.expires_at) AND s.expires_at>clock_timestamp()
+                    AND andril_social_ai.is_current_module_epoch(p_account,p_profile,a.module_epoch);
+            RETURN result;
+        END $fn$;
+
         CREATE FUNCTION andril_social_ai.self_context_actor_current(
             p_subject uuid,p_account uuid,p_profile uuid,p_session uuid,p_epoch uuid)
         RETURNS boolean LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path=pg_catalog AS $fn$
         BEGIN
-            IF p_subject IS NULL OR p_account IS NULL OR p_profile IS NULL
-                OR p_session IS NULL OR p_epoch IS NULL THEN RETURN false; END IF;
-            PERFORM andril_social.social_safety_lock();
-            PERFORM pg_advisory_xact_lock_shared(hashtextextended(p_subject::text,0));
-            RETURN EXISTS (
-                SELECT 1 FROM andril_social_ai.read_social_contextual_actor_state(p_subject) a
-                JOIN andril_security_authority.sessions s ON s.account_id=a.account_id
-                WHERE a.account_id=p_account AND a.profile_id=p_profile AND a.module_epoch=p_epoch
-                    AND a.is_adult AND a.is_opted_in AND a.is_active AND NOT a.is_restricted AND a.is_owner_active
-                    AND s.session_id=p_session AND s.revoked_at IS NULL AND s.invalidated_at IS NULL
-                    AND s.expires_at IS NOT NULL AND isfinite(s.expires_at) AND s.expires_at>clock_timestamp()
-                    AND andril_social_ai.is_current_module_epoch(p_account,p_profile,p_epoch));
+            RETURN p_epoch IS NOT NULL AND coalesce(
+                andril_social_ai.read_self_context_actor_epoch(p_subject,p_account,p_profile,p_session)=p_epoch,false);
         END $fn$;
 
         CREATE FUNCTION andril_social_ai.create_self_context(
@@ -226,6 +241,7 @@ internal static class SocialContextualConversationOwnershipSchema
         END $fn$;
 
         REVOKE ALL ON FUNCTION
+            andril_social_ai.read_self_context_actor_epoch(uuid,uuid,uuid,uuid),
             andril_social_ai.self_context_actor_current(uuid,uuid,uuid,uuid,uuid),
             andril_social_ai.create_self_context(uuid,uuid,uuid,uuid,uuid,uuid),
             andril_social_ai.read_self_context(uuid,uuid,uuid,uuid,uuid,uuid,uuid),

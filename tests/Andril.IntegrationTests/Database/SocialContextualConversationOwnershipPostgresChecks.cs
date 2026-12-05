@@ -35,7 +35,7 @@ internal static class SocialContextualConversationOwnershipPostgresChecks
         foreach (var pair in new[] { (fixture.AccountA,fixture.SubjectA,profileA), (fixture.AccountB,fixture.SubjectB,profileB) })
             await fixture.Sql(fixture.MigrationConnection, """
                 BEGIN;
-                SELECT set_config('andril.account',@p0::text,true),set_config('andril.subject',@p1::text,true);
+                SELECT set_config('andril.account',@p0::text,true),set_config('andril.subject',@p1::text,true),set_config('andril.module','social',true);
                 INSERT INTO andril_identity.private_module_profiles(id,account_id,module,created_at_utc)
                     VALUES(@p2,@p0,'social',clock_timestamp());
                 INSERT INTO andril_identity.account_demographics(account_id,date_of_birth,gender,created_at_utc,updated_at_utc)
@@ -50,7 +50,7 @@ internal static class SocialContextualConversationOwnershipPostgresChecks
         await fixture.Sql(fixture.MigrationConnection, $"""
             GRANT USAGE ON SCHEMA andril_social,andril_social_ai TO "{fixture.ReaderRole}";
             GRANT EXECUTE ON FUNCTION andril_social.social_safety_lock(),
-                andril_social_ai.read_social_contextual_actor_state(uuid),
+                andril_social_ai.read_self_context_actor_epoch(uuid,uuid,uuid,uuid),
                 andril_social_ai.create_self_context(uuid,uuid,uuid,uuid,uuid,uuid),
                 andril_social_ai.read_self_context(uuid,uuid,uuid,uuid,uuid,uuid,uuid),
                 andril_social_ai.close_self_context(uuid,uuid,uuid,uuid,uuid,uuid,uuid),
@@ -164,9 +164,13 @@ internal static class SocialContextualConversationOwnershipPostgresChecks
         }
 
         await fixture.Sql(fixture.MigrationConnection, """
+            BEGIN;
+            SELECT set_config('andril.account',@p0::text,true),set_config('andril.subject',@p1::text,true),set_config('andril.module','social',true);
             UPDATE andril_identity.account_module_lifecycles
-            SET state='inactive',revision=revision+1 WHERE account_id=@p0 AND module='social'
-            """,fixture.AccountA);
+            SET state='inactive',revision=revision+1,state_changed_at_utc=statement_timestamp()
+            WHERE account_id=@p0 AND module='social';
+            COMMIT;
+            """,fixture.AccountA,fixture.SubjectA);
         await using (var tx = await db.Database.BeginTransactionAsync())
         {
             Assert.Null(await owner.ReadScopeAsync(db,reference,default));
@@ -174,9 +178,13 @@ internal static class SocialContextualConversationOwnershipPostgresChecks
             await tx.RollbackAsync();
         }
         await fixture.Sql(fixture.MigrationConnection, """
+            BEGIN;
+            SELECT set_config('andril.account',@p0::text,true),set_config('andril.subject',@p1::text,true),set_config('andril.module','social',true);
             UPDATE andril_identity.account_module_lifecycles
-            SET state='active',revision=revision+1 WHERE account_id=@p0 AND module='social'
-            """,fixture.AccountA);
+            SET state='active',revision=revision+1,state_changed_at_utc=statement_timestamp()
+            WHERE account_id=@p0 AND module='social';
+            COMMIT;
+            """,fixture.AccountA,fixture.SubjectA);
         await using (var tx = await db.Database.BeginTransactionAsync())
         {
             Assert.Null(await owner.ReadScopeAsync(db,reference,default));
