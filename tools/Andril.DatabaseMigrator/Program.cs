@@ -37,7 +37,8 @@ try
         var total = 0;
         foreach (var track in DatabaseDeploymentPlan.OrderedTracks)
         {
-            using var context = track.CreateDbContext("Host=127.0.0.1;Database=andril_model_only;Username=unused");
+            using var connection = new NpgsqlConnection("Host=127.0.0.1;Database=andril_model_only;Username=unused");
+            using var context = track.CreateDbContext(connection);
             var migrations = context.Database.GetMigrations().Count();
             total += migrations;
             Console.WriteLine($"{track.Order:D2} {track.Name}: {migrations} migration IDs");

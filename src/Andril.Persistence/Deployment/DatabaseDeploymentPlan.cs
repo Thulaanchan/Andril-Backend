@@ -20,7 +20,7 @@ public static class DatabaseDeploymentPlan
         Type ContextType,
         string Schema,
         string HistoryTable,
-        Func<string, DbContext> CreateDbContext);
+        Func<NpgsqlConnection, DbContext> CreateDbContext);
 
     public sealed record OfflineVerificationResult(
         int TrackCount,
@@ -77,20 +77,50 @@ public static class DatabaseDeploymentPlan
             cs => new NotificationsDbContext(new DbContextOptionsBuilder<NotificationsDbContext>().UseNpgsql(cs, o => o.MigrationsHistoryTable("__EFMigrationsHistory_Notifications", "andril_notifications")).Options))
     ];
 
-    // The dedicated login has SET-only memberships. Each non-pooled connection
-    // starts under a fixed owner; no mutable session role leaks across tracks.
-    private static string TrackConnection(string connectionString, MigrationTrack track)
+    // The session pooler ignores startup Options. Select and verify the owner on
+    // the physical connection that EF will use, before EF can issue migration SQL.
+    internal static async Task<NpgsqlConnection> OpenTrackConnectionAsync(
+        string connectionString, MigrationTrack track, CancellationToken cancellationToken)
     {
         var settings = new NpgsqlConnectionStringBuilder(connectionString);
         var login = (settings.Username ?? string.Empty).Split('.')[0];
-        if (login != "andril_deployment_migrator") return connectionString;
-        if (!string.IsNullOrEmpty(settings.Options))
-            throw new InvalidOperationException("Deployment owner selection rejects caller options.");
-        settings.Pooling = false;
-        settings.Options = track.Order == 1
-            ? "-c role=andril_accounts_migrator"
-            : "-c role=andril_application_owner";
-        return settings.ConnectionString;
+        var dedicated = login == "andril_deployment_migrator";
+        if (dedicated)
+        {
+            if (!string.IsNullOrEmpty(settings.Options))
+                throw new InvalidOperationException("Deployment owner selection rejects caller options.");
+            settings.Pooling = false;
+        }
+        var connection = new NpgsqlConnection(settings.ConnectionString);
+        try
+        {
+            await connection.OpenAsync(cancellationToken);
+            if (dedicated)
+            {
+                var owner = track.Order == 1 ? "andril_accounts_migrator" : "andril_application_owner";
+                await using (var verifyLogin = new NpgsqlCommand("SELECT current_user::text = @login AND session_user::text = @login AND pg_has_role(session_user, @owner, 'SET')", connection))
+                {
+                    verifyLogin.Parameters.AddWithValue("login", login);
+                    verifyLogin.Parameters.AddWithValue("owner", owner);
+                    if (await verifyLogin.ExecuteScalarAsync(cancellationToken) is not true)
+                        throw new InvalidOperationException("Dedicated login or SET-only owner membership differs.");
+                }
+                // Owner is chosen from two constants, never from caller input.
+                await using (var selectRole = new NpgsqlCommand($"SET ROLE {owner}", connection))
+                    await selectRole.ExecuteNonQueryAsync(cancellationToken);
+                await using var verifyOwner = new NpgsqlCommand("SELECT current_user::text = @owner AND session_user::text = @login", connection);
+                verifyOwner.Parameters.AddWithValue("owner", owner);
+                verifyOwner.Parameters.AddWithValue("login", login);
+                if (await verifyOwner.ExecuteScalarAsync(cancellationToken) is not true)
+                    throw new InvalidOperationException("Effective migration owner was not established.");
+            }
+            return connection;
+        }
+        catch
+        {
+            await connection.DisposeAsync();
+            throw;
+        }
     }
     public static OfflineVerificationResult VerifyAllTracksOffline()
     {
@@ -105,7 +135,8 @@ public static class DatabaseDeploymentPlan
                 failed.Add($"{track.Name}: duplicate history table {track.Schema}.{track.HistoryTable}");
             }
 
-            using var db = track.CreateDbContext(offlineConnection);
+            using var connection = new NpgsqlConnection(offlineConnection);
+            using var db = track.CreateDbContext(connection);
             if (!db.Database.GetMigrations().Any())
             {
                 failed.Add($"{track.Name}: no EF migrations found");
@@ -155,8 +186,7 @@ public static class DatabaseDeploymentPlan
             if (track.ContextType == typeof(GroupsDbContext)
                 && !string.IsNullOrWhiteSpace(installCanonicalEntitlementsSql))
             {
-                await using var conn = new NpgsqlConnection(TrackConnection(connectionString, track));
-                await conn.OpenAsync(cancellationToken);
+                await using var conn = await OpenTrackConnectionAsync(connectionString, track, cancellationToken);
                 var state = await ReadCanonicalEntitlementStateAsync(conn, cancellationToken);
                 if (state == 1)
                 {
@@ -170,7 +200,8 @@ public static class DatabaseDeploymentPlan
                 installedEntitlements = true;
             }
 
-            await using var db = track.CreateDbContext(TrackConnection(connectionString, track));
+            await using var trackConnection = await OpenTrackConnectionAsync(connectionString, track, cancellationToken);
+            await using var db = track.CreateDbContext(trackConnection);
             try { await db.Database.MigrateAsync(cancellationToken); } catch (Exception error) { throw new InvalidOperationException($"Migration track {track.Name} failed: {error.Message}", error); }
             var expected = db.Database.GetMigrations().Order(StringComparer.Ordinal).ToArray();
             var actual = (await db.Database.GetAppliedMigrationsAsync(cancellationToken))
@@ -179,8 +210,7 @@ public static class DatabaseDeploymentPlan
                 throw new InvalidOperationException($"Migration history mismatch in {track.Name}.");
             if (track.Order == 1 && (builder.Username ?? string.Empty).Split('.')[0] == "andril_deployment_migrator")
             {
-                await using var owner = new NpgsqlConnection(TrackConnection(connectionString, track));
-                await owner.OpenAsync(cancellationToken);
+                await using var owner = await OpenTrackConnectionAsync(connectionString, track, cancellationToken);
                 await using var grant = new NpgsqlCommand("""
                     GRANT USAGE ON SCHEMA andril_identity TO andril_application_owner;
                     GRANT SELECT, REFERENCES ON TABLE andril_identity.accounts,
@@ -202,7 +232,8 @@ public static class DatabaseDeploymentPlan
         foreach (var track in OrderedTracks)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            await using var db = track.CreateDbContext(TrackConnection(connectionString, track));
+            await using var trackConnection = await OpenTrackConnectionAsync(connectionString, track, cancellationToken);
+            await using var db = track.CreateDbContext(trackConnection);
             var source = db.Database.GetMigrations().Order(StringComparer.Ordinal).ToArray();
             var applied = (await db.Database.GetAppliedMigrationsAsync(cancellationToken))
                 .Order(StringComparer.Ordinal).ToArray();

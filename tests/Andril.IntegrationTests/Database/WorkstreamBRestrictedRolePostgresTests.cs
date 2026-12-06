@@ -20,7 +20,8 @@ public sealed class WorkstreamBRestrictedRolePostgresTests
         await using var fixture = await RestrictedFixture.CreateAsync();
         foreach (var track in DatabaseDeploymentPlan.OrderedTracks.Take(5))
         {
-            await using var db = track.CreateDbContext(fixture.OwnerConnection);
+            await using var connection = new NpgsqlConnection(fixture.OwnerConnection);
+            await using var db = track.CreateDbContext(connection);
             await db.Database.MigrateAsync();
         }
         var sql = await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory,
@@ -54,7 +55,8 @@ public sealed class WorkstreamBRestrictedRolePostgresTests
         Assert.True(result.CanonicalEntitlementsInstalled);
         foreach (var track in DatabaseDeploymentPlan.OrderedTracks)
         {
-            await using var db = track.CreateDbContext(fixture.OwnerConnection);
+            await using var connection = new NpgsqlConnection(fixture.OwnerConnection);
+            await using var db = track.CreateDbContext(connection);
             Assert.Equal(db.Database.GetMigrations().Order(StringComparer.Ordinal),
                 (await db.Database.GetAppliedMigrationsAsync()).Order(StringComparer.Ordinal));
         }
@@ -63,7 +65,8 @@ public sealed class WorkstreamBRestrictedRolePostgresTests
         Assert.True(repeated.CanonicalEntitlementsInstalled);
         foreach (var track in DatabaseDeploymentPlan.OrderedTracks)
         {
-            await using var db = track.CreateDbContext(fixture.OwnerConnection);
+            await using var connection = new NpgsqlConnection(fixture.OwnerConnection);
+            await using var db = track.CreateDbContext(connection);
             Assert.Equal(db.Database.GetMigrations().Order(StringComparer.Ordinal),
                 (await db.Database.GetAppliedMigrationsAsync()).Order(StringComparer.Ordinal));
         }
@@ -85,11 +88,13 @@ public sealed class WorkstreamBRestrictedRolePostgresTests
         {
             if (track.ContextType == typeof(GroupsDbContext))
                 await fixture.ExecOwnerAsync(sql);
-            await using var prerequisite = track.CreateDbContext(fixture.OwnerConnection);
+            await using var connection = new NpgsqlConnection(fixture.OwnerConnection);
+            await using var prerequisite = track.CreateDbContext(connection);
             await prerequisite.Database.MigrateAsync();
         }
 
-        await using var chat = messaging.CreateDbContext(fixture.OwnerConnection);
+        await using var chatConnection = new NpgsqlConnection(fixture.OwnerConnection);
+        await using var chat = messaging.CreateDbContext(chatConnection);
         await chat.GetService<IMigrator>().MigrateAsync(initial);
         Assert.Equal(new[] { initial }, (await chat.Database.GetAppliedMigrationsAsync()).ToArray());
         await chat.Database.MigrateAsync();

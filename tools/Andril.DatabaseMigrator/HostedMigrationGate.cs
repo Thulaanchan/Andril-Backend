@@ -235,8 +235,10 @@ internal static class HostedMigrationGate
             }
             using var result = JsonDocument.Parse(await File.ReadAllTextAsync(resultPath));
             var verdict = result.RootElement;
-            if (!string.Equals(Path.GetFullPath(verdict.GetProperty("archive").GetString() ?? ""),
-                    Path.GetFullPath(archive), StringComparison.OrdinalIgnoreCase) ||
+            // Historical restore evidence records its original machine path. On a
+            // relocated machine, bind it by archive name plus the pinned SHA-256.
+            if (!string.Equals(Path.GetFileName(verdict.GetProperty("archive").GetString() ?? ""),
+                    Path.GetFileName(archive), StringComparison.OrdinalIgnoreCase) ||
                 verdict.GetProperty("sha256").GetString() != approvedHash ||
                 verdict.GetProperty("table_counts").GetString() != "8/8 matched" ||
                 verdict.GetProperty("migration_ids").GetString() != "8/8 matched" ||

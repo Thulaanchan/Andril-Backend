@@ -31,7 +31,8 @@ internal static class AcceptedDeploymentInputs
             throw new InvalidOperationException("Canonical SQL path differs from the reviewed source.");
         var tracks = DatabaseDeploymentPlan.OrderedTracks.Select(track =>
         {
-            using var db = track.CreateDbContext("Host=127.0.0.1;Database=andril_offline;Username=unused");
+            using var connection = new Npgsql.NpgsqlConnection("Host=127.0.0.1;Database=andril_offline;Username=unused");
+            using var db = track.CreateDbContext(connection);
             return new Track(track.Order, track.Name, db.Database.GetMigrations().ToArray());
         }).ToArray();
         var sourceRoots = new[] { "src", "tests", "scripts/database", "tools/Andril.DatabaseMigrator",
