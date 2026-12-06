@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using Andril.Persistence.Deployment;
 using Npgsql;
 using Xunit;
@@ -16,14 +17,15 @@ public sealed class DeploymentRoleConnectionPostgresTests
             throw new InvalidOperationException("Only a disposable loopback PostgreSQL instance is allowed.");
         await using var admin = new NpgsqlConnection(adminSettings.ConnectionString);
         await admin.OpenAsync();
+        var rolePassword = Convert.ToHexString(RandomNumberGenerator.GetBytes(24));
         await using (var check = new NpgsqlCommand("SELECT count(*) FROM pg_roles WHERE rolname IN ('andril_deployment_migrator','andril_accounts_migrator','andril_application_owner')", admin))
             Assert.Equal(0L, await check.ExecuteScalarAsync());
         try
         {
-            await using (var create = new NpgsqlCommand("""
+            await using (var create = new NpgsqlCommand($"""
                 CREATE ROLE andril_accounts_migrator NOLOGIN;
                 CREATE ROLE andril_application_owner NOLOGIN;
-                CREATE ROLE andril_deployment_migrator LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;
+                CREATE ROLE andril_deployment_migrator LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS PASSWORD '{rolePassword}';
                 GRANT andril_accounts_migrator, andril_application_owner TO andril_deployment_migrator WITH SET TRUE, INHERIT FALSE;
                 """, admin))
                 await create.ExecuteNonQueryAsync();
@@ -31,6 +33,7 @@ public sealed class DeploymentRoleConnectionPostgresTests
             var loginSettings = new NpgsqlConnectionStringBuilder(adminSettings.ConnectionString)
             {
                 Username = "andril_deployment_migrator",
+                Password = rolePassword,
                 Pooling = false
             };
             foreach (var track in new[] { DatabaseDeploymentPlan.OrderedTracks[0], DatabaseDeploymentPlan.OrderedTracks[1], DatabaseDeploymentPlan.OrderedTracks[0] })

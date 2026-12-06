@@ -232,13 +232,17 @@ function Verify-InventoryAndM2([object] $Inventory) {
     $expectedB02Required = @($b02BaselineIds | ForEach-Object {
         if ($_ -ceq $renamedPolicyOld) { $renamedPolicyNew } else { $_ }
     }) + $b02Additions
-    if ($currentM2.requiredM2.Count -ne 152 -or @($currentM2.requiredM2 | Sort-Object -Unique).Count -ne 152 -or
+    $r10RoleIdentity = 'Andril.IntegrationTests.Database.DeploymentRoleConnectionPostgresTests.DedicatedLogin_SelectsAndVerifiesEachOwnerOnEveryPhysicalConnection'
+    $expectedCurrentRequired = @($expectedB02Required) + $r10RoleIdentity
+    if ($currentM2.requiredM2.Count -ne 153 -or @($currentM2.requiredM2 | Sort-Object -Unique).Count -ne 153 -or
         $expectedB02Required.Count -ne 152 -or @($expectedB02Required | Sort-Object -Unique).Count -ne 152 -or
-        @($expectedB02Required | Where-Object { $_ -cnotin $currentM2.requiredM2 }).Count -ne 0 -or
-        @($currentM2.requiredM2 | Where-Object { $_ -cnotin $expectedB02Required }).Count -ne 0) {
-        throw 'M2 required identity inventory differs from the B02 baseline, policy-test rename and six added regressions.'
+        @($expectedCurrentRequired | Where-Object { $_ -cnotin $currentM2.requiredM2 }).Count -ne 0 -or
+        @($currentM2.requiredM2 | Where-Object { $_ -cnotin $expectedCurrentRequired }).Count -ne 0 -or
+        $r10RoleIdentity -cin $currentM2.offlineOnlySkips) {
+        throw 'M2 required identity inventory differs from the B02 baseline, six regressions and R10 role test.'
     }
     Add-Summary 'M2_B02_REQUIRED_IDENTITIES=152; BASELINE=146; RENAMES=1; ADDITIONS=6; EXACT_IDENTITIES_VERIFIED=True'
+    Add-Summary 'R10_ROLE_IDENTITY=1; REQUIRED_RELATIONAL=True; OFFLINE_SKIP=True'
     & git merge-base --is-ancestor $inventoryTrigger HEAD
     if ($LASTEXITCODE -ne 0) { throw 'The approved inventory trigger is not in the checkout history.' }
     $triggerRaw = @(& git show "${inventoryTrigger}:$sharedInventoryPath")
