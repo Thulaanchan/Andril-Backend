@@ -245,6 +245,25 @@ public static class AccountSessionRuntimeExtensions
         return app;
     }
 
+    internal static async Task<bool> IsOwnedSessionActiveAsync(
+        IServiceProvider services, Guid subject, Guid session, CancellationToken ct)
+    {
+        var connection = services.GetService<SessionRuntimeOptions>()?.RevisionReaderConnectionString;
+        if (string.IsNullOrWhiteSpace(connection))
+            return false;
+
+        try
+        {
+            var current = await ReadCurrentRevisionAsync(connection, subject, session, ct);
+            return current is { Active: true };
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested &&
+            ex is NpgsqlException or TimeoutException or InvalidOperationException or ArgumentException)
+        {
+            return false;
+        }
+    }
+
     private static async Task<(long Revision, bool Active)?> ReadCurrentRevisionAsync(
         string connectionString, Guid subject, Guid session, CancellationToken ct)
     {

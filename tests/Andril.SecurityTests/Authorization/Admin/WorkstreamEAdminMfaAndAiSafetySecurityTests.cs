@@ -9,6 +9,7 @@ using Andril.Common.Accounts;
 using Andril.Common.Accounts.Onboarding;
 using Andril.Learning.Entities;
 using Andril.Learning.Interfaces;
+using Andril.Persistence.Repositories.Economy.Authority;
 using Andril.Shared.Authentication;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
@@ -59,6 +60,29 @@ public sealed class WorkstreamEAdminMfaAndAiSafetySecurityTests
             midFlightRevokedValidator);
         Assert.False(await readerWithRevokedValidator.HasCurrentMfaAsync(subject));
         Assert.Equal(2, callCount);
+    }
+
+    [Fact]
+    public async Task BridgeAdminProviderSessionValidator_RequiresActiveOwnedSession()
+    {
+        var subject = Guid.NewGuid();
+        var sessionId = Guid.NewGuid();
+        var provider = new ActiveProviderSessionReader();
+        var ownedSessionActive = true;
+        var bridge = new BridgeAdminProviderSessionValidator(TimeProvider.System, provider,
+            (owner, session, _) => Task.FromResult(ownedSessionActive && owner == subject && session == sessionId));
+        var unwiredBridge = new BridgeAdminProviderSessionValidator(TimeProvider.System, provider);
+
+        Assert.True(await bridge.IsCurrentSessionActiveAsync(subject, sessionId, CancellationToken.None));
+        ownedSessionActive = false;
+        Assert.False(await bridge.IsCurrentSessionActiveAsync(subject, sessionId, CancellationToken.None));
+        Assert.False(await unwiredBridge.IsCurrentSessionActiveAsync(subject, sessionId, CancellationToken.None));
+    }
+
+    private sealed class ActiveProviderSessionReader : IProviderCurrentSessionReader
+    {
+        public Task<ProviderCurrentSession> ReadAsync(Guid subject, Guid session, CancellationToken token) =>
+            Task.FromResult(new ProviderCurrentSession(subject, session, true, null, "current"));
     }
 
     [Fact]

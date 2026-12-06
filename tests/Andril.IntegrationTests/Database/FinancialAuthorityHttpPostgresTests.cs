@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Data;
+using Andril.API.Authorization.Admin;
 using Andril.API.Authorization.Economy;
 using Andril.API.Authentication;
 using Andril.API.Extensions;
@@ -15,6 +16,56 @@ namespace Andril.IntegrationTests.Database;
 public sealed partial class FinancialAuthorityPostgresTests
 {
     private const string Wallet="/api/v1/economy/wallet";
+
+    [LocalPostgresFact]
+    public async Task AdminSessionValidatorRequiresActiveOwnedRevision()
+    {
+        await using var f = await FinancialAuthorityDatabase.Create();
+
+        async Task<bool> Active(string? readerConnection, Guid subject, Guid session)
+        {
+            var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["AccountSessions:Enabled"] = "true",
+                ["AccountSessions:RevisionReaderConnectionString"] = readerConnection,
+                ["Admin:Runtime:Enabled"] = "true",
+                ["Admin:Runtime:RuntimeRole"] = f.ReaderRole,
+                ["ConnectionStrings:AndrilAccounts"] = f.ReaderConnection,
+            }).Build();
+            var services = new ServiceCollection();
+            services.AddSingleton<IProviderCurrentSessionReader, PositiveProviderProjection>();
+            services.AddVerifiedAccountSessions(configuration);
+            services.AddVerifiedAdminRuntime(configuration);
+            await using var provider = services.BuildServiceProvider();
+            await using var scope = provider.CreateAsyncScope();
+            var validator = scope.ServiceProvider.GetRequiredService<IAdminProviderSessionValidator>();
+            return await validator.IsCurrentSessionActiveAsync(subject, session, CancellationToken.None);
+        }
+
+        Assert.True(await Active(f.ReaderConnection, f.SubjectA, f.SessionA));
+        Assert.False(await Active(f.ReaderConnection, f.SubjectA, Guid.NewGuid()));
+        Assert.False(await Active(f.ReaderConnection, f.SubjectA, f.SessionB));
+        Assert.False(await Active(null, f.SubjectA, f.SessionA));
+        Assert.False(await Active(f.AdminConnection, f.SubjectA, f.SessionA));
+        var missingDatabase = new NpgsqlConnectionStringBuilder(f.ReaderConnection)
+        {
+            Database = "missing_" + Guid.NewGuid().ToString("N"),
+        };
+        Assert.False(await Active(missingDatabase.ConnectionString, f.SubjectA, f.SessionA));
+
+        await f.Sql(f.AdminConnection,
+            "UPDATE andril_security_authority.sessions SET expires_at=clock_timestamp()-interval '1 second' WHERE session_id=@p0",
+            f.SessionB);
+        Assert.False(await Active(f.ReaderConnection, f.SubjectB, f.SessionB));
+        Assert.Equal(2L, await f.SessionEvent(f.A, "revoke", 1));
+        Assert.False(await Active(f.ReaderConnection, f.SubjectA, f.SessionA));
+    }
+
+    private sealed class PositiveProviderProjection : IProviderCurrentSessionReader
+    {
+        public Task<ProviderCurrentSession> ReadAsync(Guid subject, Guid session, CancellationToken token) =>
+            Task.FromResult(new ProviderCurrentSession(subject, session, true, null, "controlled-fixture"));
+    }
 
     [LocalPostgresFact]
     public async Task CurrentSessionExposesOnlyOwnedAuthoritativeRevision()
