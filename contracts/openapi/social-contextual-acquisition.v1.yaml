@@ -2,7 +2,7 @@ openapi: 3.0.3
 info:
   title: ANDRIL Social contextual consent acquisition (candidate)
   version: '1.0'
-  description: Default-off consent metadata only. Not a generation contract or an active production API inventory entry.
+  description: Default-off Social self-context consent and isolated synthetic mock result. Not an active production API inventory entry.
 paths:
   /api/v1/social/ai/contextual/context/acquire:
     post:
@@ -142,6 +142,73 @@ paths:
         '401': {description: Authentication required}
         '403': {description: Denied}
         '409': {description: Decision conflict}
+        '503': {description: Authority unavailable}
+  /api/v1/social/ai/contextual/consent/apply:
+    post:
+      operationId: withdrawSocialContextualConsent
+      description: Self-context client withdrawal only. No provider dispatch or attempt identifiers returned.
+      security: [{bearerAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [action, conversationId, operationId, requestId, sessionEpoch, moduleEpoch]
+              properties:
+                action: {type: string, enum: [withdraw]}
+                conversationId: {type: string, format: uuid}
+                operationId: {type: string, format: uuid}
+                requestId: {type: string, format: uuid}
+                sessionEpoch: {type: string, format: uuid}
+                moduleEpoch: {type: string, format: uuid}
+      responses:
+        '200':
+          description: Canonical withdrawal outcome; HTTP success alone does not establish withdrawal.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [outcome, state, revision]
+                properties:
+                  outcome: {type: string}
+                  state: {type: string, nullable: true}
+                  revision: {type: string, format: uuid, nullable: true}
+        '400': {description: Invalid request}
+        '401': {description: Authentication required}
+        '403': {description: Denied}
+  /api/v1/social/ai/contextual/mock/evaluate:
+    post:
+      operationId: evaluateSocialContextualMock
+      description: Requires the separate EnableMockProvider flag. Consumes one server-issued attempt after explicit Allow. Uses only a fixed synthetic prompt, never participant messages or external AI. Unknown or repeated attempts are not retried.
+      security: [{bearerAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [conversationId, operationId]
+              additionalProperties: false
+              properties:
+                conversationId: {type: string, format: uuid}
+                operationId: {type: string, format: uuid}
+      responses:
+        '200':
+          description: The restricted canonical transaction committed completion and authorized this exact synthetic result.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [kind, content]
+                additionalProperties: false
+                properties:
+                  kind: {type: string, enum: [mock]}
+                  content: {type: string, maxLength: 256}
+        '400': {description: Invalid selector}
+        '401': {description: Authentication required}
+        '403': {description: Caller does not own the current Social context}
+        '409': {description: Consent, attempt or disclosure suppressed}
         '503': {description: Authority unavailable}
 components:
   securitySchemes:

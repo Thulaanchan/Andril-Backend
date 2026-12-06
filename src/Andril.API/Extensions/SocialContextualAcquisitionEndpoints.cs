@@ -2,6 +2,9 @@ using Andril.AI.ChatBox;
 using Andril.AI.Interfaces;
 using Andril.AI.Policies;
 using Andril.AI.Recommendations;
+using Andril.AI.Providers;
+using System.Security.Cryptography;
+using System.Text;
 using Andril.API.Authentication;
 using Andril.API.Authorization.Social;
 using Andril.Common.Accounts.Onboarding;
@@ -19,17 +22,65 @@ namespace Andril.API.Extensions;
 /// No provider dispatch, automatic consent or context-content access is exposed.</summary>
 internal static class SocialContextualAcquisitionEndpoints
 {
-    internal static void Map(RouteGroupBuilder group)
+    internal static void Map(RouteGroupBuilder group, bool mockProvider = false)
     {
         group.MapPost("/context/acquire", AcquireAsync);
         group.MapGet("/context/recover", RecoverAsync);
         group.MapPost("/context/recover", ReconcileAsync);
         group.MapPost("/consent/decision", DecideAsync);
+        if (mockProvider) group.MapPost("/mock/evaluate", EvaluateMockAsync);
     }
 
     internal sealed record AcquireRequest(Guid RequestId, Guid? PreviousConversationId = null, Guid? PreviousOperationId = null);
     internal sealed record DecisionRequest(Guid RequestId, Guid ConversationId, Guid OperationId,
         Guid OfferRevision, string NoticeRevision, string Action);
+    internal sealed record MockRequest(Guid ConversationId, Guid OperationId);
+
+    private static async Task<IResult> EvaluateMockAsync(MockRequest request,HttpContext http,
+        ICurrentUser currentUser,IOnboardingIdentity identity,IAiActorAuthorization authorization,
+        SocialDbContext db,PostgresSocialContextualConversationOwnership ownership,
+        AiContextualConsentService consent,IAiContextualConsentRepository repository,
+        MockAiResponseProvider provider,CancellationToken token)
+    {
+        http.Response.Headers.CacheControl="no-store";
+        if (!TrySession(http,currentUser,identity,out var session)) return Results.Unauthorized();
+        if (request is null || request.ConversationId==Guid.Empty || request.OperationId==Guid.Empty)
+            return Results.BadRequest(new {error="invalid_mock_request"});
+        try
+        {
+            var actor=await authorization.GetAuthorizedActorAsync(AiModule.Social,token);
+            if (actor is null) return Results.Forbid();
+            AiConsentReference? reference;
+            await using (var tx=await db.Database.BeginTransactionAsync(token))
+            {
+                reference=await ownership.ResolveReferenceAsync(db,actor,session,
+                    request.ConversationId,request.OperationId,token);
+                await tx.RollbackAsync(token);
+            }
+            if (reference is null) return Results.Forbid();
+            var status=await consent.ReadStatusAsync(reference,token);
+            if (status.Outcome!=AiConsentOutcome.Status ||
+                status.Snapshot is not {State:AiConsentState.GrantedUnused} grant)
+                return Results.Conflict(new {error="mock_consent_unavailable"});
+            if (repository is not PostgresSocialContextualConsentRepository canonical)
+                return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
+            var pending=await canonical.IssueServerAttemptMetadataAsync(reference,grant.Revision,token);
+            if (pending is null) return Results.Conflict(new {error="mock_attempt_unavailable"});
+            // The isolated M1 mock receives a fixed synthetic prompt. No Social
+            // message, profile, participant data or client prompt reaches it.
+            var response=await provider.GenerateAsync(new AiProviderPrompt(AiModule.Social,
+                "Synthetic Social self-context mock recommendation"),token);
+            if (!response.IsMock || string.IsNullOrWhiteSpace(response.Text))
+                return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
+            var digest=SHA256.HashData(Encoding.UTF8.GetBytes(response.Text));
+            if (!await canonical.CompleteServerMockResultAsync(pending,digest,token))
+                return Results.Conflict(new {error="mock_result_suppressed"});
+            return Results.Ok(new {kind="mock",content=response.Text});
+        }
+        catch(Exception ex) when(ex is UnauthorizedAccessException or ProfileAccessDeniedException)
+        { return Results.Forbid(); }
+        catch(InvalidOperationException) { return Results.StatusCode(StatusCodes.Status503ServiceUnavailable); }
+    }
 
     private static bool TrySession(HttpContext http, ICurrentUser user, IOnboardingIdentity identity,
         out Guid session)

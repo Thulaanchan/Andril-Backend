@@ -15,8 +15,14 @@ try
     }
     if (args is ["--verify-deployment-inputs", var inputManifest, var digest, var verifySql])
     {
-        await AcceptedDeploymentInputs.VerifyAsync(inputManifest, digest, verifySql, 96);
-        Console.WriteLine("Accepted deployment inputs verified: 20 tracks / 96 IDs.");
+        await AcceptedDeploymentInputs.VerifyAsync(inputManifest, digest, verifySql, 98);
+        Console.WriteLine("Accepted deployment inputs verified: 20 tracks / 98 IDs.");
+        return 0;
+    }
+    if (args is ["--verify-recovery-backup", var recoveryManifest])
+    {
+        await HostedMigrationGate.VerifyBackupAsync(recoveryManifest);
+        Console.WriteLine("Recovery backup gate verified without a hosted connection.");
         return 0;
     }
     if (args is ["--verify-deployment-inputs-local", var localManifest, var localDigest, var localSql])
@@ -25,13 +31,14 @@ try
         Console.WriteLine("Local deployment input gate verified: 20 tracks / 92 IDs.");
         return 0;
     }
-    if (args is ["--verify-offline"])
+    if (args is ["--verify-offline"] or ["--verify-hosted-inventory"])
     {
         var result = DatabaseDeploymentPlan.VerifyAllTracksOffline();
         var total = 0;
         foreach (var track in DatabaseDeploymentPlan.OrderedTracks)
         {
-            using var context = track.CreateDbContext("Host=127.0.0.1;Database=andril_model_only;Username=unused");
+            using var connection = new NpgsqlConnection("Host=127.0.0.1;Database=andril_model_only;Username=unused");
+            using var context = track.CreateDbContext(connection);
             var migrations = context.Database.GetMigrations().Count();
             total += migrations;
             Console.WriteLine($"{track.Order:D2} {track.Name}: {migrations} migration IDs");
@@ -39,6 +46,11 @@ try
         Console.WriteLine($"Tracks: {result.TrackCount}; migration IDs: {total}");
         foreach (var failure in result.FailedTracks)
             Console.Error.WriteLine(failure);
+        if (args[0] == "--verify-hosted-inventory" && (result.TrackCount != 20 || total != 98))
+        {
+            Console.Error.WriteLine("Compiled inventory differs from the accepted hosted baseline (20 tracks / 98 IDs). No database connection opened.");
+            return 1;
+        }
         return result.AllClean ? 0 : 1;
     }
 

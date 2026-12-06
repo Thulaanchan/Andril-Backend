@@ -29,6 +29,16 @@ CREATE ROLE andril_chat_grant_issuer LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE
 \password andril_chat_runtime
 \password andril_chat_grant_issuer
 
+-- Use only the reviewed owner for schema/object ACLs. Preserve prior SET access.
+SELECT current_user AS acl_admin, pg_has_role(current_user, 'andril_application_owner', 'SET') AS acl_had_set \gset
+\if :acl_had_set
+\else
+DO $owner_access$ BEGIN
+ IF EXISTS(SELECT 1 FROM pg_auth_members WHERE roleid='andril_application_owner'::regrole AND member=current_user::regrole AND grantor=current_user::regrole) THEN RAISE EXCEPTION 'Existing self-granted membership requires reviewed reconciliation'; END IF;
+ EXECUTE format('GRANT andril_application_owner TO %I WITH ADMIN FALSE, INHERIT FALSE, SET TRUE',current_user);
+END $owner_access$;
+\endif
+SET LOCAL ROLE andril_application_owner;
 REVOKE ALL ON SCHEMA andril_chat FROM PUBLIC;
 REVOKE ALL ON ALL TABLES IN SCHEMA andril_chat FROM PUBLIC,
     andril_chat_runtime, andril_chat_grant_issuer, :"accounts_runtime_role";
@@ -56,6 +66,13 @@ GRANT EXECUTE ON FUNCTION
     andril_chat.record_call_webhook_event(varchar,varchar,varchar,varchar,timestamptz)
     TO andril_chat_runtime;
 
+RESET ROLE;
+\if :acl_had_set
+\else
+DO $owner_release$ BEGIN
+ EXECUTE format('REVOKE andril_application_owner FROM %I GRANTED BY %I',current_user,current_user);
+END $owner_release$;
+\endif
 -- The release operator grants CONNECT on the target database to these two
 -- logins, then configures separate secret-backed connection strings.
 -- Neither role receives direct table access, role membership, or issuer access

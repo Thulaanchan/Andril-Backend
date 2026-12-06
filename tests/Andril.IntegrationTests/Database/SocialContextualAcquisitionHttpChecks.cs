@@ -34,6 +34,11 @@ internal static class SocialContextualAcquisitionHttpChecks
     internal static async Task RunAsync(FinancialAuthorityDatabase database,
         AiAuthorizedActor actorA, AiAuthorizedActor actorB)
     {
+        const string attemptFunction="andril_social_ai.operate_self_attempt_metadata(uuid,uuid,uuid,uuid,uuid,uuid,text,uuid,uuid)";
+        const string mockFunction="andril_social_ai.complete_self_mock_result(uuid,uuid,uuid,uuid,uuid,uuid,uuid,uuid,bytea)";
+        await database.Sql(database.MigrationConnection,$"""
+            GRANT EXECUTE ON FUNCTION {attemptFunction},{mockFunction} TO "{database.ReaderRole}";
+            """);
         var bindings = new Bindings(database,actorA,actorB);
         var builder = WebApplication.CreateBuilder();
         builder.WebHost.UseTestServer();
@@ -41,6 +46,7 @@ internal static class SocialContextualAcquisitionHttpChecks
         {
             ["Social:ContextualAi:Enabled"]="true",
             ["Social:ContextualAi:EnableSelfContextOwnership"]="true",
+            ["Social:ContextualAi:EnableMockProvider"]="true",
             ["SocialMatching:EnablePersistence"]="true",
             ["SocialQuestionnaire:RuntimeRole"]=database.ReaderRole,
             ["Ai:Provider:Enabled"]="false"
@@ -179,11 +185,30 @@ internal static class SocialContextualAcquisitionHttpChecks
         var afterForged=await Read(await Recover("b"),HttpStatusCode.OK);
         Assert.Equal("GrantedUnused",afterForged.GetProperty("state").GetString());
         Assert.Equal(grant.GetProperty("revision").GetGuid(),afterForged.GetProperty("revision").GetGuid());
-        var withdrawal=await Read(await Post("/consent/apply",new {status.conversationId,status.operationId,
-            status.sessionEpoch,status.moduleEpoch,requestId=Guid.NewGuid(),action="withdraw"},"b"),HttpStatusCode.OK);
+        var mockSelector=new {conversationId=conversation,operationId=nextOperation};
+        using(var anonymousMock=await Post("/mock/evaluate",mockSelector,null))
+            Assert.Equal(HttpStatusCode.Unauthorized,anonymousMock.StatusCode);
+        using(var foreignMock=await Post("/mock/evaluate",mockSelector,"a"))
+            Assert.Equal(HttpStatusCode.Forbidden,foreignMock.StatusCode);
+        var mock=await Read(await Post("/mock/evaluate",mockSelector,"b"),HttpStatusCode.OK);
+        Assert.Equal("mock",mock.GetProperty("kind").GetString());
+        Assert.StartsWith("[MOCK] Social AI test response.",mock.GetProperty("content").GetString());
+        using(var duplicateMock=await Post("/mock/evaluate",mockSelector,"b"))
+            Assert.Equal(HttpStatusCode.Conflict,duplicateMock.StatusCode);
+        var withdrawalOffer=await Read(await Post("/context/acquire",new {requestId=Guid.NewGuid(),
+            previousConversationId=conversation,previousOperationId=nextOperation},"b"),HttpStatusCode.OK);
+        var withdrawalOperation=withdrawalOffer.GetProperty("operationId").GetGuid();
+        var withdrawalGrant=await Read(await Post("/consent/decision",new {requestId=Guid.NewGuid(),
+            conversationId=conversation,operationId=withdrawalOperation,
+            offerRevision=withdrawalOffer.GetProperty("revision").GetGuid(),noticeRevision=notice,action="allow"},"b"),HttpStatusCode.OK);
+        Assert.Equal("GrantedUnused",withdrawalGrant.GetProperty("state").GetString());
+        var withdrawalStatus=new {conversationId=conversation,operationId=withdrawalOperation,
+            sessionEpoch=session,moduleEpoch=epoch};
+        var withdrawal=await Read(await Post("/consent/apply",new {withdrawalStatus.conversationId,withdrawalStatus.operationId,
+            withdrawalStatus.sessionEpoch,withdrawalStatus.moduleEpoch,requestId=Guid.NewGuid(),action="withdraw"},"b"),HttpStatusCode.OK);
         Assert.Equal("Withdrawn",withdrawal.GetProperty("outcome").GetString());
         Assert.Equal("Revoked",withdrawal.GetProperty("state").GetString());
-        var revoked=await Read(await Post("/consent/status",status,"b"),HttpStatusCode.OK);
+        var revoked=await Read(await Post("/consent/status",withdrawalStatus,"b"),HttpStatusCode.OK);
         Assert.Equal("Revoked",revoked.GetProperty("outcome").GetString());
         Assert.Equal(JsonValueKind.Null,revoked.GetProperty("state").ValueKind);
         var recoveredRevoked=await Read(await Recover("b"),HttpStatusCode.OK);
@@ -191,13 +216,34 @@ internal static class SocialContextualAcquisitionHttpChecks
         Assert.Equal(JsonValueKind.Null,recoveredRevoked.GetProperty("revision").ValueKind);
         // Logout while a new, unused grant is active, rather than only after withdrawal.
         var finalOffer=await Read(await Post("/context/acquire",new {requestId=Guid.NewGuid(),
-            previousConversationId=conversation,previousOperationId=nextOperation},"b"),HttpStatusCode.OK);
+            previousConversationId=conversation,previousOperationId=withdrawalOperation},"b"),HttpStatusCode.OK);
         var finalOperation=finalOffer.GetProperty("operationId").GetGuid();
         var finalGrant=await Read(await Post("/consent/decision",new {requestId=Guid.NewGuid(),
             conversationId=conversation,operationId=finalOperation,
             offerRevision=finalOffer.GetProperty("revision").GetGuid(),noticeRevision=notice,action="allow"},"b"),HttpStatusCode.OK);
         Assert.Equal("GrantedUnused",finalGrant.GetProperty("state").GetString());
-        Assert.Equal(2L,await database.SessionEvent(database.B,"revoke",1));
+        bindings.SessionBExpired=true;
+        using(var expired=await Post("/mock/evaluate",
+            new {conversationId=conversation,operationId=finalOperation},"b"))
+            Assert.Contains(expired.StatusCode,new[]{HttpStatusCode.Forbidden,HttpStatusCode.Conflict});
+        var logoutEvent=Guid.NewGuid();
+        Assert.Equal(2L,await database.SessionEvent(database.B,"revoke",1,logoutEvent));
+        await using (var inspection=new SocialDbContext(new DbContextOptionsBuilder<SocialDbContext>()
+            .UseNpgsql(database.MigrationConnection).Options))
+        {
+            Assert.Equal(6,await inspection.Database.SqlQuery<int>($"""
+                SELECT state AS "Value" FROM andril_social_ai.consents WHERE operation_id={finalOperation}
+                """).SingleAsync());
+            Assert.Equal(1,await inspection.Database.SqlQuery<int>($"""
+                SELECT count(*)::integer AS "Value" FROM andril_social_ai.consent_invalidations
+                WHERE operation_id={finalOperation} AND reason=2
+                """).SingleAsync());
+            Assert.Equal(2L,await database.SessionEvent(database.B,"revoke",1,logoutEvent));
+            Assert.Equal(1,await inspection.Database.SqlQuery<int>($"""
+                SELECT count(*)::integer AS "Value" FROM andril_social_ai.consent_invalidations
+                WHERE operation_id={finalOperation} AND reason=2
+                """).SingleAsync());
+        }
         var staleStatus=new {conversationId=conversation,operationId=finalOperation,sessionEpoch=session,moduleEpoch=epoch};
         using(var stale=await Post("/consent/status",staleStatus,"b"))
         {
@@ -220,6 +266,9 @@ internal static class SocialContextualAcquisitionHttpChecks
         using(var lost=await Recover("b"))
             Assert.Contains(lost.StatusCode,new[]{HttpStatusCode.Forbidden,HttpStatusCode.NotFound});
         await app.StopAsync();
+        await database.Sql(database.MigrationConnection,$"""
+            REVOKE EXECUTE ON FUNCTION {attemptFunction},{mockFunction} FROM "{database.ReaderRole}";
+            """);
 
         async Task<HttpResponseMessage> Reconcile(string? actor)
         {
@@ -252,7 +301,65 @@ internal static class SocialContextualAcquisitionHttpChecks
         }
     }
 
-    private sealed record Bindings(FinancialAuthorityDatabase Database,AiAuthorizedActor ActorA,AiAuthorizedActor ActorB);
+    // Test-host-only HTTP adapter. No production route or runtime privilege is added.
+    internal static async Task RunMockDeliveryAsync(FinancialAuthorityDatabase database,
+        AiAuthorizedActor actorA, AiAuthorizedActor actorB, Func<Task<bool>> check,
+        Func<Task> invalidate)
+    {
+        var builder=WebApplication.CreateBuilder();
+        builder.WebHost.UseTestServer();
+        builder.Services.AddSingleton(new Bindings(database,actorA,actorB));
+        builder.Services.AddAuthentication("C02Fixture")
+            .AddScheme<AuthenticationSchemeOptions,FixtureAuthentication>("C02Fixture",_=>{});
+        builder.Services.AddAuthorization();
+        var entered=new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var response=new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var app=builder.Build();
+        app.UseAuthentication();
+        app.UseAuthorization();
+        app.MapPost("/fixture/contextual/evaluate",async (HttpContext context) =>
+        {
+            context.Response.Headers.CacheControl="no-store";
+            if(context.User.FindFirst("sub")?.Value!=database.SubjectA.ToString("D") ||
+                context.User.FindFirst("session_id")?.Value!=database.SessionA.ToString("D") ||
+                !await check()) return Results.StatusCode(403);
+            entered.TrySetResult(true);
+            var content=await response.Task.WaitAsync(context.RequestAborted);
+            if(!await check()) return Results.Ok(new {delivered=false,suppressed=true});
+            return Results.Ok(new {delivered=true,suppressed=false,content});
+        }).RequireAuthorization();
+        await app.StartAsync();
+        using var client=app.GetTestClient();
+        async Task<HttpResponseMessage> Evaluate(string? actor)
+        {
+            using var request=new HttpRequestMessage(HttpMethod.Post,"/fixture/contextual/evaluate");
+            if(actor is not null) request.Headers.Authorization=new AuthenticationHeaderValue("Bearer","fixture-"+actor);
+            return await client.SendAsync(request);
+        }
+        using(var anonymous=await Evaluate(null)) Assert.Equal(HttpStatusCode.Unauthorized,anonymous.StatusCode);
+        using(var foreign=await Evaluate("b")) Assert.Equal(HttpStatusCode.Forbidden,foreign.StatusCode);
+        var pending=Evaluate("a");
+        try
+        {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(15));
+            await invalidate();
+        }
+        finally { response.TrySetResult("fixture-only recommendation"); }
+        using var result=await pending;
+        Assert.Equal(HttpStatusCode.OK,result.StatusCode);
+        Assert.True(result.Headers.CacheControl?.NoStore==true);
+        using var json=JsonDocument.Parse(await result.Content.ReadAsStringAsync());
+        Assert.False(json.RootElement.GetProperty("delivered").GetBoolean());
+        Assert.True(json.RootElement.GetProperty("suppressed").GetBoolean());
+        Assert.False(json.RootElement.TryGetProperty("content",out _));
+        using(var replay=await Evaluate("a")) Assert.Equal(HttpStatusCode.Forbidden,replay.StatusCode);
+        await app.StopAsync();
+    }
+
+    private sealed record Bindings(FinancialAuthorityDatabase Database,AiAuthorizedActor ActorA,AiAuthorizedActor ActorB)
+    {
+        internal bool SessionBExpired { get; set; }
+    }
     private sealed class FixtureAuthentication(IOptionsMonitor<AuthenticationSchemeOptions> options,ILoggerFactory logger,
         UrlEncoder encoder,Bindings bindings):AuthenticationHandler<AuthenticationSchemeOptions>(options,logger,encoder)
     {
@@ -302,7 +409,9 @@ internal static class SocialContextualAcquisitionHttpChecks
             var valid=(subject==bindings.Database.SubjectA && session==bindings.Database.SessionA) ||
                 (subject==bindings.Database.SubjectB && session==bindings.Database.SessionB);
             return Task.FromResult(new ProviderCurrentSession(subject,session,valid,
-                DateTimeOffset.UtcNow.AddMinutes(3),"fixture-http"));
+                subject==bindings.Database.SubjectB && bindings.SessionBExpired
+                    ? DateTimeOffset.UtcNow.AddMinutes(-1)
+                    : DateTimeOffset.UtcNow.AddMinutes(3),"fixture-http"));
         }
     }
 }

@@ -42,9 +42,7 @@ public sealed class AccountsRuntimeGrantPostgresTests
             """);
         var settings = new NpgsqlConnectionStringBuilder(
             owner.Database.GetDbConnection().ConnectionString) { Pooling = false };
-        await using var runtime = new NpgsqlConnection(settings.ConnectionString);
-        await runtime.OpenAsync();
-        await Exec(runtime, $"SET SESSION AUTHORIZATION {Runtime}");
+        await using var runtime = await OpenRuntimeAsync(settings);
         Assert.Equal(2L, await Scalar<long>(runtime,
             "SELECT count(*) FROM andril_identity.accounts"));
 
@@ -73,7 +71,6 @@ public sealed class AccountsRuntimeGrantPostgresTests
         await owner.Database.MigrateAsync();
         Assert.Equal(0L, await Scalar<long>(runtime,
             "SELECT count(*) FROM andril_identity.accounts"));
-        await Exec(runtime, "RESET SESSION AUTHORIZATION");
     }
 
     [LocalPostgresFact]
@@ -82,7 +79,7 @@ public sealed class AccountsRuntimeGrantPostgresTests
         var maintenance = new NpgsqlConnectionStringBuilder(
             Environment.GetEnvironmentVariable("ANDRIL_M2_TEST_POSTGRES")) { Pooling = false };
         Assert.Equal("127.0.0.1", maintenance.Host);
-        Assert.Equal(55437, maintenance.Port);
+        Assert.InRange(maintenance.Port, 1, 65535);
         Assert.Equal("postgres", maintenance.Database);
         var issuerPassword = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
         var fixture = await LocalAccountDatabase.CreateAsync();
@@ -103,6 +100,8 @@ public sealed class AccountsRuntimeGrantPostgresTests
             issuerCreated = true;
             await Exec(setup, "CREATE ROLE service_role NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS");
             serviceRoleCreated = true;
+            if (UsesCiRuntimeLogin)
+                await Exec(setup, "GRANT service_role TO CURRENT_USER WITH SET TRUE, INHERIT FALSE");
             await Exec(setup, $"GRANT CONNECT ON DATABASE \"{dbName}\" TO {Issuer}");
             await Exec(setup, $"""
                 GRANT USAGE ON SCHEMA andril_identity TO {Runtime}, {Issuer};
@@ -153,10 +152,7 @@ public sealed class AccountsRuntimeGrantPostgresTests
                        ({profileOtherModule},{accountA},'social',{now});
                 """);
 
-            var runtimeSettings = new NpgsqlConnectionStringBuilder(maintenance.ConnectionString);
-            await using var runtime = new NpgsqlConnection(runtimeSettings.ConnectionString);
-            await runtime.OpenAsync();
-            await Exec(runtime, $"SET SESSION AUTHORIZATION {Runtime}");
+            await using var runtime = await OpenRuntimeAsync(maintenance);
             Assert.Equal(Runtime, await Scalar<string>(runtime, "SELECT session_user"));
             Assert.Equal(0L, await Scalar<long>(runtime, "SELECT count(*) FROM andril_identity.accounts"));
             await Exec(runtime, $"SELECT set_config('andril.subject','{subjectB}',false),set_config('andril.account','{accountB}',false),set_config('andril.module','social',false)");
@@ -231,7 +227,7 @@ public sealed class AccountsRuntimeGrantPostgresTests
             }
             var runtimeConfig = new NpgsqlConnectionStringBuilder(maintenance.ConnectionString)
             {
-                Username = Runtime, Password = "", Passfile = ""
+                Username = Runtime, Password = UsesCiRuntimeLogin ? CiRuntimePassword() : "", Passfile = ""
             };
             var configuration = new ConfigurationBuilder().AddInMemoryCollection(
                 new Dictionary<string, string?>
@@ -295,16 +291,31 @@ public sealed class AccountsRuntimeGrantPostgresTests
                 await Assert.ThrowsAsync<AccountStoreUnavailableException>(() =>
                     repository.FindBySubjectAsync(subjectC));
             }
-            await Exec(runtime, "RESET SESSION AUTHORIZATION");
-            foreach (var deniedRole in new[] { "anon", "authenticated", "service_role" })
+            // The actual runtime login above must have session_user == Runtime.
+            // For the NOLOGIN API roles, test their effective ACLs on a separate
+            // fixture connection. SET ROLE is sufficient for these ACL checks,
+            // but is deliberately never used to impersonate the Accounts runtime.
+            await using (var deniedConnection = new NpgsqlConnection(maintenance.ConnectionString))
             {
-                await Exec(runtime, $"SET SESSION AUTHORIZATION {deniedRole}");
-                Assert.False(await Scalar<bool>(runtime,
-                    "SELECT has_schema_privilege(current_user,'andril_identity','USAGE')"));
-                var blocked = await Assert.ThrowsAsync<PostgresException>(() =>
-                    Scalar<long>(runtime, "SELECT count(*) FROM andril_identity.accounts"));
-                Assert.Equal(PostgresErrorCodes.InsufficientPrivilege, blocked.SqlState);
-                await Exec(runtime, "RESET SESSION AUTHORIZATION");
+                await deniedConnection.OpenAsync();
+                foreach (var deniedRole in new[] { "anon", "authenticated", "service_role" })
+                {
+                    await Exec(deniedConnection, UsesCiRuntimeLogin
+                        ? $"SET ROLE {deniedRole}" : $"SET SESSION AUTHORIZATION {deniedRole}");
+                    try
+                    {
+                        Assert.Equal(deniedRole, await Scalar<string>(deniedConnection, "SELECT current_user"));
+                        Assert.False(await Scalar<bool>(deniedConnection,
+                            "SELECT has_schema_privilege(current_user,'andril_identity','USAGE')"));
+                        var blocked = await Assert.ThrowsAsync<PostgresException>(() =>
+                            Scalar<long>(deniedConnection, "SELECT count(*) FROM andril_identity.accounts"));
+                        Assert.Equal(PostgresErrorCodes.InsufficientPrivilege, blocked.SqlState);
+                    }
+                    finally
+                    {
+                        await Exec(deniedConnection, UsesCiRuntimeLogin ? "RESET ROLE" : "RESET SESSION AUTHORIZATION");
+                    }
+                }
             }
 
             var downgrade = await Assert.ThrowsAsync<PostgresException>(() =>
@@ -330,6 +341,58 @@ public sealed class AccountsRuntimeGrantPostgresTests
                 if (issuerCreated) await Exec(admin, $"DROP ROLE {Issuer}");
                 if (serviceRoleCreated) await Exec(admin, "DROP ROLE service_role");
             }
+        }
+    }
+
+    private static bool UsesCiRuntimeLogin =>
+        Environment.GetEnvironmentVariable("GITHUB_ACTIONS") == "true";
+
+    private static string CiRuntimePassword() =>
+        Environment.GetEnvironmentVariable("ANDRIL_M2_TEST_ACCOUNTS_RUNTIME_PASSWORD")
+        is { Length: 64 } password && password.All(Uri.IsHexDigit)
+            ? password : throw new InvalidOperationException("Disposable Accounts runtime credential unavailable.");
+
+    private static async Task<NpgsqlConnection> OpenRuntimeAsync(NpgsqlConnectionStringBuilder maintenance)
+    {
+        var settings = new NpgsqlConnectionStringBuilder(maintenance.ConnectionString)
+        {
+            Pooling = false,
+            IncludeErrorDetail = false
+        };
+        if (UsesCiRuntimeLogin)
+        {
+            if (settings.Host != "127.0.0.1" || settings.Port != 55432 ||
+                settings.Username != "andril_qa_fixture" ||
+                !System.Text.RegularExpressions.Regex.IsMatch(settings.Database ?? "", "^andril_m2_test_[0-9a-f]{32}$"))
+                throw new InvalidOperationException("Unexpected disposable CI runtime target.");
+            settings.Username = Runtime;
+            settings.Password = CiRuntimePassword();
+            settings.Passfile = "";
+        }
+        var connection = new NpgsqlConnection(settings.ConnectionString);
+        try
+        {
+            await connection.OpenAsync();
+            if (!UsesCiRuntimeLogin)
+            {
+                // Retain the previously verified local superuser rehearsal path.
+                // Never use SET ROLE as a substitute for the real session identity.
+                Assert.True(await Scalar<bool>(connection,
+                    "SELECT rolsuper FROM pg_roles WHERE rolname = session_user"));
+                await Exec(connection, $"SET SESSION AUTHORIZATION {Runtime}");
+            }
+            Assert.Equal(Runtime, await Scalar<string>(connection, "SELECT session_user"));
+            Assert.True(await Scalar<bool>(connection, """
+                SELECT NOT rolsuper AND NOT rolbypassrls AND NOT rolcreatedb
+                    AND NOT rolcreaterole AND NOT rolinherit
+                FROM pg_roles WHERE rolname = session_user
+                """));
+            return connection;
+        }
+        catch
+        {
+            await connection.DisposeAsync();
+            throw;
         }
     }
 

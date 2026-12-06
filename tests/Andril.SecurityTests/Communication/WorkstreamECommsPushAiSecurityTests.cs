@@ -41,6 +41,8 @@ public sealed class WorkstreamECommsPushAiSecurityTests
         builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
         {
             ["ConnectionStrings:AndrilAccounts"] = "Host=127.0.0.1;Port=5432;Database=offline_check;Username=unused;Password=unused",
+            ["ConnectionStrings:AndrilMessagingRuntime"] = "Host=127.0.0.1;Port=5432;Database=offline_check;Username=andril_chat_runtime;Password=unused",
+            ["ConnectionStrings:AndrilMessagingGrantIssuer"] = "Host=127.0.0.1;Port=5432;Database=offline_check;Username=andril_chat_grant_issuer;Password=unused",
             ["Communication:Chat:Enabled"] = "true",
             ["Communication:Chat:RealtimeEnabled"] = "true",
             ["Notifications:EnablePersistence"] = "true",

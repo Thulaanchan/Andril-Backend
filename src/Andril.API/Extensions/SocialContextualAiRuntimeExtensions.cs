@@ -7,6 +7,7 @@ using Andril.AI.DTOs;
 using Andril.AI.Interfaces;
 using Andril.AI.Policies;
 using Andril.AI.Recommendations;
+using Andril.AI.Providers;
 using Andril.AI.Services;
 using Andril.Common.Accounts;
 using Andril.Common.Accounts.Onboarding;
@@ -47,7 +48,10 @@ public static class SocialContextualAiRuntimeExtensions
 
         var selfContext = configuration.GetValue<bool>("Social:ContextualAi:EnableSelfContextOwnership");
         services.AddHttpContextAccessor();
-        services.AddSingleton(new SocialContextualAiRuntimeOptions(runtimeRole, selfContext));
+        var mockProvider = selfContext &&
+            configuration.GetValue<bool>("Social:ContextualAi:EnableMockProvider");
+        services.AddSingleton(new SocialContextualAiRuntimeOptions(runtimeRole, selfContext, mockProvider));
+        if (mockProvider) services.TryAddScoped<MockAiResponseProvider>();
         if (selfContext)
         {
             services.TryAddScoped<SocialContextualSessionAuthority>(sp => new(
@@ -61,8 +65,11 @@ public static class SocialContextualAiRuntimeExtensions
         }
         services.AddHostedService<SocialContextualAiPrivilegeCheck>();
 
-        Andril.API.Integrations.AI.AiProviderReadinessInspector.AddVerifiedAiProviderHttpClient(services, configuration);
-        if (Andril.API.Integrations.AI.AiProviderReadinessInspector.Inspect(configuration).Configured)
+        // Self-context has no approved provider admission or content disclosure path.
+        // Keep external transport unavailable even if a shared AI key is configured.
+        if (!selfContext)
+            Andril.API.Integrations.AI.AiProviderReadinessInspector.AddVerifiedAiProviderHttpClient(services, configuration);
+        if (!selfContext && Andril.API.Integrations.AI.AiProviderReadinessInspector.Inspect(configuration).Configured)
         {
             services.TryAddScoped<IAiProviderDispatchBoundary, Andril.API.Integrations.AI.OpenAiResponsesDispatchBoundary>();
             services.TryAddScoped<IAiContextualRecommendationGenerator, Andril.API.Integrations.AI.OpenAiSocialContextualRecommendationGenerator>();
@@ -119,7 +126,7 @@ public static class SocialContextualAiRuntimeExtensions
             .RequireAuthorization();
 
         if (runtime.SelfContext)
-            SocialContextualAcquisitionEndpoints.Map(group);
+            SocialContextualAcquisitionEndpoints.Map(group, runtime.MockProvider);
 
         group.MapPost("/consent/apply", async (
             ContextualConsentApplyHttpRequest request,
@@ -357,7 +364,7 @@ public static class SocialContextualAiRuntimeExtensions
         Guid ConsentRevision,
         Guid AttemptId);
 
-    private sealed record SocialContextualAiRuntimeOptions(string Role, bool SelfContext);
+    private sealed record SocialContextualAiRuntimeOptions(string Role, bool SelfContext, bool MockProvider);
 
     private sealed class PostgresSocialContextualAiActorAuthorization(
         ICurrentUser currentUser,
@@ -565,9 +572,12 @@ public static class SocialContextualAiRuntimeExtensions
                             'andril_social_ai.operate_self_consent(uuid,uuid,uuid,uuid,uuid,uuid,text,uuid,uuid,uuid)'
                         ]) f(signature)
                         WHERE NOT coalesce(has_function_privilege(to_regprocedure(f.signature),'EXECUTE'),false))
-                    AND NOT coalesce(has_function_privilege(
+                    AND coalesce(has_function_privilege(
                         to_regprocedure('andril_social_ai.operate_self_attempt_metadata(uuid,uuid,uuid,uuid,uuid,uuid,text,uuid,uuid)'),
-                        'EXECUTE'),false)
+                        'EXECUTE'),false) = {runtime.MockProvider}
+                    AND coalesce(has_function_privilege(
+                        to_regprocedure('andril_social_ai.complete_self_mock_result(uuid,uuid,uuid,uuid,uuid,uuid,uuid,uuid,bytea)'),
+                        'EXECUTE'),false) = {runtime.MockProvider}
                     AS "Value"
                     """).SingleAsync(cancellationToken);
                 await tx.RollbackAsync(cancellationToken);

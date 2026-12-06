@@ -1,0 +1,15 @@
+-- Only after successful migration + restricted-runtime acceptance. Administrator.
+\set ON_ERROR_STOP on
+SELECT current_database()=:'expected_database' AND :'cleanup_confirmation'='verified-runtime-acceptance' AS safe_target \gset
+\if :safe_target
+\else
+SELECT 1/0;
+\endif
+BEGIN;
+REVOKE andril_accounts_migrator FROM andril_application_owner;
+REVOKE andril_accounts_migrator, andril_application_owner FROM andril_deployment_migrator;
+DO $cleanup$ BEGIN
+ EXECUTE format('REVOKE CREATE ON DATABASE %I FROM andril_accounts_migrator, andril_application_owner',current_database());
+ EXECUTE format('REVOKE CONNECT ON DATABASE %I FROM andril_deployment_migrator',current_database());
+END $cleanup$;
+COMMIT;

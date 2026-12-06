@@ -30,7 +30,28 @@ internal static class SocialContextualConversationOwnershipPostgresChecks
             await social.Database.MigrateAsync();
         await using (var runtime = new SocialRuntimeDbContext(new DbContextOptionsBuilder<SocialRuntimeDbContext>()
             .UseNpgsql(fixture.MigrationConnection).Options))
-            await runtime.GetService<IMigrator>().MigrateAsync("20261205130000_SocialStartedMetadataWithdrawal");
+        {
+            await runtime.Database.MigrateAsync();
+            const string signature = "andril_social_ai.complete_self_mock_result(uuid,uuid,uuid,uuid,uuid,uuid,uuid,uuid,bytea)";
+            var migrations = runtime.Database.GetMigrations().ToArray();
+            Assert.Equal("20261206100000_SocialMockResultAuthority", migrations[^1]);
+            var migrator = runtime.GetService<IMigrator>();
+            Assert.True(await runtime.Database.SqlQuery<bool>($"SELECT to_regprocedure({signature}) IS NOT NULL AS \"Value\"").SingleAsync());
+            // Published Down targets nine UUIDs, while Up creates eight.
+            // In this disposable test only, reproduce the exact rollback error,
+            // then emulate the corrected cleanup before re-applying canonical Up.
+            var rollback = await Assert.ThrowsAsync<Npgsql.PostgresException>(
+                () => migrator.MigrateAsync(migrations[^2]));
+            Assert.Equal("42883", rollback.SqlState);
+            Assert.Equal(1, await runtime.Database.SqlQueryRaw<int>("SELECT count(*) AS \"Value\" FROM andril_social.\"__EFMigrationsHistory_SocialRuntime\" WHERE \"MigrationId\" = '20261206100000_SocialMockResultAuthority'").SingleAsync());
+            Assert.True(await runtime.Database.SqlQuery<bool>($"SELECT to_regprocedure({signature}) IS NOT NULL AS \"Value\"").SingleAsync());
+            // Never run recovery surgery against a hosted or persistent database.
+            // The failed EF migration is transactional; its history remains applied.
+            await runtime.Database.ExecuteSqlRawAsync($"DROP FUNCTION {signature}");
+            await runtime.Database.ExecuteSqlRawAsync("DELETE FROM andril_social.\"__EFMigrationsHistory_SocialRuntime\" WHERE \"MigrationId\" = '20261206100000_SocialMockResultAuthority'");
+            await migrator.MigrateAsync();
+            Assert.True(await runtime.Database.SqlQuery<bool>($"SELECT to_regprocedure({signature}) IS NOT NULL AS \"Value\"").SingleAsync());
+        }
 
         var profileA = Guid.NewGuid();
         var profileB = Guid.NewGuid();
@@ -311,6 +332,10 @@ internal static class SocialContextualConversationOwnershipPostgresChecks
         Assert.NotEqual(Guid.Empty,pending.AttemptId);
         Assert.NotEqual(grant.Snapshot.Revision,pending.ConsentRevision);
         Assert.Null(await repository.IssueServerAttemptMetadataAsync(reference,grant.Snapshot.Revision));
+        Assert.True(await repository.CheckServerAttemptMetadataAsync(pending));
+        Assert.False(await repository.CheckServerAttemptMetadataAsync(pending with {AttemptId=Guid.NewGuid()}));
+        Assert.False(await repository.CheckServerAttemptMetadataAsync(pending with {ConsentRevision=grant.Snapshot.Revision}));
+        Assert.False(await repository.FenceServerAttemptMetadataAsync(pending with {AttemptId=Guid.NewGuid()}));
         // Metadata alone cannot authorize provider continuation or execution.
         Assert.Equal(AiConsentOutcome.Denied,(await repository.CheckPendingAsync(pending,grant.Lifecycle!)).Outcome);
         Assert.Equal(AiConsentOutcome.Denied,(await repository.ClaimExecutionAsync(pending)).Outcome);
@@ -320,6 +345,8 @@ internal static class SocialContextualConversationOwnershipPostgresChecks
         Assert.False(await db.Database.SqlQuery<bool>($"""
             SELECT has_function_privilege(current_user,{attemptFunction},'EXECUTE') AS "Value"
             """).SingleAsync());
+        Assert.False(await repository.CheckServerAttemptMetadataAsync(pending));
+        Assert.False(await repository.FenceServerAttemptMetadataAsync(pending));
         var withdrawn = await repository.ApplyAsync(new AiConsentWithdrawalRequest(reference,Guid.NewGuid()),grant.Lifecycle!);
         Assert.Equal(AiConsentOutcome.Withdrawn,withdrawn.Outcome);
         Assert.Equal(AiConsentState.Revoked,withdrawn.Snapshot!.State);
@@ -331,6 +358,8 @@ internal static class SocialContextualConversationOwnershipPostgresChecks
         await fixture.Sql(fixture.MigrationConnection,$"""
             GRANT EXECUTE ON FUNCTION {attemptFunction} TO "{fixture.ReaderRole}";
             """);
+        Assert.False(await repository.CheckServerAttemptMetadataAsync(pending));
+        Assert.False(await repository.FenceServerAttemptMetadataAsync(pending));
         await using (var revokedTx=await db.Database.BeginTransactionAsync())
         {
             Assert.NotNull(await canonical.ResolveAsync(db,reference.Operation,reference.Purpose,default));
@@ -364,15 +393,179 @@ internal static class SocialContextualConversationOwnershipPostgresChecks
             WHERE account_id=@p0 AND module='social';
             COMMIT;
             """,fixture.AccountA,fixture.SubjectA);
+        var finalRequest=Guid.NewGuid();
+        Guid finalEvidence;
         await using (var tx = await db.Database.BeginTransactionAsync())
         {
             Assert.Null(await owner.ReadScopeAsync(db,reference,default));
             reference = Assert.IsType<Andril.AI.Policies.AiConsentReference>(
-                await owner.CreateAsync(db,a,fixture.SessionA,Guid.NewGuid()));
+                await owner.CreateAsync(db,a,fixture.SessionA,finalRequest));
+            finalEvidence=(await owner.RecordInteractionAsync(db,reference,finalRequest,
+                SocialConsentInteractionKind.ExplicitRequest,null))!.Value;
             await tx.CommitAsync();
         }
+        var finalOffer=await repository.IssueOfferForVerifiedRequestAsync(reference.Operation,reference.Purpose,
+            finalRequest,finalEvidence);
+        Assert.Equal(AiConsentOutcome.Offered,finalOffer.Outcome);
+        var finalAllow=Guid.NewGuid();
+        Guid finalAllowEvidence;
+        await using (var tx=await db.Database.BeginTransactionAsync())
+        {
+            finalAllowEvidence=(await owner.RecordInteractionAsync(db,reference,finalAllow,
+                SocialConsentInteractionKind.Allow,finalOffer.Snapshot!.Revision))!.Value;
+            await tx.CommitAsync();
+        }
+        var finalGrant=await repository.ApplyAsync(new AiConsentDecisionRequest(reference,finalAllow,
+            finalOffer.Snapshot!.Revision,AiConsentDecision.Allow,finalAllowEvidence),finalOffer.Lifecycle!);
+        Assert.Equal(AiConsentState.GrantedUnused,finalGrant.Snapshot!.State);
+        const string mockFunction="andril_social_ai.complete_self_mock_result(uuid,uuid,uuid,uuid,uuid,uuid,uuid,uuid,bytea)";
+        await fixture.Sql(fixture.MigrationConnection,$"""
+            GRANT EXECUTE ON FUNCTION {attemptFunction},{mockFunction} TO "{fixture.ReaderRole}";
+            """);
+        var completedPending=Assert.IsType<AiConsentPendingReference>(
+            await repository.IssueServerAttemptMetadataAsync(reference,finalGrant.Snapshot.Revision));
+        var digest=System.Security.Cryptography.SHA256.HashData(
+            System.Text.Encoding.UTF8.GetBytes("[MOCK] Social AI test response."));
+        Assert.False(await repository.CompleteServerMockResultAsync(completedPending with
+            { AttemptId=Guid.NewGuid() },digest));
+        Assert.False(await repository.CompleteServerMockResultAsync(completedPending,
+            new byte[31]));
+        Assert.True(await repository.CompleteServerMockResultAsync(completedPending,digest));
+        Assert.False(await repository.CompleteServerMockResultAsync(completedPending,digest));
+        Assert.False(await repository.CompleteServerMockResultAsync(completedPending with
+            { Reference=reference with { Operation=reference.Operation with { Actor=b } } },digest));
+        var raceRequest=Guid.NewGuid();
+        Guid raceEvidence;
+        await using (var tx=await db.Database.BeginTransactionAsync())
+        {
+            var continued=Assert.IsType<ValueTuple<AiConsentReference,Guid>>(
+                await owner.ContinueAsync(db,reference,raceRequest));
+            reference=continued.Item1;
+            raceEvidence=continued.Item2;
+            await tx.CommitAsync();
+        }
+        var raceOffer=await repository.IssueOfferForVerifiedRequestAsync(reference.Operation,
+            reference.Purpose,raceRequest,raceEvidence);
+        Assert.Equal(AiConsentOutcome.Offered,raceOffer.Outcome);
+        var raceAllow=Guid.NewGuid();
+        Guid raceAllowEvidence;
+        await using (var tx=await db.Database.BeginTransactionAsync())
+        {
+            raceAllowEvidence=(await owner.RecordInteractionAsync(db,reference,raceAllow,
+                SocialConsentInteractionKind.Allow,raceOffer.Snapshot!.Revision))!.Value;
+            await tx.CommitAsync();
+        }
+        var raceGrant=await repository.ApplyAsync(new AiConsentDecisionRequest(reference,raceAllow,
+            raceOffer.Snapshot!.Revision,AiConsentDecision.Allow,raceAllowEvidence),raceOffer.Lifecycle!);
+        var racePending=Assert.IsType<AiConsentPendingReference>(
+            await repository.IssueServerAttemptMetadataAsync(reference,raceGrant.Snapshot!.Revision));
+        var completion=repository.CompleteServerMockResultAsync(racePending,digest);
+        var withdrawal=repository.ApplyAsync(new AiConsentWithdrawalRequest(reference,Guid.NewGuid()),
+            raceGrant.Lifecycle!);
+        await Task.WhenAll(completion,withdrawal);
+        Assert.Equal(completion.Result,
+            withdrawal.Result.Outcome==AiConsentOutcome.CompletedWithdrawalPolicyPending);
+        Assert.Contains(withdrawal.Result.Outcome,new[]{
+            AiConsentOutcome.Withdrawn,AiConsentOutcome.CompletedWithdrawalPolicyPending});
+        Assert.False(await repository.CompleteServerMockResultAsync(racePending,digest));
+        // A completed operation cannot be replayed; an explicit continuation
+        // creates a distinct server-owned operation for the logout race below.
+        var lateRequest=Guid.NewGuid();
+        Guid lateEvidence;
+        await using (var tx=await db.Database.BeginTransactionAsync())
+        {
+            var continuation=Assert.IsType<ValueTuple<AiConsentReference,Guid>>(
+                await owner.ContinueAsync(db,reference,lateRequest));
+            reference=continuation.Item1;
+            lateEvidence=continuation.Item2;
+            await tx.CommitAsync();
+        }
+        finalOffer=await repository.IssueOfferForVerifiedRequestAsync(reference.Operation,reference.Purpose,
+            lateRequest,lateEvidence);
+        Assert.Equal(AiConsentOutcome.Offered,finalOffer.Outcome);
+        finalAllow=Guid.NewGuid();
+        await using (var tx=await db.Database.BeginTransactionAsync())
+        {
+            finalAllowEvidence=(await owner.RecordInteractionAsync(db,reference,finalAllow,
+                SocialConsentInteractionKind.Allow,finalOffer.Snapshot!.Revision))!.Value;
+            await tx.CommitAsync();
+        }
+        finalGrant=await repository.ApplyAsync(new AiConsentDecisionRequest(reference,finalAllow,
+            finalOffer.Snapshot!.Revision,AiConsentDecision.Allow,finalAllowEvidence),finalOffer.Lifecycle!);
+        Assert.Equal(AiConsentState.GrantedUnused,finalGrant.Snapshot!.State);
+        await fixture.Sql(fixture.MigrationConnection,$"""
+            REVOKE EXECUTE ON FUNCTION {mockFunction} FROM "{fixture.ReaderRole}";
+            """);
+        var finalPending=Assert.IsType<AiConsentPendingReference>(
+            await repository.IssueServerAttemptMetadataAsync(reference,finalGrant.Snapshot.Revision));
+        await fixture.Sql(fixture.MigrationConnection,$"""
+            REVOKE EXECUTE ON FUNCTION {attemptFunction} FROM "{fixture.ReaderRole}";
+            """);
+
+        // A deterministic in-process provider substitute: no network, content
+        // storage, provider grant or production dispatch. Hold its response until
+        // the real session authority has invalidated the pending operation.
+        await fixture.Sql(fixture.MigrationConnection,$"""
+            GRANT EXECUTE ON FUNCTION {attemptFunction} TO "{fixture.ReaderRole}";
+            """);
+        Assert.True(await repository.CheckServerAttemptMetadataAsync(finalPending));
+        var mockResponse = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        async Task<string?> DeliverMockAsync()
+        {
+            if (!await repository.CheckServerAttemptMetadataAsync(finalPending)) return null;
+            var response = await mockResponse.Task;
+            return await repository.CheckServerAttemptMetadataAsync(finalPending) ? response : null;
+        }
+        var delivery = DeliverMockAsync();
+
+        // The actual M2 writer is used by the HTTP fixture for B's logout.
+        // It must not change A's started metadata.
+        // The HTTP runtime must start without the test-only attempt privilege.
+        // The pending metadata and held mock response remain intact across B's logout.
+        await fixture.Sql(fixture.MigrationConnection,$"""
+            REVOKE EXECUTE ON FUNCTION {attemptFunction} FROM "{fixture.ReaderRole}";
+            """);
         await SocialContextualAcquisitionHttpChecks.RunAsync(fixture,a,b);
-        Assert.Equal(2L,await fixture.SessionEvent(fixture.A,"revoke",1));
+        await fixture.Sql(fixture.MigrationConnection,$"""
+            GRANT EXECUTE ON FUNCTION {attemptFunction} TO "{fixture.ReaderRole}";
+            """);
+        await using var inspection=new SocialDbContext(new DbContextOptionsBuilder<SocialDbContext>()
+            .UseNpgsql(fixture.MigrationConnection).Options);
+        async Task<int> State()=>await inspection.Database.SqlQuery<int>($"""
+            SELECT state AS "Value" FROM andril_social_ai.consents WHERE operation_id={reference.Operation.OperationId}
+            """).SingleAsync();
+        async Task<int> Invalidations()=>await inspection.Database.SqlQuery<int>($"""
+            SELECT count(*)::integer AS "Value" FROM andril_social_ai.consent_invalidations
+            WHERE operation_id={reference.Operation.OperationId} AND reason=2
+            """).SingleAsync();
+        Assert.Equal(3,await State());
+        Assert.Equal(0,await Invalidations());
+        Assert.True(await repository.CheckServerAttemptMetadataAsync(finalPending));
+        var sessionEvent=Guid.NewGuid();
+        await SocialContextualAcquisitionHttpChecks.RunMockDeliveryAsync(fixture,a,b,
+            () => repository.CheckServerAttemptMetadataAsync(finalPending),
+            async () => { Assert.Equal(2L,await fixture.SessionEvent(fixture.A,"invalidate",1,sessionEvent)); });
+        Assert.Equal(6,await State());
+        Assert.Equal(1,await Invalidations());
+        mockResponse.SetResult("fixture-only recommendation");
+        Assert.Null(await delivery);
+        Assert.False(await repository.CheckServerAttemptMetadataAsync(finalPending));
+        await fixture.Sql(fixture.MigrationConnection,$"""
+            GRANT EXECUTE ON FUNCTION {mockFunction} TO "{fixture.ReaderRole}";
+            """);
+        Assert.False(await repository.CompleteServerMockResultAsync(finalPending,digest));
+        await fixture.Sql(fixture.MigrationConnection,$"""
+            REVOKE EXECUTE ON FUNCTION {mockFunction} FROM "{fixture.ReaderRole}";
+            """);
+        Assert.False(await repository.FenceServerAttemptMetadataAsync(finalPending));
+        await fixture.Sql(fixture.MigrationConnection,$"""
+            REVOKE EXECUTE ON FUNCTION {attemptFunction} FROM "{fixture.ReaderRole}";
+            """);
+        Assert.Equal(2L,await fixture.SessionEvent(fixture.A,"invalidate",1,sessionEvent));
+        Assert.Equal(1,await Invalidations());
+        Assert.Equal(AiConsentOutcome.Denied,(await repository.CheckPendingAsync(finalPending,finalGrant.Lifecycle!)).Outcome);
+        Assert.Equal(AiConsentOutcome.Denied,(await repository.ClaimExecutionAsync(finalPending)).Outcome);
+        Assert.Null(await repository.IssueServerAttemptMetadataAsync(reference,finalGrant.Snapshot.Revision));
         await using (var tx = await db.Database.BeginTransactionAsync())
         {
             Assert.Null(await owner.ReadScopeAsync(db,reference,default));
