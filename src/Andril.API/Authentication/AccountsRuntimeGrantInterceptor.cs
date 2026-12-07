@@ -19,6 +19,7 @@ internal sealed class AccountsRuntimeGrantInterceptor : DbCommandInterceptor
     private readonly HashSet<DbCommand> _active = new(ReferenceEqualityComparer.Instance);
     private readonly Dictionary<NpgsqlConnection, Guid> _pendingTransactions = new(ReferenceEqualityComparer.Instance);
     private readonly Dictionary<NpgsqlConnection, (Guid Subject, Guid Token)> _boundTransactions = new(ReferenceEqualityComparer.Instance);
+    private readonly Dictionary<NpgsqlConnection, int> _backendPids = new(ReferenceEqualityComparer.Instance);
 
     public AccountsRuntimeGrantInterceptor(IHttpContextAccessor accessor, IConfiguration configuration)
     {
@@ -98,6 +99,18 @@ internal sealed class AccountsRuntimeGrantInterceptor : DbCommandInterceptor
             ? token : throw new AccountStoreUnavailableException();
     }
 
+    private async Task<int> VerifyPinnedBackendPidAsync(NpgsqlConnection target, NpgsqlTransaction? transaction,
+        CancellationToken ct)
+    {
+        await using var cmd = new NpgsqlCommand("SELECT pg_backend_pid()", target, transaction);
+        if (await cmd.ExecuteScalarAsync(ct) is not int pid || pid <= 0)
+            throw new AccountStoreUnavailableException();
+        if (_backendPids.TryGetValue(target, out var known) && known != pid)
+            throw new AccountStoreUnavailableException();
+        _backendPids[target] = pid;
+        return pid;
+    }
+
     internal async Task PreissueTransactionAsync(DbConnection connection, CancellationToken ct)
     {
         if (!_runtime) return;
@@ -105,7 +118,8 @@ internal sealed class AccountsRuntimeGrantInterceptor : DbCommandInterceptor
             throw new AccountStoreUnavailableException();
         var subject = ConfirmedSubject();
         _boundTransactions.Remove(target);
-        _pendingTransactions[target] = await IssueAsync(subject, null, target.ProcessID, null, ct);
+        var pid = await VerifyPinnedBackendPidAsync(target, null, ct);
+        _pendingTransactions[target] = await IssueAsync(subject, null, pid, null, ct);
     }
 
     internal void EndTransaction(DbConnection connection)
@@ -125,7 +139,7 @@ internal sealed class AccountsRuntimeGrantInterceptor : DbCommandInterceptor
             throw new AccountStoreUnavailableException();
 
         var transaction = command.Transaction as NpgsqlTransaction;
-        Guid token;
+        var token = Guid.Empty;
         if (transaction is null)
         {
             await using var scope = new NpgsqlCommand("""
@@ -133,35 +147,63 @@ internal sealed class AccountsRuntimeGrantInterceptor : DbCommandInterceptor
                 """, target);
             await using var reader = await scope.ExecuteReaderAsync(ct);
             if (!await reader.ReadAsync(ct)) throw new AccountStoreUnavailableException();
-            if (reader.GetInt32(0) != target.ProcessID) throw new AccountStoreUnavailableException();
+            var pid = reader.GetInt32(0);
+            if (pid <= 0 || (_backendPids.TryGetValue(target, out var known) && known != pid))
+                throw new AccountStoreUnavailableException();
+            _backendPids[target] = pid;
             var module = reader.IsDBNull(1) ? null : reader.GetString(1);
             await reader.DisposeAsync();
-            token = await IssueAsync(id, module, target.ProcessID, null, ct);
+            token = await IssueAsync(id, module, pid, null, ct);
         }
-        else
+        var isFirstBind = false;
+        if (transaction is not null)
         {
-            if (_pendingTransactions.Remove(target, out token))
+            isFirstBind = _pendingTransactions.Remove(target, out token);
+            if (isFirstBind)
             {
+                await VerifyPinnedBackendPidAsync(target, transaction, ct);
                 _boundTransactions[target] = (id, token);
             }
             else if (!_boundTransactions.TryGetValue(target, out var bound) || bound.Subject != id)
                 throw new AccountStoreUnavailableException();
             else token = bound.Token;
-            await using var bindTransaction = new NpgsqlCommand("""
-                SELECT andril_identity.bind_runtime_operation_grant(
-                    @token,@subject,nullif(current_setting('andril.module',true),''))
-                """, target, transaction);
+
+            var bindSql = isFirstBind
+                ? """
+                  SELECT CASE
+                      WHEN set_config('andril.accounts_grant',@tokenText,@local) IS NOT NULL
+                      THEN andril_identity.bind_runtime_operation_grant(
+                          @token,@subject,nullif(current_setting('andril.module',true),''))
+                      ELSE false
+                  END
+                  """
+                : """
+                  SELECT CASE
+                      WHEN set_config('andril.accounts_grant',@tokenText,@local) IS NOT NULL
+                      THEN CASE
+                          WHEN andril_identity.runtime_grant_matches(
+                              @subject,nullif(current_setting('andril.module',true),''))
+                          THEN true
+                          ELSE andril_identity.bind_runtime_operation_grant(
+                              @token,@subject,nullif(current_setting('andril.module',true),''))
+                      END
+                      ELSE false
+                  END
+                  """;
+            await using var bindTransaction = new NpgsqlCommand(bindSql, target, transaction);
             bindTransaction.Parameters.Add(new NpgsqlParameter("token", NpgsqlDbType.Uuid) { Value = token });
+            bindTransaction.Parameters.Add(new NpgsqlParameter("tokenText", NpgsqlDbType.Text) { Value = token.ToString() });
             bindTransaction.Parameters.Add(new NpgsqlParameter("subject", NpgsqlDbType.Uuid) { Value = id });
+            bindTransaction.Parameters.Add(new NpgsqlParameter("local", NpgsqlDbType.Boolean) { Value = true });
             if (await bindTransaction.ExecuteScalarAsync(ct) is not true)
                 throw new AccountStoreUnavailableException();
         }
-
-        await using (var bind = new NpgsqlCommand("SELECT set_config('andril.accounts_grant',@token,@local)",
-            target, transaction))
+        else
         {
+            await using var bind = new NpgsqlCommand("SELECT set_config('andril.accounts_grant',@token,@local)",
+                target, null);
             bind.Parameters.AddWithValue("token", token.ToString());
-            bind.Parameters.AddWithValue("local", transaction is not null);
+            bind.Parameters.AddWithValue("local", false);
             await bind.ExecuteNonQueryAsync(ct);
         }
         _active.Add(command);

@@ -183,55 +183,12 @@ public sealed class CommunicationAuthorizationAdapter : IChatAccessAuthorizer
                 return null;
             }
 
-            // Verify profile ownership in andril_identity.private_module_profiles
-            var isOwnedProfile = await _accountsDb.Database.SqlQuery<bool>($"""
-                SELECT EXISTS(
-                    SELECT 1 FROM andril_identity.private_module_profiles
-                    WHERE id = {profile.ProfileId} AND account_id = {account.Id} AND module = {moduleName}
-                ) AS "Value"
-                """).SingleAsync(cancellationToken);
-
-            if (!isOwnedProfile)
+            var (standingValid, callerAgeValue) = await ReadAccountStandingForModuleAsync(
+                subjectId, profile.ProfileId, account.Id, moduleName, cancellationToken);
+            if (!standingValid || callerAgeValue is not int callerAge)
             {
                 return null;
             }
-
-            // Durable M2 session & account standing check (fail closed on missing evidence or non-Active state)
-            var ownerState = await _accountsDb.Database.SqlQuery<string>($"""
-                SELECT state AS "Value"
-                FROM andril_identity.account_owner_states
-                WHERE account_id = {account.Id}
-                """).FirstOrDefaultAsync(cancellationToken);
-
-            if (string.IsNullOrWhiteSpace(ownerState) || !string.Equals(ownerState, "Active", StringComparison.OrdinalIgnoreCase))
-            {
-                return null;
-            }
-
-            // Verify canonical M2 module lifecycle semantics (must be explicitly 'active')
-            var moduleLifecycle = await _accountsDb.Database.SqlQuery<string>($"""
-                SELECT state AS "Value"
-                FROM andril_identity.account_module_lifecycles
-                WHERE account_id = {account.Id} AND module = {moduleName}
-                """).FirstOrDefaultAsync(cancellationToken);
-
-            if (string.IsNullOrWhiteSpace(moduleLifecycle) || !string.Equals(moduleLifecycle, "active", StringComparison.OrdinalIgnoreCase))
-            {
-                return null;
-            }
-
-            var demographics = await _accountsDb.Demographics.AsNoTracking()
-                .Where(d => d.AccountId == account.Id)
-                .Select(d => new { d.DateOfBirth })
-                .FirstOrDefaultAsync(cancellationToken);
-
-            if (demographics is null || demographics.DateOfBirth == default)
-            {
-                return null;
-            }
-
-            var today = DateOnly.FromDateTime(_clock.GetUtcNow().UtcDateTime);
-            int callerAge = AgeEligibilityPolicy.CalculateAge(demographics.DateOfBirth, today);
 
             // 5. Module-specific communication authorization
             Guid? directPeerProfileId = null;
@@ -434,6 +391,78 @@ public sealed class CommunicationAuthorizationAdapter : IChatAccessAuthorizer
         }
     }
 
+    private async Task<(bool IsValid, int? Age)> ReadAccountStandingForModuleAsync(
+        Guid subjectId,
+        Guid profileId,
+        Guid accountId,
+        string moduleName,
+        CancellationToken cancellationToken)
+    {
+        var ownsTx = _accountsDb!.Database.CurrentTransaction is null;
+        await using var tx = ownsTx
+            ? await _accountsDb.Database.BeginTransactionAsync(cancellationToken)
+            : null;
+        try
+        {
+            await _accountsDb.Database.ExecuteSqlInterpolatedAsync(
+                $"SELECT set_config('andril.subject', {subjectId.ToString()}, true), set_config('andril.account', {accountId.ToString()}, true), set_config('andril.module', {moduleName}, true)",
+                cancellationToken);
+
+            var exists = await _accountsDb.Database.SqlQuery<bool>($"""
+                SELECT EXISTS(
+                    SELECT 1 FROM andril_identity.private_module_profiles
+                    WHERE id = {profileId} AND account_id = {accountId} AND module = {moduleName}
+                ) AS "Value"
+                """).SingleAsync(cancellationToken);
+            if (!exists)
+                return (false, null);
+
+            var ownerState = await _accountsDb.Database.SqlQuery<string>($"""
+                SELECT state AS "Value"
+                FROM andril_identity.account_owner_states
+                WHERE account_id = {accountId}
+                """).FirstOrDefaultAsync(cancellationToken);
+            if (string.IsNullOrWhiteSpace(ownerState) || !string.Equals(ownerState, "Active", StringComparison.OrdinalIgnoreCase))
+                return (false, null);
+
+            var moduleLifecycle = await _accountsDb.Database.SqlQuery<string>($"""
+                SELECT state AS "Value"
+                FROM andril_identity.account_module_lifecycles
+                WHERE account_id = {accountId} AND module = {moduleName}
+                """).FirstOrDefaultAsync(cancellationToken);
+
+            var moduleActive = !string.IsNullOrWhiteSpace(moduleLifecycle)
+                && string.Equals(moduleLifecycle, "active", StringComparison.OrdinalIgnoreCase);
+            if (!moduleActive && moduleLifecycle is null)
+            {
+                var starter = await _accountsDb.StarterMemberships.AsNoTracking()
+                    .Where(s => s.AccountId == accountId && s.Module == moduleName)
+                    .Select(s => new { s.SocialOptInAtUtc })
+                    .FirstOrDefaultAsync(cancellationToken);
+                moduleActive = starter is not null
+                    && (!string.Equals(moduleName, GroupParticipationAuthorizationPolicy.SocialModule, StringComparison.Ordinal)
+                        || starter.SocialOptInAtUtc is not null);
+            }
+            if (!moduleActive)
+                return (false, null);
+
+            var demographics = await _accountsDb.Demographics.AsNoTracking()
+                .Where(d => d.AccountId == accountId)
+                .Select(d => new { d.DateOfBirth })
+                .FirstOrDefaultAsync(cancellationToken);
+            if (demographics is null || demographics.DateOfBirth == default)
+                return (false, null);
+
+            var today = DateOnly.FromDateTime(_clock.GetUtcNow().UtcDateTime);
+            return (true, AgeEligibilityPolicy.CalculateAge(demographics.DateOfBirth, today));
+        }
+        finally
+        {
+            if (tx is not null)
+                await tx.RollbackAsync(CancellationToken.None);
+        }
+    }
+
     /// <inheritdoc />
     public async Task<ChatAuthorizedActor?> AuthorizeModuleAsync(
         ChatModule module,
@@ -570,60 +599,17 @@ public sealed class CommunicationAuthorizationAdapter : IChatAccessAuthorizer
                     return ChatAuthorizationOutcome.Denied;
                 }
 
-                // Verify profile ownership in andril_identity.private_module_profiles
-                var isOwnedProfile = await _accountsDb.Database.SqlQuery<bool>($"""
-                    SELECT EXISTS(
-                        SELECT 1 FROM andril_identity.private_module_profiles
-                        WHERE id = {profile.ProfileId} AND account_id = {account.Id} AND module = {moduleName}
-                    ) AS "Value"
-                    """).SingleAsync(cancellationToken);
-
-                if (!isOwnedProfile)
+                var (standingValid, callerAgeValue) = await ReadAccountStandingForModuleAsync(
+                    subjectId, profile.ProfileId, account.Id, moduleName, cancellationToken);
+                if (!standingValid || callerAgeValue is not int callerAge)
                 {
                     return ChatAuthorizationOutcome.Denied;
                 }
 
-                // Durable M2 session & account standing check (fail closed on missing evidence or non-Active state)
-                var ownerState = await _accountsDb.Database.SqlQuery<string>($"""
-                    SELECT state AS "Value"
-                    FROM andril_identity.account_owner_states
-                    WHERE account_id = {account.Id}
-                    """).FirstOrDefaultAsync(cancellationToken);
-
-                if (string.IsNullOrWhiteSpace(ownerState) || !string.Equals(ownerState, "Active", StringComparison.OrdinalIgnoreCase))
+                if (request.Module == ChatModule.Social
+                    && callerAge < GroupParticipationAuthorizationPolicy.SocialZoneMinimumAge)
                 {
                     return ChatAuthorizationOutcome.Denied;
-                }
-
-                // Verify canonical M2 module lifecycle semantics (must be explicitly 'active')
-                var moduleLifecycle = await _accountsDb.Database.SqlQuery<string>($"""
-                    SELECT state AS "Value"
-                    FROM andril_identity.account_module_lifecycles
-                    WHERE account_id = {account.Id} AND module = {moduleName}
-                    """).FirstOrDefaultAsync(cancellationToken);
-
-                if (string.IsNullOrWhiteSpace(moduleLifecycle) || !string.Equals(moduleLifecycle, "active", StringComparison.OrdinalIgnoreCase))
-                {
-                    return ChatAuthorizationOutcome.Denied;
-                }
-
-                if (request.Module == ChatModule.Social)
-                {
-                    var demographics = await _accountsDb.Demographics.AsNoTracking()
-                        .Where(d => d.AccountId == account.Id)
-                        .Select(d => new { d.DateOfBirth })
-                        .FirstOrDefaultAsync(cancellationToken);
-
-                    if (demographics is null || demographics.DateOfBirth == default)
-                    {
-                        return ChatAuthorizationOutcome.Denied;
-                    }
-
-                    var today = DateOnly.FromDateTime(_clock.GetUtcNow().UtcDateTime);
-                    if (AgeEligibilityPolicy.CalculateAge(demographics.DateOfBirth, today) < GroupParticipationAuthorizationPolicy.SocialZoneMinimumAge)
-                    {
-                        return ChatAuthorizationOutcome.Denied;
-                    }
                 }
 
                 return ChatAuthorizationOutcome.Allowed;
@@ -1218,6 +1204,7 @@ public static class CommunicationAuthorizationServiceCollectionExtensions
     public static IServiceCollection AddCommunicationAuthorizationAdapter(this IServiceCollection services)
     {
         services.TryAddSingleton(TimeProvider.System);
+        services.TryAddScoped<IChatMatchAuthorizationVerifier, DenyAllChatMatchAuthorizationVerifier>();
         services.TryAddScoped<IServerExecutionGrantAuthority, UnavailableServerExecutionGrantAuthority>();
         services.TryAddScoped<IServerExecutionAuthority, HostServerExecutionAuthority>();
         services.TryAddScoped<IChatAccessAuthorizer>(provider =>
