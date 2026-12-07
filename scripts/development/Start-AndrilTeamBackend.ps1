@@ -51,9 +51,11 @@ if ($allowedOrigins.Count -ne 2 -or
 $dotnetCandidates = @()
 $dotnetCmd = Get-Command dotnet -ErrorAction SilentlyContinue
 if ($dotnetCmd) { $dotnetCandidates += $dotnetCmd.Source }
-$localDotnet = Join-Path $env:LOCALAPPDATA 'Microsoft\dotnet\dotnet.exe'
-if ((Test-Path -LiteralPath $localDotnet -PathType Leaf) -and ($dotnetCandidates -notcontains $localDotnet)) {
-    $dotnetCandidates += $localDotnet
+if (-not [string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) {
+    $localDotnet = Join-Path $env:LOCALAPPDATA 'Microsoft\dotnet\dotnet.exe'
+    if ((Test-Path -LiteralPath $localDotnet -PathType Leaf) -and ($dotnetCandidates -notcontains $localDotnet)) {
+        $dotnetCandidates += $localDotnet
+    }
 }
 if ($dotnetCandidates.Count -eq 0) {
     throw 'A compatible .NET SDK must be installed and available on PATH or %LOCALAPPDATA%\Microsoft\dotnet.'
