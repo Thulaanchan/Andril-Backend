@@ -54,7 +54,7 @@ public sealed partial class FinancialAuthorityPostgresTests
         Assert.False(await Active(missingDatabase.ConnectionString, f.SubjectA, f.SessionA));
 
         await f.Sql(f.AdminConnection,
-            "UPDATE andril_security_authority.sessions SET expires_at=clock_timestamp()-interval '1 second' WHERE session_id=@p0",
+            "UPDATE andril_security_authority.sessions SET established_at=clock_timestamp()-interval '2 seconds', expires_at=clock_timestamp()-interval '1 second' WHERE session_id=@p0",
             f.SessionB);
         Assert.False(await Active(f.ReaderConnection, f.SubjectB, f.SessionB));
         Assert.Equal(2L, await f.SessionEvent(f.A, "revoke", 1));
