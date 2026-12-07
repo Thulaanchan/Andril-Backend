@@ -59,7 +59,8 @@ public static class AdminRuntimeExtensions
         services.TryAddScoped<IAdminProviderSessionValidator>(sp =>
             new BridgeAdminProviderSessionValidator(
                 sp.GetService<TimeProvider>() ?? TimeProvider.System,
-                sp.GetService<IProviderCurrentSessionReader>()));
+                sp.GetService<IProviderCurrentSessionReader>(),
+                (subject, session, ct) => AccountSessionRuntimeExtensions.IsOwnedSessionActiveAsync(sp, subject, session, ct)));
         services.Replace(ServiceDescriptor.Scoped<IAdminCurrentMfaEvidenceReader, SupabaseCurrentMfaEvidenceReader>());
         services.Replace(ServiceDescriptor.Scoped<IAdminGrantMutationAuthority, PostgresAdminGrantMutationAuthority>());
         services.Replace(ServiceDescriptor.Scoped<IAdminPermissionReader, PostgresAdminPermissionReader>());

@@ -1,5 +1,6 @@
 {
   "requiredM2": [
+    "Andril.IntegrationTests.Database.FinancialAuthorityPostgresTests.AdminSessionValidatorRequiresActiveOwnedRevision",
     "Andril.IntegrationTests.Lifecycle.LifecycleAuthorizationContractPersistenceTests.ControlledHttpPersistsRestrictedOwnerAndAbsentNoOpReceiptsWithoutProfileExposure",
     "Andril.IntegrationTests.Lifecycle.ControlledProfileCoordinationTests.ActiveSetupIsUniqueAndInactiveAndForeignProfilesAreDenied",
     "Andril.IntegrationTests.Lifecycle.ControlledProfileCoordinationTests.ControlledOnboardingResumesFromCurrentLifecycleAndOwnedProfile",
