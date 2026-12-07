@@ -192,14 +192,12 @@ internal sealed class PostgresTrustedProfileTransactionExecutor(
         var membership = await _db.StarterMemberships.FromSqlInterpolated($"""
             SELECT * FROM andril_identity.account_starter_memberships
             WHERE account_id = {accountId}
-            FOR SHARE
             """).AsNoTracking().SingleOrDefaultAsync(ct);
 
         var policies = await _db.PolicyRecords.FromSqlInterpolated($"""
             SELECT * FROM andril_identity.account_policy_records
             WHERE account_id = {accountId}
             ORDER BY action, version
-            FOR SHARE
             """).AsNoTracking().ToArrayAsync(ct);
 
         PrivateProfileService.ValidatePrerequisites(accountId, module, new(demographics, policies, membership), _catalog, _clock);

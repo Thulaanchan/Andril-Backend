@@ -112,11 +112,57 @@ internal sealed class PostgresModuleLifecycleRuntimeStore(
             throw new ModuleLifecycleException(ModuleLifecycleDenial.EvidenceUnavailable);
 
         await using var tx = await _db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, cancellationToken);
-        await _db.Database.ExecuteSqlRawAsync("SET TRANSACTION READ ONLY", cancellationToken);
         await BindSubjectAsync(subject, module, cancellationToken);
+        await _db.Database.ExecuteSqlRawAsync("SET TRANSACTION READ ONLY", cancellationToken);
         var (evidence, membership) = await ReadMembershipAsync(subject, module, null, cancellationToken);
         await tx.CommitAsync(cancellationToken);
         return new(evidence, membership?.Membership);
+    }
+
+    public async Task<IReadOnlyDictionary<string, ModuleNavigationSnapshot>> ReadAllNavigationAsync(
+        Guid subject,
+        IReadOnlyList<string> modules,
+        CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (subject == Guid.Empty || !_identity.IsConfirmedFor(subject))
+            throw new ModuleLifecycleException(ModuleLifecycleDenial.UnconfirmedAccount);
+        if (_db.Database.CurrentTransaction is not null)
+            throw new ModuleLifecycleException(ModuleLifecycleDenial.EvidenceUnavailable);
+        if (modules.Count == 0)
+            return new Dictionary<string, ModuleNavigationSnapshot>(StringComparer.Ordinal);
+
+        await using var tx = await _db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, cancellationToken);
+        await BindSubjectAsync(subject, modules[0], cancellationToken);
+        var (firstEvidence, firstMembership) = await ReadMembershipAsync(subject, modules[0], null, cancellationToken);
+
+        var results = new Dictionary<string, ModuleNavigationSnapshot>(modules.Count, StringComparer.Ordinal)
+        {
+            [modules[0]] = new(firstEvidence, firstMembership?.Membership)
+        };
+
+        for (var i = 1; i < modules.Count; i++)
+        {
+            var module = modules[i];
+            await BindSubjectAsync(subject, module, cancellationToken);
+            var row = await _db.Set<ModuleLifecycleRow>().AsNoTracking()
+                .SingleOrDefaultAsync(x => x.AccountId == firstEvidence.Scope.AccountId && x.Module == module, cancellationToken);
+
+            var scope = new ModuleMembershipScope(firstEvidence.Scope.AccountId, module);
+            bool? socialOptIn = string.Equals(module, "social", StringComparison.Ordinal)
+                ? firstEvidence.SocialOptIn == true || row is not null
+                : false;
+            var evidence = firstEvidence with { Scope = scope, SocialOptIn = socialOptIn };
+            var membership = row is null
+                ? null
+                : (ModuleMembership)(row.State == "active"
+                    ? ActiveModuleMembership.Restore(scope, row.Revision)
+                    : new InactiveModuleMembership(scope, row.Revision));
+            results[module] = new(evidence, membership);
+        }
+
+        await tx.CommitAsync(cancellationToken);
+        return results;
     }
 
     private Task BindSubjectAsync(Guid subject, string module, CancellationToken ct) =>

@@ -1,0 +1,41 @@
+\set ON_ERROR_STOP on
+\if :{?expected_database}
+\else
+\echo 'Set expected_database to postgres.'
+SELECT 1/0;
+\endif
+SELECT current_database() = :'expected_database' AND current_database() = 'postgres' AS lc_target_ok \gset
+\if :lc_target_ok
+\else
+\echo 'STOP: unexpected database target.'
+SELECT 1/0;
+\endif
+
+BEGIN;
+DO $lc_grants$
+DECLARE
+ v_owner text;
+ v_admin text := current_user;
+ v_had_set boolean := false;
+BEGIN
+ IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'andril_accounts_runtime' AND rolcanlogin AND NOT rolsuper AND NOT rolbypassrls) THEN
+  RAISE EXCEPTION 'Restricted andril_accounts_runtime role missing';
+ END IF;
+ SELECT pg_get_userbyid(nspowner) INTO v_owner FROM pg_namespace WHERE nspname = 'andril_identity';
+ IF v_owner IS DISTINCT FROM v_admin THEN
+  SELECT pg_has_role(v_admin, v_owner, 'SET') INTO v_had_set;
+  IF NOT v_had_set THEN EXECUTE format('GRANT %I TO %I WITH INHERIT FALSE, SET TRUE', v_owner, v_admin); END IF;
+  EXECUTE format('SET LOCAL ROLE %I', v_owner);
+ END IF;
+
+ EXECUTE 'GRANT SELECT, INSERT, UPDATE ON TABLE andril_identity.account_owner_states TO andril_accounts_runtime';
+ EXECUTE 'GRANT SELECT, INSERT ON TABLE andril_identity.account_owner_receipts, andril_identity.account_owner_audit TO andril_accounts_runtime';
+ EXECUTE 'GRANT SELECT, INSERT, UPDATE ON TABLE andril_identity.account_module_lifecycles TO andril_accounts_runtime';
+ EXECUTE 'GRANT SELECT, INSERT ON TABLE andril_identity.account_module_lifecycle_receipts, andril_identity.account_module_lifecycle_audit TO andril_accounts_runtime';
+
+ IF v_owner IS DISTINCT FROM v_admin THEN
+  RESET ROLE;
+  IF NOT v_had_set THEN EXECUTE format('GRANT %I TO %I WITH INHERIT FALSE, SET FALSE', v_owner, v_admin); END IF;
+ END IF;
+END $lc_grants$;
+COMMIT;

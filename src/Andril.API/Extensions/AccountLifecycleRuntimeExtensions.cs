@@ -41,7 +41,7 @@ public static class AccountLifecycleRuntimeExtensions
         if (ownerEnabled)
         {
             services.AddSingleton(new OwnerLifecycleRuntimeEnabled());
-            services.AddAccountOwnerLifecycle(sp => sp.GetRequiredService<IAccountOwnerLifecycleAuthority>());
+            services.AddAccountOwnerLifecycle(sp => sp.GetRequiredService<LiveAccountOwnerLifecycleAuthority>());
         }
 
         if (modulesEnabled)
@@ -89,9 +89,10 @@ public static class AccountLifecycleRuntimeExtensions
                 if (!identity.IsConfirmedFor(subject))
                     return Results.Problem(statusCode: StatusCodes.Status403Forbidden);
 
-                var learning = await navigation.ReadOwnStatusAsync("learning", ct);
-                var hobbies = await navigation.ReadOwnStatusAsync("hobbies", ct);
-                var social = await navigation.ReadOwnStatusAsync("social", ct);
+                var statuses = await navigation.ReadAllOwnStatusAsync(ct);
+                var learning = statuses["learning"];
+                var hobbies = statuses["hobbies"];
+                var social = statuses["social"];
                 var all = new[] { learning, hobbies, social };
                 if (all.Any(x => x.State == ModuleNavigationState.Unavailable))
                     return Results.Problem(statusCode: StatusCodes.Status503ServiceUnavailable);

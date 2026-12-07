@@ -101,7 +101,9 @@ internal sealed class ActiveAccountOwnerFilter : IEndpointFilter
                 throw new AccountOwnerLifecycleException(AccountOwnerLifecycleDenial.Denied);
         }
         catch (Exception error) when (error is AccountOwnerLifecycleException or DbException or TimeoutException)
-        { return AccountOwnerLifecycleApi.Failure(error); }
+        {
+            return AccountOwnerLifecycleApi.Failure(error);
+        }
         return await next(context);
     }
 }
