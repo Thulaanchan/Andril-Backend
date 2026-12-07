@@ -36,7 +36,7 @@ function Test-ConnString([string]$Value) {
     }
     try {
         $csb = [System.Data.Common.DbConnectionStringBuilder]::new()
-        $csb.ConnectionString = $Value
+        $csb.set_ConnectionString($Value)
         $hostVal = if ($csb.ContainsKey('Host')) { [string]$csb['Host'] } elseif ($csb.ContainsKey('Server')) { [string]$csb['Server'] } else { '' }
         $dbVal = if ($csb.ContainsKey('Database')) { [string]$csb['Database'] } else { '' }
         $userVal = if ($csb.ContainsKey('Username')) { [string]$csb['Username'] } elseif ($csb.ContainsKey('User ID')) { [string]$csb['User ID'] } else { '' }
