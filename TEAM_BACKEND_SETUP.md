@@ -129,6 +129,13 @@ disabling certificate checks:
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\development\Test-AndrilBackendConnection.ps1
 ```
 
+To verify all 15 mandatory runtime keys (without displaying secret values) or run the automated startup + OpenAPI + readiness acceptance sequence in one command:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\development\Test-AndrilRuntimeConfig.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\development\Invoke-AndrilPostConfigAcceptance.ps1
+```
+
 For a shared hosted endpoint, pass its approved HTTPS origin with `-BaseUrl`.
 Swagger verification runs only for the local `localhost` origin. The verifier compares each expected method/path with generated runtime OpenAPI, reports the exact missing operations, and fails if any are absent. It then verifies readiness. A default minimal clone may show every contract in the reference while failing the full-runtime check; select TeamIntegration and provision required configuration. Learning AI policy-blocked operations are not required or activated.
 
