@@ -48,24 +48,38 @@ if ($allowedOrigins.Count -ne 2 -or
     throw 'Team CORS origins must remain restricted to localhost:4200.'
 }
 
+$dotnetCandidates = @()
 $dotnetCmd = Get-Command dotnet -ErrorAction SilentlyContinue
-if (-not $dotnetCmd) {
-    throw 'A compatible .NET SDK must be installed and available on PATH.'
+if ($dotnetCmd) { $dotnetCandidates += $dotnetCmd.Source }
+$localDotnet = Join-Path $env:LOCALAPPDATA 'Microsoft\dotnet\dotnet.exe'
+if ((Test-Path -LiteralPath $localDotnet -PathType Leaf) -and ($dotnetCandidates -notcontains $localDotnet)) {
+    $dotnetCandidates += $localDotnet
 }
+if ($dotnetCandidates.Count -eq 0) {
+    throw 'A compatible .NET SDK must be installed and available on PATH or %LOCALAPPDATA%\Microsoft\dotnet.'
+}
+
+$selectedDotnet = $null
+$sdkVersion = $null
 Push-Location $repoRoot
+$prevEap = $ErrorActionPreference
+$ErrorActionPreference = 'Continue'
 try {
-    try {
-        $sdkVersion = & $dotnetCmd.Source --version 2>$null
-        if ($LASTEXITCODE -ne 0 -or -not $sdkVersion) {
-            throw 'SDK resolution failed.'
+    foreach ($candidate in $dotnetCandidates) {
+        $verLines = @(& $candidate --version 2>$null | Where-Object { $_ -is [string] -and -not [string]::IsNullOrWhiteSpace($_) })
+        if ($LASTEXITCODE -eq 0 -and $verLines.Count -gt 0) {
+            $selectedDotnet = $candidate
+            $sdkVersion = $verLines[0].Trim()
+            break
         }
-    }
-    catch {
-        throw 'The .NET SDK required by global.json is not available on PATH.'
     }
 }
 finally {
+    $ErrorActionPreference = $prevEap
     Pop-Location
+}
+if (-not $selectedDotnet) {
+    throw 'The .NET SDK required by global.json is not available on PATH or %LOCALAPPDATA%\Microsoft\dotnet.'
 }
 
 $urls = if ($BindLan) {
@@ -92,4 +106,4 @@ if ($DryRun) {
     exit 0
 }
 
-& $dotnetCmd.Source run --project $apiProject --no-launch-profile --urls $urls -- --team-integration
+& $selectedDotnet run --project $apiProject --no-launch-profile --urls $urls -- --team-integration
