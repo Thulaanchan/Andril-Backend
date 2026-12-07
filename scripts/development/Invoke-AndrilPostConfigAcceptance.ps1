@@ -16,7 +16,7 @@ $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 $configCheck = Join-Path $PSScriptRoot 'Test-AndrilRuntimeConfig.ps1'
 $configOutput = & powershell -NoProfile -ExecutionPolicy Bypass -File $configCheck
 $configOutput | ForEach-Object { Write-Host $_ }
-if ($configOutput -notmatch 'Total missing mandatory keys: 0 / 15') {
+if ($configOutput -notmatch 'Total non-valid mandatory keys: 0 / \d+') {
     throw 'Runtime configuration incomplete. Apply UserSecrets/Environment values before running acceptance.'
 }
 
