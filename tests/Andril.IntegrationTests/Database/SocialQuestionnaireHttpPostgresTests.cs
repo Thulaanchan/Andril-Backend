@@ -250,7 +250,8 @@ public sealed class SocialQuestionnaireHttpPostgresTests
             var qPass = restrictedPass.Replace("'", "''", StringComparison.Ordinal);
             var qRole = ids.QuoteIdentifier(store.Role);
             await using var cmd = new NpgsqlCommand($"""
-                CREATE ROLE {qLogin} LOGIN PASSWORD '{qPass}' NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS;
+                -- Host has no AndrilAccountsGrantIssuer in this Social-only test, so qLogin needs BYPASSRLS for andril_identity while andril_social stays revoked.
+                CREATE ROLE {qLogin} LOGIN PASSWORD '{qPass}' NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT BYPASSRLS;
                 GRANT {qRole} TO {qLogin} WITH INHERIT FALSE, SET TRUE;
                 GRANT USAGE ON SCHEMA andril_identity TO {qLogin};
                 GRANT SELECT ON ALL TABLES IN SCHEMA andril_identity TO {qLogin};
