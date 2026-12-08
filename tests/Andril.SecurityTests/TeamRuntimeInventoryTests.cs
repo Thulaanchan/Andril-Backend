@@ -270,6 +270,37 @@ public sealed class TeamRuntimeInventoryTests
         Assert.True(failures.Count == 0, string.Join(Environment.NewLine, failures));
     }
 
+    [Fact]
+    public void AuthenticatedE2ERunner_EnforcesSecureTokenInput_AndCanonicalAssertions()
+    {
+        var root = FindRepositoryRoot();
+        var scriptPath = Path.Combine(root, "scripts", "development", "Invoke-AndrilAuthenticatedE2E.ps1");
+        Assert.True(File.Exists(scriptPath), "Missing E2E runner script.");
+        var script = File.ReadAllText(scriptPath);
+
+        Assert.Contains("[SecureString]$OrdinaryToken", script, StringComparison.Ordinal);
+        Assert.Contains("[SecureString]$ForeignToken", script, StringComparison.Ordinal);
+        Assert.Contains("[SecureString]$AdminToken", script, StringComparison.Ordinal);
+        Assert.Contains("[SecureString]$RevocableToken", script, StringComparison.Ordinal);
+        Assert.DoesNotContain("[string]$OrdinaryToken", script, StringComparison.Ordinal);
+        Assert.Contains("Read-Host", script, StringComparison.Ordinal);
+        Assert.Contains("-AsSecureString", script, StringComparison.Ordinal);
+
+        Assert.Contains("/api/v1/admin/access-control/me/permissions?permission=system.health.read", script, StringComparison.Ordinal);
+        Assert.Contains("perm.allowed -ne $true", script, StringComparison.Ordinal);
+        Assert.Contains("$foreignAccountId -eq $ordinaryAccountId", script, StringComparison.Ordinal);
+        Assert.Contains("E2E-FOR-02", script, StringComparison.Ordinal);
+        Assert.Contains("E2E-FOR-03", script, StringComparison.Ordinal);
+        Assert.Contains("E2E-FOR-04", script, StringComparison.Ordinal);
+        Assert.Contains("E2E-REV-00", script, StringComparison.Ordinal);
+        Assert.Contains("E2E-REV-01", script, StringComparison.Ordinal);
+        Assert.Contains("E2E-REV-02", script, StringComparison.Ordinal);
+        Assert.Contains("/api/v1/account/sessions/current", script, StringComparison.Ordinal);
+        Assert.Contains("Idempotency-Key", script, StringComparison.Ordinal);
+        Assert.Contains("expectedRevision", script, StringComparison.Ordinal);
+        Assert.Contains("Test-AndrilModulePrerequisites", script, StringComparison.Ordinal);
+    }
+
     private static string Key(string method, string route)
     {
         var verb = method.ToUpperInvariant();
