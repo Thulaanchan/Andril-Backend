@@ -1,5 +1,7 @@
 {
   "requiredM2": [
+    "Andril.IntegrationTests.Database.AdminBootstrapOwnerScopePostgresTests.FirstOperatorRequiresAnActiveExactOwnerUnderForceRls",
+    "Andril.IntegrationTests.Database.TrustedProviderSessionSynchronizationPostgresTests.CanonicalSynchronizerPreservesOwnershipAtomicityReplayRevisionAndRevocation",
     "Andril.IntegrationTests.Database.FinancialAuthorityPostgresTests.AdminSessionValidatorRequiresActiveOwnedRevision",
     "Andril.IntegrationTests.Lifecycle.LifecycleAuthorizationContractPersistenceTests.ControlledHttpPersistsRestrictedOwnerAndAbsentNoOpReceiptsWithoutProfileExposure",
     "Andril.IntegrationTests.Lifecycle.ControlledProfileCoordinationTests.ActiveSetupIsUniqueAndInactiveAndForeignProfilesAreDenied",

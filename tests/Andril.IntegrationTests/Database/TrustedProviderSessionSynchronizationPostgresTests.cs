@@ -14,10 +14,14 @@ public sealed class TrustedProviderSessionSynchronizationPostgresTests
         // Mirror the hosted split between the account table owner and the
         // session authority's definer. The lock may see only the scoped account.
         await f.Sql(f.AdminConnection, $"""
-            GRANT USAGE ON SCHEMA andril_identity,andril_security_authority TO "{f.ProviderRole}";
+            BEGIN;
+            GRANT USAGE ON SCHEMA andril_identity TO "{f.ProviderRole}";
+            GRANT USAGE, CREATE ON SCHEMA andril_security_authority TO "{f.ProviderRole}";
             GRANT SELECT ON andril_identity.accounts TO "{f.ProviderRole}";
             ALTER FUNCTION andril_security_authority.lock_account(uuid,uuid) OWNER TO "{f.ProviderRole}";
             GRANT EXECUTE ON FUNCTION andril_security_authority.lock_account(uuid,uuid) TO "{f.MigrationRole}";
+            REVOKE CREATE ON SCHEMA andril_security_authority FROM "{f.ProviderRole}";
+            COMMIT;
             """);
         var source = new Source(new(f.SubjectA,f.AccountA,Guid.NewGuid(),DateTimeOffset.UtcNow.AddMinutes(20),"controlled-provider-source"));
         var unscoped=await Assert.ThrowsAsync<PostgresException>(()=>f.Sql(f.SessionConnection,"""
