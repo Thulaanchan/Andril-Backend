@@ -15,9 +15,9 @@ param(
     [SecureString]$ForeignToken,
     [SecureString]$AdminToken,
     [SecureString]$RevocableToken,
-    [string]$ForeignConversationId = '00000000-0000-4000-8000-000000000001',
-    [string]$ForeignReportId = '00000000-0000-4000-8000-000000000002',
-    [string]$ForeignCvId = '00000000-0000-4000-8000-000000000003',
+    [string]$ForeignConversationId = '',
+    [string]$ForeignReportId = '',
+    [string]$ForeignCvId = '',
     [switch]$DryRun
 )
 
@@ -93,6 +93,10 @@ function Test-AndrilModulePrerequisites {
     }
 }
 
+$convIdDisplay = if ([string]::IsNullOrWhiteSpace($ForeignConversationId)) { '<ANDRIL_E2E_OWNER_CONVERSATION_ID>' } else { $ForeignConversationId }
+$reportIdDisplay = if ([string]::IsNullOrWhiteSpace($ForeignReportId)) { '<ANDRIL_E2E_OWNER_REPORT_ID>' } else { $ForeignReportId }
+$cvIdDisplay = if ([string]::IsNullOrWhiteSpace($ForeignCvId)) { '<ANDRIL_E2E_OWNER_CV_ID>' } else { $ForeignCvId }
+
 $testPlan = @(
     @{ Id = 'E2E-ANON-01'; Category = 'Anonymous'; Method = 'GET'; Path = '/api/v1/account/me'; Role = 'Anonymous'; ExpectedStatus = @(401) },
     @{ Id = 'E2E-ANON-02'; Category = 'Anonymous'; Method = 'GET'; Path = '/api/v1/admin/system/health'; Role = 'Anonymous'; ExpectedStatus = @(401) },
@@ -109,10 +113,13 @@ $testPlan = @(
     @{ Id = 'E2E-SOC-01'; Category = 'Social'; Method = 'GET'; Path = '/api/v1/social/questionnaires/active'; Role = 'Ordinary'; ExpectedStatus = @(200) },
     @{ Id = 'E2E-SOC-02'; Category = 'Social'; Method = 'GET'; Path = '/api/v1/social/relationships/mutual-connections'; Role = 'Ordinary'; ExpectedStatus = @(200) },
     @{ Id = 'E2E-COMM-01'; Category = 'Communication'; Method = 'GET'; Path = '/api/v1/communication/chat/conversations?module=social'; Role = 'Ordinary'; ExpectedStatus = @(200) },
+    @{ Id = 'E2E-OWN-02'; Category = 'OwnerAccess'; Method = 'GET'; Path = "/api/v1/communication/chat/conversations/$convIdDisplay/messages?module=social"; Role = 'Ordinary'; ExpectedStatus = @(200) },
+    @{ Id = 'E2E-OWN-03'; Category = 'OwnerAccess'; Method = 'GET'; Path = "/api/v1/social/safety/reports/$reportIdDisplay"; Role = 'Ordinary'; ExpectedStatus = @(200) },
+    @{ Id = 'E2E-OWN-04'; Category = 'OwnerAccess'; Method = 'GET'; Path = "/api/learning/cvs/$cvIdDisplay"; Role = 'Ordinary'; ExpectedStatus = @(200) },
     @{ Id = 'E2E-FOR-01'; Category = 'ForeignIsolation'; Method = 'GET'; Path = '/api/v1/account/me'; Role = 'Foreign'; ExpectedStatus = @(200) },
-    @{ Id = 'E2E-FOR-02'; Category = 'ForeignIsolation'; Method = 'GET'; Path = "/api/v1/communication/chat/conversations/$ForeignConversationId/messages?module=social"; Role = 'Foreign'; ExpectedStatus = @(403, 404) },
-    @{ Id = 'E2E-FOR-03'; Category = 'ForeignIsolation'; Method = 'GET'; Path = "/api/v1/social/safety/reports/$ForeignReportId"; Role = 'Foreign'; ExpectedStatus = @(403, 404) },
-    @{ Id = 'E2E-FOR-04'; Category = 'ForeignIsolation'; Method = 'GET'; Path = "/api/learning/cvs/$ForeignCvId"; Role = 'Foreign'; ExpectedStatus = @(403, 404) },
+    @{ Id = 'E2E-FOR-02'; Category = 'ForeignIsolation'; Method = 'GET'; Path = "/api/v1/communication/chat/conversations/$convIdDisplay/messages?module=social"; Role = 'Foreign'; ExpectedStatus = @(403, 404) },
+    @{ Id = 'E2E-FOR-03'; Category = 'ForeignIsolation'; Method = 'GET'; Path = "/api/v1/social/safety/reports/$reportIdDisplay"; Role = 'Foreign'; ExpectedStatus = @(403, 404) },
+    @{ Id = 'E2E-FOR-04'; Category = 'ForeignIsolation'; Method = 'GET'; Path = "/api/learning/cvs/$cvIdDisplay"; Role = 'Foreign'; ExpectedStatus = @(403, 404) },
     @{ Id = 'E2E-ADM-DENY-01'; Category = 'AdminDeny'; Method = 'GET'; Path = '/api/v1/admin/system/health'; Role = 'Ordinary'; ExpectedStatus = @(403) },
     @{ Id = 'E2E-ADM-DENY-02'; Category = 'AdminDeny'; Method = 'GET'; Path = '/api/v1/admin/access-control/audit'; Role = 'Ordinary'; ExpectedStatus = @(403) },
     @{ Id = 'E2E-ADM-01'; Category = 'Admin'; Method = 'GET'; Path = '/api/v1/admin/system/health'; Role = 'Admin'; ExpectedStatus = @(200) },
@@ -137,6 +144,23 @@ if ($DryRun) {
 
 & powershell -NoProfile -ExecutionPolicy Bypass -File $verifyScript -BaseUrl $BaseUrl -LocalCaPemPath $LocalCaPemPath
 Test-AndrilModulePrerequisites -TeamConfigPath $teamConfigPath -ApiOrigin $origin
+
+function Resolve-AndrilSyntheticGuid {
+    param([string]$Value, [string]$EnvVarName, [string]$ParamName)
+    $candidate = if (-not [string]::IsNullOrWhiteSpace($Value)) { $Value.Trim() } else { ([string][Environment]::GetEnvironmentVariable($EnvVarName)).Trim() }
+    $parsed = [guid]::Empty
+    if ([string]::IsNullOrWhiteSpace($candidate) -or -not [guid]::TryParse($candidate, [ref]$parsed) -or $parsed -eq [guid]::Empty) {
+        throw "Real synthetic resource GUID required for -$ParamName (or `$env:$EnvVarName) to verify owner access and foreign-resource denial."
+    }
+    return $parsed.ToString('D')
+}
+
+$resolvedConvId = Resolve-AndrilSyntheticGuid -Value $ForeignConversationId -EnvVarName 'ANDRIL_E2E_OWNER_CONVERSATION_ID' -ParamName 'ForeignConversationId'
+$resolvedReportId = Resolve-AndrilSyntheticGuid -Value $ForeignReportId -EnvVarName 'ANDRIL_E2E_OWNER_REPORT_ID' -ParamName 'ForeignReportId'
+$resolvedCvId = Resolve-AndrilSyntheticGuid -Value $ForeignCvId -EnvVarName 'ANDRIL_E2E_OWNER_CV_ID' -ParamName 'ForeignCvId'
+foreach ($tc in $testPlan) {
+    $tc.Path = $tc.Path.Replace($convIdDisplay, $resolvedConvId).Replace($reportIdDisplay, $resolvedReportId).Replace($cvIdDisplay, $resolvedCvId)
+}
 
 $tokens = @{
     Anonymous = ''

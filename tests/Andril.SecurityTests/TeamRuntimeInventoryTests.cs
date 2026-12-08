@@ -324,11 +324,15 @@ public sealed class TeamRuntimeInventoryTests
         Assert.Contains("/api/v1/admin/access-control/me/permissions?permission=system.health.read", script, StringComparison.Ordinal);
         Assert.Contains("perm.allowed -ne $true", script, StringComparison.Ordinal);
         Assert.Contains("$foreignAccountId -eq $ordinaryAccountId", script, StringComparison.Ordinal);
+        Assert.Contains("E2E-OWN-02", script, StringComparison.Ordinal);
+        Assert.Contains("E2E-OWN-03", script, StringComparison.Ordinal);
+        Assert.Contains("E2E-OWN-04", script, StringComparison.Ordinal);
         Assert.Contains("E2E-FOR-02", script, StringComparison.Ordinal);
         Assert.Contains("Path = '/api/v1/communication/chat/conversations?module=social'", script, StringComparison.Ordinal);
-        Assert.Contains("Path = \"/api/v1/communication/chat/conversations/$ForeignConversationId/messages?module=social\"", script, StringComparison.Ordinal);
+        Assert.Contains("Path = \"/api/v1/communication/chat/conversations/$convIdDisplay/messages?module=social\"", script, StringComparison.Ordinal);
         Assert.Contains("E2E-FOR-03", script, StringComparison.Ordinal);
         Assert.Contains("E2E-FOR-04", script, StringComparison.Ordinal);
+        Assert.DoesNotContain("00000000-0000-4000-8000-00000000000", script, StringComparison.Ordinal);
         Assert.Contains("E2E-REV-00", script, StringComparison.Ordinal);
         Assert.Contains("E2E-REV-01", script, StringComparison.Ordinal);
         Assert.Contains("E2E-REV-02", script, StringComparison.Ordinal);
