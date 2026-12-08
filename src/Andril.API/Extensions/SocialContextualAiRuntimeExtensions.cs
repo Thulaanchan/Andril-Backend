@@ -71,7 +71,7 @@ public static class SocialContextualAiRuntimeExtensions
             Andril.API.Integrations.AI.AiProviderReadinessInspector.AddVerifiedAiProviderHttpClient(services, configuration);
         if (!selfContext && Andril.API.Integrations.AI.AiProviderReadinessInspector.Inspect(configuration).Configured)
         {
-            services.TryAddScoped<IAiProviderDispatchBoundary, Andril.API.Integrations.AI.OpenAiResponsesDispatchBoundary>();
+            services.TryAddScoped<IAiProviderDispatchBoundary, Andril.API.Integrations.AI.SocialContextualAiDispatchBoundary>();
             services.TryAddScoped<IAiContextualRecommendationGenerator, Andril.API.Integrations.AI.OpenAiSocialContextualRecommendationGenerator>();
         }
         else
