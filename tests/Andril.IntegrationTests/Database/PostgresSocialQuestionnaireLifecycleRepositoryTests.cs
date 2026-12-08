@@ -209,6 +209,7 @@ internal sealed class SocialLifecycleDatabase(LocalSocialQuestionnaireDatabase d
                 CREATE ROLE {role} NOLOGIN NOINHERIT NOSUPERUSER NOBYPASSRLS;
                 GRANT {role} TO CURRENT_USER;
                 GRANT USAGE ON SCHEMA andril_social TO {role};
+                GRANT SELECT ON TABLE andril_social."__EFMigrationsHistory_Social" TO {role};
                 GRANT SELECT, INSERT ON andril_social.social_questionnaire_responses,
                     andril_social.social_questionnaire_answers, andril_social.social_questionnaire_current_responses TO {role};
                 GRANT EXECUTE ON FUNCTION andril_social.questionnaire_owner_visible(uuid) TO {role};
