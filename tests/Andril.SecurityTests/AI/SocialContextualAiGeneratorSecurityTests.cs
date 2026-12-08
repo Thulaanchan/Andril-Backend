@@ -167,6 +167,75 @@ public sealed class SocialContextualAiGeneratorSecurityTests
         Assert.Equal(1,calls);
     }
 
+    [Fact]
+    public async Task SocialContextualAiDispatchBoundary_And_OpenAiGenerator_HandleSuccessTimeoutRateLimitMalformedAndRevokedConsent()
+    {
+        var config = new ConfigurationBuilder().AddInMemoryCollection(new System.Collections.Generic.Dictionary<string, string?>
+        {
+            ["Ai:Provider:Enabled"] = "true",
+            ["Ai:Provider:Provider"] = "OpenAiResponses",
+            ["Ai:Provider:ApiKey"] = "sk_test_synthetic_valid_key_value_012345",
+            ["Social:ContextualAi:Enabled"] = "true"
+        }).Build();
+        var operation = new AiOperationReference(SocialActor, Guid.NewGuid(), Guid.NewGuid());
+        var reference = new AiConsentReference(operation, SelfPurpose, Guid.NewGuid(), Guid.NewGuid());
+        var pending = new AiConsentPendingReference(reference, Guid.NewGuid(), Guid.NewGuid());
+        var privacyGate = new MutablePrivacyGate { Outcome = AiPrivacyNoticeGateOutcome.Satisfied };
+        var consentRepo = new ConfigurableConsentRepository
+        {
+            Lifecycle = new AiConsentLifecycle(operation, reference.SessionEpoch, reference.ModuleEpoch, DateTimeOffset.UtcNow, true, true, true, true),
+            PendingOutcome = AiConsentOutcome.ContinuationVerified
+        };
+        var boundary = new SocialContextualAiDispatchBoundary(config, privacyGate, consentRepo);
+        var handler = new SyntheticOpenAiHandler();
+        var generator = new OpenAiSocialContextualRecommendationGenerator(boundary, new SyntheticHttpClientFactory(handler), config);
+
+        // 1. Success (200 output_text)
+        handler.NextAction = () => new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK)
+        {
+            Content = new System.Net.Http.StringContent("""{"output_text":"Ask about their favorite weekend hike."}""", System.Text.Encoding.UTF8, "application/json")
+        };
+        var text = await generator.GenerateRecommendationAsync(AiModule.Social, SocialActor, pending);
+        Assert.Equal("Ask about their favorite weekend hike.", text);
+        Assert.Equal(1, handler.CallCount);
+        Assert.Equal("Bearer", handler.LastAuthScheme);
+        Assert.Contains("\"store\":false", handler.LastBody, StringComparison.Ordinal);
+
+        // 2. Cross-module / unacknowledged privacy / revoked consent -> denied without calling OpenAI
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+            generator.GenerateRecommendationAsync(AiModule.Learning, SocialActor, pending));
+        privacyGate.Outcome = AiPrivacyNoticeGateOutcome.NoticeRequired;
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            generator.GenerateRecommendationAsync(AiModule.Social, SocialActor, pending));
+        privacyGate.Outcome = AiPrivacyNoticeGateOutcome.Satisfied;
+        consentRepo.PendingOutcome = AiConsentOutcome.Revoked;
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            generator.GenerateRecommendationAsync(AiModule.Social, SocialActor, pending));
+        Assert.Equal(1, handler.CallCount);
+        consentRepo.PendingOutcome = AiConsentOutcome.ContinuationVerified;
+
+        // 3. Rate limit (429) -> explicit failure
+        handler.NextAction = () => new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.TooManyRequests);
+        var rateEx = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            generator.GenerateRecommendationAsync(AiModule.Social, SocialActor, pending));
+        Assert.Contains("rate limit", rateEx.Message, StringComparison.OrdinalIgnoreCase);
+
+        // 4. Timeout (TaskCanceledException while caller token active) -> explicit failure
+        handler.NextAction = () => throw new TaskCanceledException("Simulated HTTP client timeout");
+        var timeoutEx = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            generator.GenerateRecommendationAsync(AiModule.Social, SocialActor, pending));
+        Assert.Contains("timed out", timeoutEx.Message, StringComparison.OrdinalIgnoreCase);
+
+        // 5. Malformed JSON -> explicit failure
+        handler.NextAction = () => new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK)
+        {
+            Content = new System.Net.Http.StringContent("{not-json", System.Text.Encoding.UTF8, "application/json")
+        };
+        var jsonEx = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            generator.GenerateRecommendationAsync(AiModule.Social, SocialActor, pending));
+        Assert.Contains("malformed JSON", jsonEx.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
     private sealed class SatisfiedPrivacyGate : IAiPrivacyNoticeGate
     {
         public Task<AiPrivacyNoticeGateOutcome> EvaluateAsync(AiAuthorizedActor actor,
@@ -243,5 +312,44 @@ public sealed class SocialContextualAiGeneratorSecurityTests
 
         public Task<AiAcknowledgementResult> RevokeAsync(AiAuthorizedActor actor, Guid operationId, AiAcknowledgementRevision? expectedRevision, CancellationToken cancellationToken = default) =>
             throw new NotSupportedException();
+    }
+
+    private sealed class MutablePrivacyGate : IAiPrivacyNoticeGate
+    {
+        public AiPrivacyNoticeGateOutcome Outcome { get; set; } = AiPrivacyNoticeGateOutcome.Satisfied;
+        public Task<AiPrivacyNoticeGateOutcome> EvaluateAsync(AiAuthorizedActor actor, CancellationToken cancellationToken = default) =>
+            Task.FromResult(Outcome);
+    }
+
+    private sealed class ConfigurableConsentRepository : IAiContextualConsentRepository
+    {
+        public AiConsentLifecycle? Lifecycle { get; set; }
+        public AiConsentOutcome PendingOutcome { get; set; } = AiConsentOutcome.Denied;
+        public Task<AiConsentLifecycle?> ReadLifecycleAsync(AiOperationReference operation, CancellationToken cancellationToken = default) => Task.FromResult(Lifecycle);
+        public Task<AiConsentResult> ApplyAsync(AiConsentRequest request, AiConsentLifecycle lifecycle, CancellationToken cancellationToken = default) => Task.FromResult(new AiConsentResult(AiConsentOutcome.Denied));
+        public Task<AiConsentResult> ReadStatusAsync(AiConsentReference reference, AiConsentLifecycle lifecycle, CancellationToken cancellationToken = default) => Task.FromResult(new AiConsentResult(AiConsentOutcome.Denied));
+        public Task<AiConsentResult> CheckPendingAsync(AiConsentPendingReference pending, AiConsentLifecycle lifecycle, CancellationToken cancellationToken = default) => Task.FromResult(new AiConsentResult(PendingOutcome));
+        public Task<AiConsentSystemResult> InvalidateFromSystemAsync(AiConsentSystemInvalidation evidence, CancellationToken cancellationToken = default) => Task.FromResult(new AiConsentSystemResult(evidence, AiConsentSystemOutcome.Denied));
+    }
+
+    private sealed class SyntheticHttpClientFactory(System.Net.Http.HttpMessageHandler handler) : System.Net.Http.IHttpClientFactory
+    {
+        public System.Net.Http.HttpClient CreateClient(string name) => new(handler, disposeHandler: false);
+    }
+
+    private sealed class SyntheticOpenAiHandler : System.Net.Http.HttpMessageHandler
+    {
+        public int CallCount { get; private set; }
+        public string? LastAuthScheme { get; private set; }
+        public string? LastBody { get; private set; }
+        public Func<System.Net.Http.HttpResponseMessage>? NextAction { get; set; }
+
+        protected override async Task<System.Net.Http.HttpResponseMessage> SendAsync(System.Net.Http.HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            CallCount++;
+            LastAuthScheme = request.Headers.Authorization?.Scheme;
+            LastBody = request.Content is null ? null : await request.Content.ReadAsStringAsync(cancellationToken);
+            return NextAction!();
+        }
     }
 }

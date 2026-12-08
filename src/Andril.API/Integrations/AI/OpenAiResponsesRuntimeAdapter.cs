@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Net;
 using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
@@ -128,40 +129,128 @@ public sealed class OpenAiLearningResponseProvider(
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
         request.Content = new StringContent(payload, Encoding.UTF8, "application/json");
 
-        using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
-        if (!response.IsSuccessStatusCode)
-            throw new InvalidOperationException("External AI provider request failed.");
-
-        await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
-        using var doc = await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken);
-        var root = doc.RootElement;
-
-        if (root.TryGetProperty("output_text", out var outputTextEl) &&
-            outputTextEl.ValueKind == JsonValueKind.String &&
-            !string.IsNullOrWhiteSpace(outputTextEl.GetString()))
+        HttpResponseMessage response;
+        try
         {
-            return outputTextEl.GetString()!.Trim();
+            response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            throw new InvalidOperationException("External AI provider request timed out.");
         }
 
-        if (root.TryGetProperty("output", out var outputEl) && outputEl.ValueKind == JsonValueKind.Array)
+        using (response)
         {
-            foreach (var item in outputEl.EnumerateArray())
+            if (response.StatusCode == HttpStatusCode.TooManyRequests)
+                throw new InvalidOperationException("External AI provider rate limit exceeded.");
+            if (!response.IsSuccessStatusCode)
+                throw new InvalidOperationException("External AI provider request failed.");
+
+            JsonDocument doc;
+            try
             {
-                if (!item.TryGetProperty("content", out var contentEl) || contentEl.ValueKind != JsonValueKind.Array)
-                    continue;
-                foreach (var part in contentEl.EnumerateArray())
+                await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
+                doc = await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken);
+            }
+            catch (JsonException)
+            {
+                throw new InvalidOperationException("External AI provider returned malformed JSON.");
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            {
+                throw new InvalidOperationException("External AI provider request timed out.");
+            }
+
+            using (doc)
+            {
+                var root = doc.RootElement;
+
+                if (root.TryGetProperty("output_text", out var outputTextEl) &&
+                    outputTextEl.ValueKind == JsonValueKind.String &&
+                    !string.IsNullOrWhiteSpace(outputTextEl.GetString()))
                 {
-                    if (part.TryGetProperty("text", out var textEl) &&
-                        textEl.ValueKind == JsonValueKind.String &&
-                        !string.IsNullOrWhiteSpace(textEl.GetString()))
+                    return outputTextEl.GetString()!.Trim();
+                }
+
+                if (root.TryGetProperty("output", out var outputEl) && outputEl.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var item in outputEl.EnumerateArray())
                     {
-                        return textEl.GetString()!.Trim();
+                        if (!item.TryGetProperty("content", out var contentEl) || contentEl.ValueKind != JsonValueKind.Array)
+                            continue;
+                        foreach (var part in contentEl.EnumerateArray())
+                        {
+                            if (part.TryGetProperty("text", out var textEl) &&
+                                textEl.ValueKind == JsonValueKind.String &&
+                                !string.IsNullOrWhiteSpace(textEl.GetString()))
+                            {
+                                return textEl.GetString()!.Trim();
+                            }
+                        }
                     }
                 }
             }
         }
 
         throw new InvalidOperationException("External AI provider returned an empty or unsupported response.");
+    }
+}
+
+/// <summary>
+/// Durable Social contextual AI dispatch boundary enforcing module isolation,
+/// verified OpenAI provider configuration, privacy notice satisfaction, and live
+/// consent continuation before invoking external OpenAI Responses transport.
+/// </summary>
+public sealed class SocialContextualAiDispatchBoundary(
+    IConfiguration configuration,
+    IAiPrivacyNoticeGate privacyGate,
+    IAiContextualConsentRepository consentRepository) : IAiProviderDispatchBoundary
+{
+    public Task<AiProviderDispatchReceipt> DispatchAsync(
+        AiProviderDispatchBinding binding,
+        Func<CancellationToken, Task> invokeProvider,
+        CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        ArgumentNullException.ThrowIfNull(binding);
+        ArgumentNullException.ThrowIfNull(invokeProvider);
+        return Task.FromResult(new AiProviderDispatchReceipt(AiProviderDispatchOutcome.Denied));
+    }
+
+    public async Task<AiProviderDispatchReceipt> DispatchContextualAsync(
+        AiProviderDispatchBinding binding,
+        AiConsentPendingReference pendingConsent,
+        Func<CancellationToken, Task> invokeProvider,
+        CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        ArgumentNullException.ThrowIfNull(binding);
+        ArgumentNullException.ThrowIfNull(pendingConsent);
+        ArgumentNullException.ThrowIfNull(invokeProvider);
+
+        if (binding.Actor.Module != AiModule.Social
+            || pendingConsent.Reference.Operation.Actor != binding.Actor)
+        {
+            return new AiProviderDispatchReceipt(AiProviderDispatchOutcome.Denied);
+        }
+
+        if (!AiProviderReadinessInspector.Inspect(configuration).Configured)
+            return new AiProviderDispatchReceipt(AiProviderDispatchOutcome.Unavailable);
+
+        var gate = await privacyGate.EvaluateAsync(binding.Actor, cancellationToken);
+        if (gate != AiPrivacyNoticeGateOutcome.Satisfied)
+            return new AiProviderDispatchReceipt(AiProviderDispatchOutcome.Denied);
+
+        var lifecycle = await consentRepository.ReadLifecycleAsync(pendingConsent.Reference.Operation, cancellationToken);
+        if (lifecycle is null)
+            return new AiProviderDispatchReceipt(AiProviderDispatchOutcome.Denied);
+
+        var continuation = await consentRepository.CheckPendingAsync(pendingConsent, lifecycle, cancellationToken);
+        if (continuation.Outcome != AiConsentOutcome.ContinuationVerified)
+            return new AiProviderDispatchReceipt(AiProviderDispatchOutcome.Denied);
+
+        await invokeProvider(cancellationToken);
+        return new AiProviderDispatchReceipt(AiProviderDispatchOutcome.Sent);
     }
 }
 
