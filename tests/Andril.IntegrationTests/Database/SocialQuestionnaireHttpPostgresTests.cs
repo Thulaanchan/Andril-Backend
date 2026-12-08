@@ -230,6 +230,46 @@ public sealed class SocialQuestionnaireHttpPostgresTests
     }
 
     [LocalPostgresFact]
+    public async Task StartupVerifiesMigrationHistoryUnderSwitchedRuntimeRoleWhileKeepingAccountsIsolated()
+    {
+        await using var store = await SocialLifecycleDatabase.CreateAsync();
+        var loginUser = new NpgsqlConnectionStringBuilder(store.Database.ConnectionString).Username!;
+        var dbName = new NpgsqlConnectionStringBuilder(store.Database.ConnectionString).Database;
+        var maintCsb = new NpgsqlConnectionStringBuilder(Environment.GetEnvironmentVariable("ANDRIL_M2_TEST_POSTGRES"))
+        {
+            Database = dbName,
+            IncludeErrorDetail = false,
+            Pooling = false
+        };
+        await using (var maintenance = new NpgsqlConnection(maintCsb.ConnectionString))
+        {
+            await maintenance.OpenAsync();
+            using var ids = new NpgsqlCommandBuilder();
+            var qLogin = ids.QuoteIdentifier(loginUser);
+            var qRole = ids.QuoteIdentifier(store.Role);
+            await using var cmd = new NpgsqlCommand($"""
+                REVOKE ALL ON SCHEMA andril_social FROM {qLogin};
+                REVOKE ALL ON TABLE andril_social."__EFMigrationsHistory_Social" FROM {qLogin};
+                GRANT USAGE ON SCHEMA andril_social TO {qRole};
+                GRANT SELECT ON TABLE andril_social."__EFMigrationsHistory_Social" TO {qRole};
+                """, maintenance);
+            await cmd.ExecuteNonQueryAsync();
+        }
+
+        await using (var direct = new NpgsqlConnection(store.Database.ConnectionString))
+        {
+            await direct.OpenAsync();
+            await using var check = new NpgsqlCommand("""SELECT count(*) FROM andril_social."__EFMigrationsHistory_Social" """, direct);
+            var denied = await Assert.ThrowsAsync<PostgresException>(() => check.ExecuteScalarAsync());
+            Assert.Equal("42501", denied.SqlState);
+        }
+
+        using var host = new Host(store);
+        using var client = Client(host);
+        await JsonStatusAsync(await client.GetAsync(Active), HttpStatusCode.OK);
+    }
+
+    [LocalPostgresFact]
     public async Task DevelopmentOpenApiListsOnlyTheSupportedQuestionnaireOperations()
     {
         await using var store = await SocialLifecycleDatabase.CreateAsync();
