@@ -151,7 +151,13 @@ public sealed class ConfirmedAccountIdentityMiddleware(RequestDelegate next)
             return 503;
         }
 
-        var ownedSessionReader = context.RequestServices.GetService<IOwnedSessionStatusReader>();
+        // /api/v1/account/sessions/current owns its revoked-session response (403 Forbidden).
+        var isCurrentSessionEndpoint = HttpMethods.IsGet(context.Request.Method)
+            && context.Request.Path.Equals(new PathString("/api/v1/account/sessions/current"), StringComparison.OrdinalIgnoreCase);
+
+        var ownedSessionReader = isCurrentSessionEndpoint
+            ? null
+            : context.RequestServices.GetService<IOwnedSessionStatusReader>();
         if (ownedSessionReader is not null)
         {
             try
