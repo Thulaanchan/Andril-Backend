@@ -54,7 +54,15 @@ public sealed class SocialQuestionnaireRuntimeCompositionTests
             Assert.Single(privileged.GetServices<IHostedService>()).StartAsync(CancellationToken.None));
 
         await using var pending = await LocalSocialQuestionnaireDatabase.CreateAsync(applySocialMigrations: false);
-        using var missing = Compose(pending.ConnectionString, fixture.Role, actor);
+        var pendingRole = "social_pending_" + Guid.NewGuid().ToString("N");
+        await using (var pendingDb = pending.Open())
+        {
+            await pendingDb.Database.ExecuteSqlRawAsync($"""
+                CREATE ROLE "{pendingRole}" NOLOGIN NOINHERIT NOSUPERUSER NOBYPASSRLS;
+                GRANT "{pendingRole}" TO CURRENT_USER WITH INHERIT FALSE, SET TRUE;
+                """);
+        }
+        using var missing = Compose(pending.ConnectionString, pendingRole, actor);
         var error = await Assert.ThrowsAsync<InvalidOperationException>(() =>
             Assert.Single(missing.GetServices<IHostedService>()).StartAsync(CancellationToken.None));
         Assert.Contains("migrations must be applied", error.Message);

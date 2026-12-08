@@ -117,6 +117,12 @@ public static class SocialPersistenceServiceCollectionExtensions
 
                 await using var tx = await database.Database.BeginTransactionAsync(cancellationToken);
                 await database.Database.ExecuteSqlInterpolatedAsync($"SELECT set_config('role', {runtime.RuntimeRole}, true)", cancellationToken);
+                var historyExists = await database.Database.SqlQueryRaw<bool>(
+                    """SELECT to_regclass('andril_social."__EFMigrationsHistory_Social"') IS NOT NULL AS "Value" """)
+                    .SingleAsync(cancellationToken);
+                if (!historyExists)
+                    throw new InvalidOperationException("The Social questionnaire migrations must be applied before activation.");
+
                 var access = await database.Database.SqlQueryRaw<bool>("""
                     SELECT (current_user <> session_user AND NOT rolsuper AND NOT rolbypassrls AND NOT rolcreatedb AND NOT rolcreaterole
                         AND has_schema_privilege('andril_social','USAGE')
