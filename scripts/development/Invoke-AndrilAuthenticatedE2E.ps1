@@ -13,11 +13,15 @@ param(
     [string]$ForeignToken = '',
     [string]$AdminToken = '',
     [string]$RevocableToken = '',
+    [string]$LocalCaPemPath = '',
     [switch]$DryRun
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+
+. (Join-Path $PSScriptRoot 'Register-AndrilPinnedLocalCa.ps1')
+Enable-AndrilPinnedLocalCa -LocalCaPemPath $LocalCaPemPath
 
 $origin = $null
 if (-not [Uri]::TryCreate($BaseUrl, [UriKind]::Absolute, [ref]$origin) -or $origin.Scheme -ne 'https') {
@@ -61,7 +65,7 @@ if ($DryRun) {
     return
 }
 
-& powershell -NoProfile -ExecutionPolicy Bypass -File $verifyScript -BaseUrl $BaseUrl
+& powershell -NoProfile -ExecutionPolicy Bypass -File $verifyScript -BaseUrl $BaseUrl -LocalCaPemPath $LocalCaPemPath
 
 $tokens = @{
     Anonymous = ''

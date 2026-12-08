@@ -6,11 +6,15 @@ Never prints secret values.
 #>
 [CmdletBinding()]
 param(
-    [string]$BaseUrl = 'https://localhost:7080'
+    [string]$BaseUrl = 'https://localhost:7080',
+    [string]$LocalCaPemPath = ''
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+
+. (Join-Path $PSScriptRoot 'Register-AndrilPinnedLocalCa.ps1')
+Enable-AndrilPinnedLocalCa -LocalCaPemPath $LocalCaPemPath
 
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 $configCheck = Join-Path $PSScriptRoot 'Test-AndrilRuntimeConfig.ps1'
@@ -29,7 +33,7 @@ $proc = Start-Process -FilePath 'powershell' -ArgumentList @(
 
 try {
     $up = $false
-    for ($i = 0; $i -lt 45; $i++) {
+    for ($i = 0; $i -lt 90; $i++) {
         try {
             $resp = Invoke-RestMethod -Uri "$BaseUrl/health" -TimeoutSec 2 -MaximumRedirection 0
             if ($resp.status -eq 'ok') { $up = $true; break }
@@ -38,7 +42,7 @@ try {
         }
     }
     if (-not $up) { throw "Andril.API did not become reachable on $BaseUrl/health." }
-    & powershell -NoProfile -ExecutionPolicy Bypass -File $verifyScript -BaseUrl $BaseUrl
+    & powershell -NoProfile -ExecutionPolicy Bypass -File $verifyScript -BaseUrl $BaseUrl -LocalCaPemPath $LocalCaPemPath
 } finally {
     if ($proc -and -not $proc.HasExited) {
         Stop-Process -Id $proc.Id -Force
