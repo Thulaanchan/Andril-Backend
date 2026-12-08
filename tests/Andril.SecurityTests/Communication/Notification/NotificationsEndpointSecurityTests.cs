@@ -283,6 +283,68 @@ public sealed class NotificationsEndpointSecurityTests
         }
     }
 
+    [Fact]
+    public async Task ConfirmedMiddleware_RejectsRevokedOwnedSessionWith401()
+    {
+        var sessionId = Guid.NewGuid();
+        var now = DateTimeOffset.UtcNow;
+        var verifier = new AdvancingClockVerifier();
+        var clock = new MutableTimeProvider(now);
+        verifier.Clock = clock;
+        var sessionReader = new ConfigurableSessionReader
+        {
+            Next = new ProviderCurrentSession(AuthenticationFactory.Subject, sessionId, true, now.AddMinutes(20), "active")
+        };
+        var ownedSessionReader = new ConfigurableOwnedSessionStatusReader();
+        var operations = new NotificationOperationProbe("learning");
+
+        using var baseFactory = new AuthenticationFactory();
+        using var factory = baseFactory.WithWebHostBuilder(builder => builder.ConfigureTestServices(services =>
+        {
+            services.Replace(ServiceDescriptor.Singleton(typeof(TimeProvider), clock));
+            services.Replace(ServiceDescriptor.Scoped<ISupabaseUserVerifier>(_ => verifier));
+            services.Replace(ServiceDescriptor.Scoped<IAccountService>(_ => new FakeAccountService()));
+            services.Replace(ServiceDescriptor.Scoped<INotificationRecipientAccessReader>(_ => operations));
+            services.Replace(ServiceDescriptor.Scoped<INotificationRepository>(_ => operations));
+            services.AddSingleton<IProviderCurrentSessionReader>(sessionReader);
+            services.AddSingleton<IOwnedSessionStatusReader>(ownedSessionReader);
+        }));
+
+        using var client = factory.CreateClient();
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue(
+            "Bearer",
+            baseFactory.Token(extraClaims: [new Claim("session_id", sessionId.ToString())]));
+
+        // 1. Unsynchronized (null) or active (true) owned session -> allowed past middleware (controller returns 404 for FakeAccountService)
+        ownedSessionReader.Active = null;
+        using (var unsynced = await client.GetAsync("/api/v1/notifications/learning"))
+        {
+            Assert.Equal(HttpStatusCode.NotFound, unsynced.StatusCode);
+        }
+
+        ownedSessionReader.Active = true;
+        using (var active = await client.GetAsync("/api/v1/notifications/learning"))
+        {
+            Assert.Equal(HttpStatusCode.NotFound, active.StatusCode);
+        }
+
+        // 2. Revoked owned session (false) -> 401 with no-store
+        ownedSessionReader.Active = false;
+        using (var revoked = await client.GetAsync("/api/v1/notifications/learning"))
+        {
+            Assert.Equal(HttpStatusCode.Unauthorized, revoked.StatusCode);
+            Assert.Equal("no-store", revoked.Headers.CacheControl?.ToString());
+        }
+
+        // 3. Owned session authority failure -> 503 with no-store
+        ownedSessionReader.ThrowUnavailable = true;
+        using (var unavailable = await client.GetAsync("/api/v1/notifications/learning"))
+        {
+            Assert.Equal(HttpStatusCode.ServiceUnavailable, unavailable.StatusCode);
+            Assert.Equal("no-store", unavailable.Headers.CacheControl?.ToString());
+        }
+    }
+
     private static async Task AssertMissingConfirmedIdentityAsync(
         string method,
         string module)
@@ -501,6 +563,20 @@ public sealed class NotificationsEndpointSecurityTests
                 throw new FinancialContractException("provider_session_contract");
 
             return Task.FromResult(Next);
+        }
+    }
+
+    private sealed class ConfigurableOwnedSessionStatusReader : IOwnedSessionStatusReader
+    {
+        public bool? Active { get; set; }
+        public bool ThrowUnavailable { get; set; }
+
+        public Task<bool?> ReadActiveAsync(Guid subject, Guid session, CancellationToken ct)
+        {
+            if (ThrowUnavailable)
+                throw new InvalidOperationException("owned_session_unavailable");
+
+            return Task.FromResult(Active);
         }
     }
 }
