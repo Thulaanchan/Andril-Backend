@@ -207,7 +207,7 @@ internal sealed class SocialLifecycleDatabase(LocalSocialQuestionnaireDatabase d
             var role = identifiers.QuoteIdentifier(fixture.Role);
             var grants = $"""
                 CREATE ROLE {role} NOLOGIN NOINHERIT NOSUPERUSER NOBYPASSRLS;
-                GRANT {role} TO CURRENT_USER;
+                GRANT {role} TO CURRENT_USER WITH INHERIT FALSE, SET TRUE;
                 GRANT USAGE ON SCHEMA andril_social TO {role};
                 GRANT SELECT ON TABLE andril_social."__EFMigrationsHistory_Social" TO {role};
                 GRANT SELECT, INSERT ON andril_social.social_questionnaire_responses,
