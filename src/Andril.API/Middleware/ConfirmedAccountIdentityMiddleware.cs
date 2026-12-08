@@ -4,6 +4,7 @@ using Andril.API.Authentication;
 using Andril.Persistence.Repositories.Economy;
 using Andril.Persistence.Repositories.Economy.Authority;
 using Microsoft.AspNetCore.Mvc;
+using Npgsql;
 
 namespace Andril.API.Middleware;
 
@@ -145,7 +146,32 @@ public sealed class ConfirmedAccountIdentityMiddleware(RequestDelegate next)
             return 401;
         }
 
-        return string.IsNullOrWhiteSpace(upstream.Checkpoint) ? 503 : 200;
+        if (string.IsNullOrWhiteSpace(upstream.Checkpoint))
+        {
+            return 503;
+        }
+
+        var ownedSessionReader = context.RequestServices.GetService<IOwnedSessionStatusReader>();
+        if (ownedSessionReader is not null)
+        {
+            try
+            {
+                if (await ownedSessionReader.ReadActiveAsync(subject, sessionId, context.RequestAborted) is false)
+                {
+                    return 401;
+                }
+            }
+            catch (OperationCanceledException) when (context.RequestAborted.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex) when (ex is NpgsqlException or TimeoutException or InvalidOperationException or ArgumentException or FinancialContractException)
+            {
+                return 503;
+            }
+        }
+
+        return 200;
     }
 
     private static void WriteUnauthorized(HttpContext context)

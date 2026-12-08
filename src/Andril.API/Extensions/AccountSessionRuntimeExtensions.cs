@@ -7,6 +7,7 @@ using Andril.Common.Accounts;
 using Andril.Common.Accounts.Onboarding;
 using Andril.Persistence.Repositories.Economy.Authority;
 using Andril.Shared.Authentication;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.OpenApi;
 using Npgsql;
 
@@ -38,9 +39,15 @@ public static class AccountSessionRuntimeExtensions
             ?? configuration.GetConnectionString("FinancialSessionAuthorityWriter");
         var revisionReaderConn = configuration["AccountSessions:RevisionReaderConnectionString"]
             ?? configuration.GetConnectionString("FinancialSessionRevisionReader");
-        services.AddSingleton(new SessionRuntimeOptions(
+        var options = new SessionRuntimeOptions(
             string.IsNullOrWhiteSpace(writerConn) ? null : writerConn,
-            string.IsNullOrWhiteSpace(revisionReaderConn) ? null : revisionReaderConn));
+            string.IsNullOrWhiteSpace(revisionReaderConn) ? null : revisionReaderConn);
+        services.AddSingleton(options);
+        if (!string.IsNullOrWhiteSpace(options.RevisionReaderConnectionString))
+        {
+            services.TryAddSingleton<IOwnedSessionStatusReader>(
+                _ => new AccountSessionRuntimeStatusReader(options.RevisionReaderConnectionString!));
+        }
         services.AddOpenApi(openApi => openApi.AddOperationTransformer((operation, context, _) =>
         {
             if (context.Description.RelativePath == "api/v1/account/sessions/revoke")
@@ -261,6 +268,15 @@ public static class AccountSessionRuntimeExtensions
             ex is NpgsqlException or TimeoutException or InvalidOperationException or ArgumentException)
         {
             return false;
+        }
+    }
+
+    private sealed class AccountSessionRuntimeStatusReader(string connectionString) : IOwnedSessionStatusReader
+    {
+        public async Task<bool?> ReadActiveAsync(Guid subject, Guid session, CancellationToken ct)
+        {
+            var current = await ReadCurrentRevisionAsync(connectionString, subject, session, ct);
+            return current?.Active;
         }
     }
 
