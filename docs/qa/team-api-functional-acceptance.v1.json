@@ -3884,6 +3884,28 @@
       "remainingEvidence": "Execute or review exact authenticated HTTP positive and scoped negative assertions, including contract/persistence checks; record exact CI evidence. Hosted acceptance separate."
     },
     {
+      "id": "M2-059",
+      "owner": "M2-SharedCore-Economy",
+      "method": "POST",
+      "route": "/api/v1/account/sessions/synchronize",
+      "contract": "andril-api.v1.yaml",
+      "access": "user-bearer",
+      "composition": "PENDING",
+      "anonymousBoundary": "PENDING",
+      "authenticatedPositive": "PENDING",
+      "authenticatedNegative": "PENDING",
+      "providerOrPublicFunctional": "NOT_APPLICABLE",
+      "hostedRuntime": "PENDING",
+      "functionalAcceptance": "PENDING",
+      "candidateTests": ["TrustedSessionCommandTests", "TrustedProviderSessionSynchronizationPostgresTests"],
+      "evidenceReview": {
+        "state": "DIRECT_HTTP_REVIEW_REQUIRED",
+        "scope": "M2 conditional owner approval; focused source/transport/PostgreSQL tests PASS; live canonical authentication and registration pending.",
+        "testClasses": ["TrustedSessionCommandTests", "VerifiedAuthenticationSessionSourceTests", "TrustedProviderSessionSynchronizationPostgresTests"]
+      },
+      "remainingEvidence": "Run the approved development ingress with genuine provider authentication and verify owned current-session 200 plus denial/revocation cases."
+    },
+    {
       "id": "M2-058",
       "owner": "M2-SharedCore-Economy",
       "method": "GET",

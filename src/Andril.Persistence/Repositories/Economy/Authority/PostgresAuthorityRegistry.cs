@@ -13,6 +13,13 @@ internal static class PostgresAuthorityRegistry
         DateTimeOffset? expiresAt, string providerCheckpoint, string actorReference, string decisionReference,
         CancellationToken token = default)
     {
+        // The SECURITY DEFINER writer can have a different owner from Accounts
+        // in development. Bind the existing subject-scoped session read policy
+        // for lock_account's ownership lookup. The routine binds the subject
+        // and account itself and still rejects a mismatched pair.
+        await using (var scope = Command(connection, transaction,
+            "SELECT set_config('andril.authority_read','session',true)"))
+            await scope.ExecuteNonQueryAsync(token);
         await using var command = Command(connection, transaction,
             "SELECT andril_security_authority.apply_session_event(@event,@subject,@account,@session,@operation,@expected,@expiry,@checkpoint,@actor,@decision)");
         Add(command,"event",eventId); Add(command,"subject",request.Subject); Add(command,"account",request.Account);

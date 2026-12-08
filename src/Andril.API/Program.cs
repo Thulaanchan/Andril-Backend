@@ -70,6 +70,7 @@ builder.Services.AddVerifiedModerationCaseRuntime(builder.Configuration);
 
 if (builder.Environment.IsDevelopment())
 {
+    builder.Services.AddTrustedProviderSessionSynchronization(builder.Configuration);
     builder.Services.AddM2RuntimeOpenApi();
     builder.Services.AddMainApplicationWalletRead(builder.Configuration, builder.Environment.IsDevelopment());
     builder.Services.AddControlledQaCombinedHost(builder.Configuration, builder.Environment.IsDevelopment());
@@ -136,6 +137,7 @@ app.UseRateLimiter();
 app.UseMiddleware<Andril.API.Middleware.ConfirmedAccountIdentityMiddleware>();
 app.UseAuthorization();
 app.MapControllers();
+app.MapTeamIntegrationPolicyDocuments();
 // The full economy runtime owns the wallet route when enabled. Register the
 // standalone Development wallet only when neither full composition owns it.
 if (!ControlledQaCombinedHostExtensions.IsCombinedHostEnabled(app.Configuration, app.Environment.IsDevelopment())
@@ -165,6 +167,7 @@ app.MapVerifiedHobbiesMap();
 app.MapVerifiedHobbiesFlightPoints();
 app.MapVerifiedAdditionalProfilePhotos();
 app.MapVerifiedAccountSessions();
+app.MapTrustedProviderSessionSynchronization();
 app.MapVerifiedAccountLifecycle();
 app.MapVerifiedAccountPrivacyAndLocations();
 app.MapVerifiedEconomyRuntime();

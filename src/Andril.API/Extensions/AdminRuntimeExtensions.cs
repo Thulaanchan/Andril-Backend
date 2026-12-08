@@ -214,12 +214,14 @@ public static class AdminRuntimeExtensions
                 PersistSecurityInfo = false
             }.ConnectionString);
             await conn.OpenAsync(cancellationToken);
+            await using var tx = await conn.BeginTransactionAsync(cancellationToken);
+            await AdminRuntimeDatabaseRole.BindAsync(conn, tx, configuration, cancellationToken);
 
             await using var cmd = new NpgsqlCommand("""
                 SELECT request_key, subject_id, operator_subject_id, permission,
                        module_scope, operation, intent_hash, resulting_revision, recorded_at_utc
                   FROM andril_identity.admin_list_grant_audit(@operator, @limit)
-                """, conn);
+                """, conn, tx);
             cmd.Parameters.AddWithValue("operator", actor);
             cmd.Parameters.AddWithValue("limit", Math.Clamp(limit ?? 50, 1, 100));
 
@@ -242,6 +244,7 @@ public static class AdminRuntimeExtensions
             }
 
             // Re-verify authorization after async I/O before releasing response.
+            await tx.RollbackAsync(cancellationToken);
             var postAuth = await authorization.AuthorizeAsync(httpContext.User, null, GrantAuditPolicy);
             if (!postAuth.Succeeded ||
                 VerifiedUserSubject.GetId(httpContext.User) != actor ||
