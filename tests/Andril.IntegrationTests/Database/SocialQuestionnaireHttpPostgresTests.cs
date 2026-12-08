@@ -252,6 +252,8 @@ public sealed class SocialQuestionnaireHttpPostgresTests
             await using var cmd = new NpgsqlCommand($"""
                 CREATE ROLE {qLogin} LOGIN PASSWORD '{qPass}' NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS;
                 GRANT {qRole} TO {qLogin} WITH INHERIT FALSE, SET TRUE;
+                GRANT USAGE ON SCHEMA andril_identity TO {qLogin};
+                GRANT SELECT ON ALL TABLES IN SCHEMA andril_identity TO {qLogin};
                 REVOKE ALL ON SCHEMA andril_social FROM {qLogin};
                 REVOKE ALL ON TABLE andril_social."__EFMigrationsHistory_Social" FROM {qLogin};
                 GRANT USAGE ON SCHEMA andril_social TO {qRole};
