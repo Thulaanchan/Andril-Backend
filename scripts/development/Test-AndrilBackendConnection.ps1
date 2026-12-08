@@ -6,10 +6,16 @@ Verify a configured ANDRIL HTTPS backend without bypassing TLS validation.
 The authorized HTTPS API origin. Defaults to the standardized local endpoint.
 #>
 [CmdletBinding()]
-param([string]$BaseUrl = 'https://localhost:7080')
+param(
+    [string]$BaseUrl = 'https://localhost:7080',
+    [string]$LocalCaPemPath = ''
+)
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+
+. (Join-Path $PSScriptRoot 'Register-AndrilPinnedLocalCa.ps1')
+Enable-AndrilPinnedLocalCa -LocalCaPemPath $LocalCaPemPath
 
 $origin = $null
 if (-not [Uri]::TryCreate($BaseUrl, [UriKind]::Absolute, [ref]$origin) -or
