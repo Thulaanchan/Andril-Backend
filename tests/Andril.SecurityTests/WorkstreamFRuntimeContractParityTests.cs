@@ -20,6 +20,8 @@ namespace Andril.SecurityTests;
 
 public sealed class WorkstreamFRuntimeContractParityTests(ITestOutputHelper output)
 {
+    private const string TrustedSessionRegistration = "POST /api/v1/account/sessions/synchronize";
+
     private static readonly string[] PolicyBlockedLearningAiOperations =
     [
         "GET /api/v1/ai/learning/acknowledgement",
@@ -158,7 +160,8 @@ public sealed class WorkstreamFRuntimeContractParityTests(ITestOutputHelper outp
         output.WriteLine($"RUNTIME_HTTP_OPS={runtimeOps.Count}");
         output.WriteLine($"OPENAPI_OPS={openApiOps.Count}");
         Assert.Empty(missingFromOpenApi);
-        Assert.Equal(PolicyBlockedLearningAiOperations, documentedNotRegistered);
+        Assert.Equal(PolicyBlockedLearningAiOperations.Append(TrustedSessionRegistration).OrderBy(x => x),
+            documentedNotRegistered);
     }
 
     [Fact]
@@ -224,7 +227,7 @@ public sealed class WorkstreamFRuntimeContractParityTests(ITestOutputHelper outp
     }
 
     [Fact]
-    public async Task TeamIntegrationConfig_Registers211CanonicalOps_AndExposesSwaggerAndOpenApiWithoutEnablingBlockedLearningAi()
+    public async Task TeamIntegrationConfig_RegistersTrustedSessionIngress_AndExposesOpenApiWithoutEnablingBlockedLearningAi()
     {
         using var factory = new WebApplicationFactory<Program>();
         using var host = factory.WithWebHostBuilder(b =>
@@ -237,6 +240,7 @@ public sealed class WorkstreamFRuntimeContractParityTests(ITestOutputHelper outp
             b.UseSetting("ConnectionStrings:DefaultConnection", "Host=127.0.0.1;Port=5432;Database=andril_parity;Username=andril_app;Password=parity-unused");
             b.UseSetting("ConnectionStrings:AndrilEconomy", "Host=127.0.0.1;Port=5432;Database=andril_parity;Username=andril_app;Password=parity-unused");
             b.UseSetting("ConnectionStrings:FinancialSessionAuthorityWriter", "Host=127.0.0.1;Port=5432;Database=andril_parity;Username=andril_app;Password=parity-unused");
+            b.UseSetting("ConnectionStrings:FinancialSessionRevisionReader", "Host=127.0.0.1;Port=5432;Database=andril_parity;Username=andril_session_reader;Password=parity-unused");
             b.UseSetting("SupabaseAuth:Url", "https://parity.supabase.co");
             b.UseSetting("SupabaseAuth:Issuer", "https://parity.supabase.co/auth/v1");
             b.UseSetting("SupabaseAuth:Audience", "authenticated");
@@ -258,7 +262,8 @@ public sealed class WorkstreamFRuntimeContractParityTests(ITestOutputHelper outp
         Assert.Contains("GET /api/v1/admin/ai-safety/flags", runtimeOps);
         Assert.Contains("GET /api/v1/hobbies/map/attractions", runtimeOps);
         Assert.Contains("GET /api/learning/home", runtimeOps);
-        Assert.True(runtimeOps.Count >= 211, $"Expected >= 211 TeamIntegration ops (including QA/OpenAPI), got {runtimeOps.Count}");
+        Assert.Contains(TrustedSessionRegistration, runtimeOps);
+        Assert.True(runtimeOps.Count >= 212, $"Expected >= 212 TeamIntegration ops (including QA/OpenAPI), got {runtimeOps.Count}");
 
         var server = host.Server;
         var healthCtx = await server.SendAsync(http =>
@@ -283,6 +288,7 @@ public sealed class WorkstreamFRuntimeContractParityTests(ITestOutputHelper outp
         var openApiJson = await new StreamReader(openApiCtx.Response.Body).ReadToEndAsync();
         using var doc = JsonDocument.Parse(openApiJson);
         Assert.True(doc.RootElement.TryGetProperty("paths", out var paths));
+        Assert.True(paths.GetProperty("/api/v1/account/sessions/synchronize").TryGetProperty("post", out _));
         Assert.False(paths.TryGetProperty("/api/v1/ai/learning/conversations", out _));
     }
 

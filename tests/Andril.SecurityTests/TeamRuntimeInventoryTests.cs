@@ -32,6 +32,39 @@ public sealed class TeamRuntimeInventoryTests
         await AssertCanonicalInventory(factory, root);
     }
 
+    [Fact]
+    public async Task TeamIntegration_SyntheticPoliciesAreConfiguredAndServedOverHttps()
+    {
+        var root = FindRepositoryRoot();
+        using var factory = CreateTeamFactory(root);
+        var configuration = factory.Services.GetRequiredService<IConfiguration>();
+        foreach (var (name, route) in new[]
+        {
+            ("Terms", "terms"),
+            ("Privacy", "privacy"),
+            ("CommunityGuidelines", "community-guidelines")
+        })
+        {
+            Assert.StartsWith("team-integration-", configuration[$"AccountPolicies:{name}:Version"]);
+            Assert.Equal("en", configuration[$"AccountPolicies:{name}:Language"]);
+            Assert.Equal($"https://localhost:7443/team-integration/policies/{route}",
+                configuration[$"AccountPolicies:{name}:Url"]);
+            var response = await factory.Server.SendAsync(context =>
+            {
+                context.Request.Method = "GET";
+                context.Request.Path = $"/team-integration/policies/{route}";
+                context.Request.Scheme = "https";
+                context.Request.Host = new("localhost", 7443);
+                context.Connection.LocalIpAddress = IPAddress.Loopback;
+                context.Connection.RemoteIpAddress = IPAddress.Loopback;
+            });
+            Assert.Equal(200, response.Response.StatusCode);
+            Assert.Contains("text/html", response.Response.ContentType, StringComparison.Ordinal);
+            Assert.Contains("NOT AN APPROVED PRODUCTION POLICY",
+                await new StreamReader(response.Response.Body).ReadToEndAsync(), StringComparison.Ordinal);
+        }
+    }
+
     private static WebApplicationFactory<Program> CreateTeamFactory(string root)
     {
         var teamSettings = new ConfigurationBuilder()
@@ -44,6 +77,8 @@ public sealed class TeamRuntimeInventoryTests
         // actual standalone-wallet/full-economy route collision.
         const string connection = "Host=127.0.0.1;Port=65534;Database=andril_route_fixture;Username=fixture_user;Password=fixture-unused;Timeout=1";
         teamSettings["ConnectionStrings:AndrilAccounts"] = connection;
+        teamSettings["ConnectionStrings:FinancialSessionRevisionReader"] = "Host=127.0.0.1;Port=65534;Database=andril_route_fixture;Username=andril_session_revision_reader;Timeout=1";
+        teamSettings["ConnectionStrings:FinancialSessionAuthorityWriter"] = "Host=127.0.0.1;Port=65534;Database=andril_route_fixture;Username=andril_session_authority_writer;Timeout=1";
         // Composition-only loopback credentials; no database connection is made.
         teamSettings["ConnectionStrings:AndrilMessagingRuntime"] = "Host=127.0.0.1;Port=65534;Database=andril_route_fixture;Username=andril_chat_runtime;Password=fixture-unused;Timeout=1";
         teamSettings["ConnectionStrings:AndrilMessagingGrantIssuer"] = "Host=127.0.0.1;Port=65534;Database=andril_route_fixture;Username=andril_chat_grant_issuer;Password=fixture-unused;Timeout=1";
@@ -83,7 +118,7 @@ public sealed class TeamRuntimeInventoryTests
         foreach (var group in new[] { "applicationHttpApis", "administrativeApis", "providerWebhooks", "healthReadinessApis" })
             foreach (var entry in inventory.RootElement.GetProperty(group).EnumerateArray())
                 expected.Add(Key(entry.GetProperty("method").GetString()!, entry.GetProperty("route").GetString()!));
-        Assert.Equal(212, expected.Count);
+        Assert.Equal(213, expected.Count);
 
         var response = await factory.Server.SendAsync(context =>
         {
@@ -136,7 +171,7 @@ public sealed class TeamRuntimeInventoryTests
             .SelectMany(group => inventory.RootElement.GetProperty(group).EnumerateArray())
             .Select(entry => Key(entry.GetProperty("method").GetString()!, entry.GetProperty("route").GetString()!))
             .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
-        Assert.Equal(212, rows.Length);
+        Assert.Equal(213, rows.Length);
         Assert.Equal(rows.Length, rows.Select(row => row.GetProperty("id").GetString()).Distinct().Count());
         Assert.Equal(expected, rows.Select(row => Key(row.GetProperty("method").GetString()!, row.GetProperty("route").GetString()!))
             .Order(StringComparer.Ordinal));
@@ -264,7 +299,7 @@ public sealed class TeamRuntimeInventoryTests
                 failures.Add(key + ": " + error.GetType().Name);
             }
         }
-        Assert.Equal(207, bearerCount);
+        Assert.Equal(208, bearerCount);
         Assert.Equal(3, publicCount);
         Assert.Equal(2, webhookCount);
         Assert.True(failures.Count == 0, string.Join(Environment.NewLine, failures));
@@ -290,6 +325,8 @@ public sealed class TeamRuntimeInventoryTests
         Assert.Contains("perm.allowed -ne $true", script, StringComparison.Ordinal);
         Assert.Contains("$foreignAccountId -eq $ordinaryAccountId", script, StringComparison.Ordinal);
         Assert.Contains("E2E-FOR-02", script, StringComparison.Ordinal);
+        Assert.Contains("Path = '/api/v1/communication/chat/conversations?module=social'", script, StringComparison.Ordinal);
+        Assert.Contains("Path = \"/api/v1/communication/chat/conversations/$ForeignConversationId/messages?module=social\"", script, StringComparison.Ordinal);
         Assert.Contains("E2E-FOR-03", script, StringComparison.Ordinal);
         Assert.Contains("E2E-FOR-04", script, StringComparison.Ordinal);
         Assert.Contains("E2E-REV-00", script, StringComparison.Ordinal);

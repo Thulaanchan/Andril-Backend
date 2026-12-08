@@ -2,14 +2,14 @@
     "schemaVersion":  "1.1",
     "verifiedAtUtc":  "2026-12-03T09:15:00Z",
     "summary":  {
-                    "activeApplicationHttpOperations":  191,
+                    "activeApplicationHttpOperations":  192,
                     "administrativeHttpOperations":  17,
                     "providerWebhooks":  2,
                     "healthReadinessOperations":  2,
                     "policyBlockedLearningAiOperations":  8,
-                    "totalDocumentedOperations":  221,
-                    "uniqueActiveRuntimeHttpOperations":  212,
-                    "uniqueAllHttpOperationsIncludingPolicyBlocked":  220,
+                    "totalDocumentedOperations":  222,
+                    "uniqueActiveRuntimeHttpOperations":  213,
+                    "uniqueAllHttpOperationsIncludingPolicyBlocked":  221,
                     "signalRHubs":  1
                 },
     "applicationHttpApis":  [
@@ -311,6 +311,12 @@
                                     "contract":  "andril-api.v1.yaml",
                                     "method":  "GET",
                                     "route":  "/api/v1/account/sessions/current",
+                                    "module":  "M2-SharedCore-Economy"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "POST",
+                                    "route":  "/api/v1/account/sessions/synchronize",
                                     "module":  "M2-SharedCore-Economy"
                                 },
                                 {

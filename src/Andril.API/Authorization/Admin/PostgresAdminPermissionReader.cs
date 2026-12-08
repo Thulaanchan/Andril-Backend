@@ -47,12 +47,15 @@ public sealed class PostgresAdminPermissionReader(
 
             await using var db = new NpgsqlConnection(settings.ConnectionString);
             await db.OpenAsync(cancellationToken);
+            await using var tx = await db.BeginTransactionAsync(cancellationToken);
+            await AdminRuntimeDatabaseRole.BindAsync(db, tx, configuration, cancellationToken);
             await using var cmd = new NpgsqlCommand(
-                "SELECT andril_identity.admin_permission_current(@subject, @permission, @scope)", db);
+                "SELECT andril_identity.admin_permission_current(@subject, @permission, @scope)", db, tx);
             cmd.Parameters.AddWithValue("subject", subject);
             cmd.Parameters.AddWithValue("permission", permission);
             cmd.Parameters.AddWithValue("scope", moduleScope ?? "");
             var allowed = await cmd.ExecuteScalarAsync(cancellationToken) is true;
+            await tx.RollbackAsync(cancellationToken);
             // Never accept a grant from an actor or account that changed while awaiting I/O.
             return allowed && VerifiedUserSubject.GetId(accessor.HttpContext?.User) == subject &&
                 currentUser.UserId == subject && identity.IsConfirmedFor(subject) &&

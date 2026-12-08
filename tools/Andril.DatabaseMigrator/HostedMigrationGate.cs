@@ -16,9 +16,11 @@ internal static class HostedMigrationGate
 
     internal static async Task<int> ExecuteAsync(string[] args)
     {
+        var adminCorrection = args[0] == "--execute-hosted-admin-correction";
+        var expectedRole = adminCorrection ? "andril_accounts_migrator" : "andril_deployment_migrator";
         if (args.Length != 7 || args[1] != Host || args[2] != "5432" ||
             args[3] != "postgres" ||
-            args[4] != "andril_deployment_migrator." + ProjectReference ||
+            args[4] != expectedRole + "." + ProjectReference ||
             !Path.IsPathFullyQualified(args[5]) || !File.Exists(args[5]) ||
             !Path.IsPathFullyQualified(args[6]) || !File.Exists(args[6]) ||
             Console.IsInputRedirected ||
@@ -42,7 +44,8 @@ internal static class HostedMigrationGate
         if (string.IsNullOrWhiteSpace(acceptedInputs) || string.IsNullOrWhiteSpace(acceptedDigest))
             throw new InvalidOperationException("Accepted deployment input manifest is required.");
         RejectSyncedOrRepositoryPath(acceptedInputs);
-        await AcceptedDeploymentInputs.VerifyAsync(acceptedInputs, acceptedDigest, args[6], 98);
+        await AcceptedDeploymentInputs.VerifyAsync(acceptedInputs, acceptedDigest, args[6],
+            adminCorrection ? AdminGrantCorrectionDeployment.ReviewedMigrationCount : 98);
         using var ca = X509CertificateLoader.LoadCertificateFromFile(args[5]);
         if (!ca.Extensions.OfType<X509BasicConstraintsExtension>().Any(x => x.CertificateAuthority))
         {
@@ -50,6 +53,16 @@ internal static class HostedMigrationGate
             return 2;
         }
         var limitedRecovery = await VerifyBackupAsync(manifestPath);
+        if (adminCorrection)
+        {
+            using var backup = JsonDocument.Parse(await File.ReadAllTextAsync(manifestPath));
+            var maintenance = Environment.GetEnvironmentVariable("ANDRIL_B04_MAINTENANCE_STARTED_UTC");
+            if (limitedRecovery || !DateTimeOffset.TryParse(maintenance, out var startedAt) ||
+                backup.RootElement.GetProperty("created_utc").GetDateTimeOffset() < startedAt ||
+                backup.RootElement.GetProperty("migration_tracks_inventory").GetInt32() != 20 ||
+                backup.RootElement.GetProperty("migration_history_rows").GetInt32() != AdminGrantCorrectionDeployment.ReviewedMigrationCount - 1)
+                throw new InvalidOperationException("The Admin correction requires a full backup of the accepted pre-correction database in the maintenance window.");
+        }
         string? passfile = null;
         if (!limitedRecovery)
         {
@@ -126,6 +139,12 @@ internal static class HostedMigrationGate
         }
         try
         {
+            if (adminCorrection)
+            {
+                await AdminGrantCorrectionDeployment.ApplyAsync(lockConnection);
+                Console.WriteLine("Applied and verified only the Accounts Admin grant owner-scope migration.");
+                return 0;
+            }
             await DatabaseDeploymentPlan.VerifyAppliedMigrationPrefixesAsync(connectionString);
             var summary = await DatabaseDeploymentPlan.DeployAllAsync(connectionString, sql);
             Console.WriteLine($"Migrated tracks: {summary.MigratedTracks}; canonical entitlements installed: {summary.CanonicalEntitlementsInstalled}");

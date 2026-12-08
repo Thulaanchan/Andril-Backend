@@ -61,6 +61,7 @@ public sealed class AdminGrantLifecycle(
             await using var connection = new NpgsqlConnection(options.ConnectionString);
             await connection.OpenAsync(cancellationToken);
             await using var tx = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
+            await AdminRuntimeDatabaseRole.BindAsync(connection, tx, configuration, cancellationToken);
 
             var scope = request.ModuleScope ?? "";
             var intent = ComputeIntentHash(operatorId, request);

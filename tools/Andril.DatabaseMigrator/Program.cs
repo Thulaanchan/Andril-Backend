@@ -19,6 +19,13 @@ try
         Console.WriteLine("Accepted deployment inputs verified: 20 tracks / 98 IDs.");
         return 0;
     }
+    if (args is ["--verify-admin-correction-inputs", var adminManifest, var adminDigest, var adminSql])
+    {
+        await AcceptedDeploymentInputs.VerifyAsync(adminManifest, adminDigest, adminSql,
+            AdminGrantCorrectionDeployment.ReviewedMigrationCount);
+        Console.WriteLine("Admin correction input manifest verified offline.");
+        return 0;
+    }
     if (args is ["--verify-recovery-backup", var recoveryManifest])
     {
         await HostedMigrationGate.VerifyBackupAsync(recoveryManifest);
@@ -61,7 +68,7 @@ try
             return 2;
         }
 
-    if (args.Length > 0 && args[0] == "--execute-hosted")
+    if (args.Length > 0 && args[0] is "--execute-hosted" or "--execute-hosted-admin-correction")
         return await HostedMigrationGate.ExecuteAsync(args);
 
     if (args.Length != 5 || args[0] != "--rehearse-local" ||

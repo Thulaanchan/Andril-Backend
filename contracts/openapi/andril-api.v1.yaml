@@ -1893,6 +1893,32 @@ paths:
           content:
             application/problem+json:
               schema: { $ref: '#/components/schemas/AccountProblem' }
+  /api/v1/account/sessions/synchronize:
+    post:
+      summary: Establish the caller's verified provider-backed owned session
+      operationId: accountSessionSynchronize
+      description: >-
+        M2-approved Development opt-in trusted ingress. No body or query fields.
+        Requires canonical signed JWT, confirmed provider identity, Active owned
+        account and fresh provider session projection. Subject, account, session,
+        expiry, checkpoint, event and revision derive exclusively on the server.
+        Existing revoked, invalidated or expired local sessions cannot reactivate.
+        Canonical writer enforces owner binding, replay/CAS and atomic audit.
+      responses:
+        '200':
+          description: Current provider-backed owned authority revision (no-store).
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [revision]
+                properties:
+                  revision: { type: integer, format: int64, minimum: 1 }
+        '400': { description: Body or query authority fields rejected. }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: Source evidence, account standing or local session standing denied. }
+        '409': { description: Canonical revision or event conflict; no automatic retry. }
+        '503': { $ref: '#/components/responses/AccountUnavailable' }
   /api/v1/account/sessions/revoke:
     post:
       summary: Revoke or invalidate caller verified current session via authority writer (opt-in runtime)

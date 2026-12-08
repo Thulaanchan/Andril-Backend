@@ -20,7 +20,8 @@ public static class AdminBootstrapService
         Guid targetSubject,
         DateTimeOffset expiresAtUtc,
         TimeProvider? clock = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        Guid? targetAccount = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
         var secret = Environment.GetEnvironmentVariable(SuperadminBootstrapTool.MasterSecretEnvVar);
@@ -30,6 +31,7 @@ public static class AdminBootstrapService
         var now = (clock ?? TimeProvider.System).GetUtcNow();
         if (requestKey == Guid.Empty ||
             targetSubject == Guid.Empty ||
+            targetAccount == Guid.Empty ||
             expiresAtUtc <= now ||
             expiresAtUtc - now > MaxBootstrapLifetime ||
             expiresAtUtc == DateTimeOffset.MaxValue ||
@@ -66,13 +68,26 @@ public static class AdminBootstrapService
         }
 
         var expiryUtc = expiresAtUtc.ToUniversalTime();
-        var intentHash = ComputeBootstrapIntentHash(targetSubject, expiryUtc);
+        var intentHash = ComputeBootstrapIntentHash(targetSubject, expiryUtc, targetAccount);
 
         try
         {
             await using var connection = new NpgsqlConnection(settings.ConnectionString);
             await connection.OpenAsync(cancellationToken);
             await using var tx = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
+            if (targetAccount is { } account)
+            {
+                // The canonical function still checks the exact subject/account
+                // join and Active state. This only binds the existing FORCE RLS
+                // owner policy for the lifetime of this transaction.
+                await using var scope = new NpgsqlCommand("""
+                    SELECT set_config('andril.subject', @subject, true),
+                           set_config('andril.account', @account, true)
+                    """, connection, tx);
+                scope.Parameters.AddWithValue("subject", targetSubject.ToString("D"));
+                scope.Parameters.AddWithValue("account", account.ToString("D"));
+                await scope.ExecuteNonQueryAsync(cancellationToken);
+            }
             await using var cmd = new NpgsqlCommand("""
                 SELECT outcome, resulting_revision
                   FROM andril_identity.admin_bootstrap_first_operator(
@@ -115,7 +130,7 @@ public static class AdminBootstrapService
         }
     }
 
-    private static string ComputeBootstrapIntentHash(Guid targetSubject, DateTimeOffset expiryUtc)
+    private static string ComputeBootstrapIntentHash(Guid targetSubject, DateTimeOffset expiryUtc, Guid? targetAccount)
     {
         var intent = string.Join("\n",
             "ANDRIL_ADMIN_BOOTSTRAP_V1",
@@ -123,6 +138,8 @@ public static class AdminBootstrapService
             "admin.grant.issue",
             "",
             expiryUtc.ToString("O"));
+        if (targetAccount is { } account)
+            intent += "\n" + account.ToString("D");
         return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(intent)));
     }
 }
