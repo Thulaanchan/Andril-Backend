@@ -233,7 +233,8 @@ public sealed class SocialQuestionnaireHttpPostgresTests
     public async Task StartupVerifiesMigrationHistoryUnderSwitchedRuntimeRoleWhileKeepingAccountsIsolated()
     {
         await using var store = await SocialLifecycleDatabase.CreateAsync();
-        var loginUser = new NpgsqlConnectionStringBuilder(store.Database.ConnectionString).Username!;
+        var restrictedUser = "social_acct_" + Guid.NewGuid().ToString("N");
+        var restrictedPass = Guid.NewGuid().ToString("N");
         var dbName = new NpgsqlConnectionStringBuilder(store.Database.ConnectionString).Database;
         var maintCsb = new NpgsqlConnectionStringBuilder(Environment.GetEnvironmentVariable("ANDRIL_M2_TEST_POSTGRES"))
         {
@@ -245,9 +246,12 @@ public sealed class SocialQuestionnaireHttpPostgresTests
         {
             await maintenance.OpenAsync();
             using var ids = new NpgsqlCommandBuilder();
-            var qLogin = ids.QuoteIdentifier(loginUser);
+            var qLogin = ids.QuoteIdentifier(restrictedUser);
+            var qPass = restrictedPass.Replace("'", "''", StringComparison.Ordinal);
             var qRole = ids.QuoteIdentifier(store.Role);
             await using var cmd = new NpgsqlCommand($"""
+                CREATE ROLE {qLogin} LOGIN PASSWORD '{qPass}' NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS;
+                GRANT {qRole} TO {qLogin} WITH INHERIT FALSE, SET TRUE;
                 REVOKE ALL ON SCHEMA andril_social FROM {qLogin};
                 REVOKE ALL ON TABLE andril_social."__EFMigrationsHistory_Social" FROM {qLogin};
                 GRANT USAGE ON SCHEMA andril_social TO {qRole};
@@ -256,7 +260,14 @@ public sealed class SocialQuestionnaireHttpPostgresTests
             await cmd.ExecuteNonQueryAsync();
         }
 
-        await using (var direct = new NpgsqlConnection(store.Database.ConnectionString))
+        var restrictedCsb = new NpgsqlConnectionStringBuilder(store.Database.ConnectionString)
+        {
+            Username = restrictedUser,
+            Password = restrictedPass,
+            Pooling = false
+        };
+
+        await using (var direct = new NpgsqlConnection(restrictedCsb.ConnectionString))
         {
             await direct.OpenAsync();
             await using var check = new NpgsqlCommand("""SELECT count(*) FROM andril_social."__EFMigrationsHistory_Social" """, direct);
@@ -264,7 +275,7 @@ public sealed class SocialQuestionnaireHttpPostgresTests
             Assert.Equal("42501", denied.SqlState);
         }
 
-        using var host = new Host(store);
+        using var host = new Host(store, connectionOverride: restrictedCsb.ConnectionString);
         using var client = Client(host);
         await JsonStatusAsync(await client.GetAsync(Active), HttpStatusCode.OK);
     }
@@ -347,7 +358,7 @@ public sealed class SocialQuestionnaireHttpPostgresTests
         return actor;
     }
 
-    private sealed class Host(SocialLifecycleDatabase store, bool enabled = true, PauseWrite? pause = null)
+    private sealed class Host(SocialLifecycleDatabase store, bool enabled = true, PauseWrite? pause = null, string? connectionOverride = null)
         : WebApplicationFactory<Program>
     {
         protected override IHost CreateHost(IHostBuilder builder)
@@ -356,7 +367,7 @@ public sealed class SocialQuestionnaireHttpPostgresTests
             {
                 ["SocialQuestionnaire:EnablePersistence"] = enabled.ToString(),
                 ["SocialQuestionnaire:RuntimeRole"] = store.Role,
-                ["ConnectionStrings:AndrilAccounts"] = store.Database.ConnectionString
+                ["ConnectionStrings:AndrilAccounts"] = connectionOverride ?? store.Database.ConnectionString
             };
             foreach (var (name, version) in new[] { ("Terms", Terms), ("Privacy", Privacy), ("CommunityGuidelines", "fixture-community-v1") })
             {
