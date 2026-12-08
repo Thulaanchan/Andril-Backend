@@ -275,8 +275,9 @@ public sealed class SocialQuestionnaireHttpPostgresTests
             Assert.Equal("42501", denied.SqlState);
         }
 
+        var owner = await SeedAsync(store);
         using var host = new Host(store, connectionOverride: restrictedCsb.ConnectionString);
-        using var client = Client(host);
+        using var client = Client(host, owner);
         await JsonStatusAsync(await client.GetAsync(Active), HttpStatusCode.OK);
     }
 
