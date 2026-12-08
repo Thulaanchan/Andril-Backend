@@ -6,6 +6,7 @@ using System.Security.Claims;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using Andril.API.Authentication;
+using Andril.Common.Accounts.Profiles;
 using Andril.Persistence.DbContexts;
 using Andril.Social.Personality;
 using Microsoft.AspNetCore.Authentication;
@@ -250,8 +251,7 @@ public sealed class SocialQuestionnaireHttpPostgresTests
             var qPass = restrictedPass.Replace("'", "''", StringComparison.Ordinal);
             var qRole = ids.QuoteIdentifier(store.Role);
             await using var cmd = new NpgsqlCommand($"""
-                -- Host has no AndrilAccountsGrantIssuer in this Social-only test, so qLogin needs BYPASSRLS for andril_identity while andril_social stays revoked.
-                CREATE ROLE {qLogin} LOGIN PASSWORD '{qPass}' NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT BYPASSRLS;
+                CREATE ROLE {qLogin} LOGIN PASSWORD '{qPass}' NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS;
                 GRANT {qRole} TO {qLogin} WITH INHERIT FALSE, SET TRUE;
                 GRANT USAGE ON SCHEMA andril_identity TO {qLogin};
                 GRANT SELECT ON ALL TABLES IN SCHEMA andril_identity TO {qLogin};
@@ -279,7 +279,7 @@ public sealed class SocialQuestionnaireHttpPostgresTests
         }
 
         var owner = await SeedAsync(store);
-        using var host = new Host(store, connectionOverride: restrictedCsb.ConnectionString);
+        using var host = new Host(store, connectionOverride: restrictedCsb.ConnectionString, profileOverride: owner);
         using var client = Client(host, owner);
         await JsonStatusAsync(await client.GetAsync(Active), HttpStatusCode.OK);
     }
@@ -362,7 +362,12 @@ public sealed class SocialQuestionnaireHttpPostgresTests
         return actor;
     }
 
-    private sealed class Host(SocialLifecycleDatabase store, bool enabled = true, PauseWrite? pause = null, string? connectionOverride = null)
+    private sealed class Host(
+        SocialLifecycleDatabase store,
+        bool enabled = true,
+        PauseWrite? pause = null,
+        string? connectionOverride = null,
+        SocialLifecycleDatabase.Actor? profileOverride = null)
         : WebApplicationFactory<Program>
     {
         protected override IHost CreateHost(IHostBuilder builder)
@@ -397,9 +402,22 @@ public sealed class SocialQuestionnaireHttpPostgresTests
                 services.RemoveAll<ISupabaseUserVerifier>();
                 services.AddSingleton<ISupabaseUserVerifier, FixtureConfirmation>();
                 services.AddSingleton<IStartupFilter, Loopback>();
+                if (profileOverride is not null)
+                {
+                    services.RemoveAll<IPrivateProfileService>();
+                    services.AddSingleton<IPrivateProfileService>(new FixtureProfileService(profileOverride));
+                }
                 if (pause is not null) services.ConfigureDbContext<SocialDbContext>(options => options.AddInterceptors(pause));
             });
         }
+    }
+
+    private sealed class FixtureProfileService(SocialLifecycleDatabase.Actor owner) : IPrivateProfileService
+    {
+        private readonly PrivateProfileDto _dto = new(owner.Profile, "social", DateTimeOffset.UtcNow);
+        public Task<PrivateProfileDto> GetAsync(string module, CancellationToken cancellationToken = default) => Task.FromResult(_dto);
+        public Task<PrivateProfileDto> CreateAsync(string module, CancellationToken cancellationToken = default) => Task.FromResult(_dto);
+        public Task<T> WithAuthorizedProfileAsync<T>(string module, Func<PrivateProfileDto, Task<T>> action, CancellationToken cancellationToken) => action(_dto);
     }
 
     internal sealed class FixtureAuthentication(IOptionsMonitor<AuthenticationSchemeOptions> options, ILoggerFactory logger, UrlEncoder encoder)
