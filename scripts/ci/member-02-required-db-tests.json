@@ -907,6 +907,7 @@
     "Andril.IntegrationTests.Database.SocialMatchingHttpPostgresTests.DiscoveryUsesOnlyConsentedDistanceAndWithdrawalSuppressesTheCard",
     "Andril.IntegrationTests.Database.SocialMatchingHttpPostgresTests.IdentityPeerStandingAndModerationGrantsAreRequired",
     "Andril.IntegrationTests.Database.SocialMatchingHttpPostgresTests.MutualConnectionsExposeOnlyCommittedScopedMatchesAndSuppressRevocation",
+    "Andril.IntegrationTests.Database.SocialMatchingHttpPostgresTests.OwnerReadbackAndAtomicLanguageUpdatePreserveUnrelatedPreferences",
     "Andril.IntegrationTests.Database.SocialMatchingHttpPostgresTests.PersonalityConfirmationRequiresCurrentCompletedQuestionnaireAndKeepsChoicesPrivate",
     "Andril.IntegrationTests.Database.SocialMatchingHttpPostgresTests.PublishedM5OpenApiMatchesTheEnabledRuntimeAndKeepsUnavailableOperationsUnmapped",
     "Andril.IntegrationTests.Database.SocialMatchingHttpPostgresTests.RealDatabaseOutageReturnsSafeServiceUnavailable",
