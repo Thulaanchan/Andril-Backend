@@ -160,6 +160,7 @@
   "offlineOnlySkips": [
     "Andril.IntegrationTests.Communication.Calls.LiveKitSandboxTests.D12ActualSandboxRoomTokensInspectionAndCleanup",
     "Andril.IntegrationTests.Database.AdminGrantFoundationPostgresTests.GrantReadEnforcesModuleRevocationAccountStateAndAuditImmutability",
+    "Andril.IntegrationTests.Database.ChatAttachmentsPostgresTests.AttachmentMigrations_InstallRestrictedOperationsAndRollbackReapplyCleanly",
     "Andril.IntegrationTests.Database.ControlledLearningAiHttpPostgresTests.MissingTransportGuaranteeNeverDispatchesOrPersistsAssistantMessage",
     "Andril.IntegrationTests.Database.ControlledLearningAiHttpPostgresTests.NoticeReadAcknowledgeRevokeAndStalePolicyUseRestrictedDurableRepository",
     "Andril.IntegrationTests.Database.ControlledLearningAiHttpPostgresTests.SubmissionUsesAtomicResultBoundaryWithoutReleasingProviderTextOrReplayingDuplicate",
@@ -944,6 +945,7 @@
     "Andril.IntegrationTests.Database.LearningPeerActivitiesRuntimePostgresTests.IndependentConnectionsRejectReverseDuplicatesAndTerminalConnectionsPermitNewIntent",
     "Andril.IntegrationTests.Database.LearningPeerActivitiesRuntimePostgresTests.IndependentBlockWriterWaitsForCommitAndThenPreventsFurtherAccess",
     "Andril.IntegrationTests.Database.LearningPeerActivitiesRuntimePostgresTests.CancellationRollbackAndTargetDeactivationPreserveCommittedRecords",
+    "Andril.IntegrationTests.Database.LearningPeerActivitiesRuntimePostgresTests.CommunicationAccessRequiresAcceptedUnblockedConnectionAndResolvesOnlyTheOtherProfile",
     "Andril.IntegrationTests.Database.LearningPeerActivitiesRuntimePostgresTests.MigrationMatchesModelAndRestrictedRoleCannotReadIdentityOrAuthorityScopes",
     "Andril.IntegrationTests.Database.LearningPeerActivitiesRuntimePostgresTests.OptInHttpRequiresConfirmedOwnerAndPreservesRoleSpecificTransitions",
     "Andril.IntegrationTests.Database.LearningPublicationsPostgresTests.DiscoveryNeedsExplicitDisclosureAndCurrentSharedProfilePrivacy",

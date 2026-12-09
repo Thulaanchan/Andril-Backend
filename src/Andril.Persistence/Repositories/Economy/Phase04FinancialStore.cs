@@ -52,8 +52,17 @@ internal sealed partial class Phase04FinancialStore(EconomyDbContext db,
             await sql.LockAccounts([p.SenderAccount, p.RecipientAccount], ct);
             await authority.RequireCurrentAsync(sql.Connection, sql.Transaction, ct);
             var hash = Intent(request);
-            var existing = await sql.Read("SELECT id,module,kind,coins,created_at,intent FROM andril_economy.coin_settlements WHERE sender_account=@p0 AND kind=@p1 AND request_key=@p2",
-                r => (Receipt: new SettlementReceipt(r.GetGuid(0), r.GetString(1), Enum.Parse<SettlementKind>(r.GetString(2)), r.GetInt64(3), r.GetFieldValue<DateTimeOffset>(4)), Hash: r.GetString(5)), ct, p.SenderAccount, request.Kind.ToString(), request.RequestKey);
+            var existing = await sql.Read("""
+                SELECT s.id,s.module,s.kind,s.coins,s.created_at,s.intent,d.state
+                FROM andril_economy.coin_settlements s
+                LEFT JOIN andril_economy.gift_delivery_outbox d ON d.settlement_id = s.id
+                WHERE s.sender_account=@p0 AND s.kind=@p1 AND s.request_key=@p2
+                """,
+                r => (Receipt: new SettlementReceipt(r.GetGuid(0), r.GetString(1), Enum.Parse<SettlementKind>(r.GetString(2)),
+                    r.GetInt64(3), r.GetFieldValue<DateTimeOffset>(4), r.IsDBNull(6)
+                        ? (request.Kind == SettlementKind.Gift ? GiftDeliveryState.ReconciliationRequired : null)
+                        : ParseGiftDeliveryState(r.GetString(6))), Hash: r.GetString(5)),
+                ct, p.SenderAccount, request.Kind.ToString(), request.RequestKey);
             if (existing.Count > 0) { if (existing[0].Hash != hash) throw new FinancialContractException("idempotency_conflict"); return existing[0].Receipt; }
             var now = clock.GetUtcNow(); var id = Guid.NewGuid();
             var wallet = new PostgresCoinWalletRepository(db);
@@ -75,8 +84,16 @@ internal sealed partial class Phase04FinancialStore(EconomyDbContext db,
             await sql.Execute("INSERT INTO andril_economy.coin_settlements(id,sender_account,recipient_account,sender_profile,recipient_profile,module,kind,product,coins,request_key,intent,created_at) VALUES(@p0,@p1,@p2,@p3,@p4,@p5,@p6,@p7,@p8,@p9,@p10,@p11)", ct,
                 id, p.SenderAccount, p.RecipientAccount, p.SenderProfile, p.RecipientProfile, request.Module, request.Kind.ToString(), request.Product, p.Coins, request.RequestKey, hash, now);
             if (request.Kind == SettlementKind.Gift)
+            {
                 await sql.Execute("INSERT INTO andril_economy.gift_transactions(id,sender_account_id,recipient_account_id,gift_id,coin_cost,module,message,idempotency_key,created_at_utc) VALUES(@p0,@p1,@p2,@p3,@p4,@p5,NULL,@p6,@p7)", ct, id, p.SenderAccount, p.RecipientAccount, request.Product, p.Coins, request.Module, "p4_gift_" + request.RequestKey.ToString("N"), now);
-            return new SettlementReceipt(id, request.Module, request.Kind, p.Coins, now);
+                await sql.Execute("""
+                    INSERT INTO andril_economy.gift_delivery_outbox(
+                        settlement_id,sender_account_id,recipient_account_id,recipient_profile_id,module,gift_id,state,attempt_count,created_at_utc,updated_at_utc)
+                    VALUES(@p0,@p1,@p2,@p3,@p4,@p5,'pending',0,@p6,@p6)
+                    """, ct, id, p.SenderAccount, p.RecipientAccount, p.RecipientProfile, request.Module, request.Product, now);
+            }
+            return new SettlementReceipt(id, request.Module, request.Kind, p.Coins, now,
+                request.Kind == SettlementKind.Gift ? GiftDeliveryState.Pending : null);
         }, token);
     }
     internal Task<IReadOnlyList<ModuleFinancialHistory>> ReadModuleHistoryAsync(Guid account, string module, int limit = 20, int offset = 0, CancellationToken token = default)
@@ -85,12 +102,31 @@ internal sealed partial class Phase04FinancialStore(EconomyDbContext db,
         return Run<IReadOnlyList<ModuleFinancialHistory>>([account], async ct =>
         {
             await authority.RequirePurchaseAsync(account, false, sql.Connection, sql.Transaction, ct);
-            return await sql.Read("SELECT id,kind,coins,sender_account=@p0,sender_profile,recipient_profile,created_at FROM andril_economy.coin_settlements WHERE (sender_account=@p0 OR recipient_account=@p0) AND module=@p1 ORDER BY created_at DESC,id DESC LIMIT @p2 OFFSET @p3",
-                r => new ModuleFinancialHistory(r.GetGuid(0), module, r.GetString(1), r.GetInt64(2), r.GetBoolean(3), r.GetGuid(4), r.GetGuid(5), r.GetFieldValue<DateTimeOffset>(6)), ct, account, module, limit, offset);
+            return await sql.Read("""
+                SELECT s.id,s.kind,s.coins,s.sender_account=@p0,s.sender_profile,s.recipient_profile,s.created_at,d.state
+                FROM andril_economy.coin_settlements s
+                LEFT JOIN andril_economy.gift_delivery_outbox d ON d.settlement_id = s.id
+                WHERE (s.sender_account=@p0 OR s.recipient_account=@p0) AND s.module=@p1
+                ORDER BY s.created_at DESC,s.id DESC LIMIT @p2 OFFSET @p3
+                """,
+                r => new ModuleFinancialHistory(r.GetGuid(0), module, r.GetString(1), r.GetInt64(2), r.GetBoolean(3),
+                    r.GetGuid(4), r.GetGuid(5), r.GetFieldValue<DateTimeOffset>(6), r.IsDBNull(7)
+                        ? (r.GetString(1) == "Gift" ? "reconciliation_required" : null) : r.GetString(7)),
+                ct, account, module, limit, offset);
         }, token);
     }
     private Task Reconcile(Guid account, Guid reference, string reason, CancellationToken token)
         => sql.Execute("INSERT INTO andril_economy.financial_reconciliation(id,account_id,reference,reason,created_at) VALUES(@p0,@p1,@p2,@p3,@p4) ON CONFLICT(account_id,reference,reason) DO NOTHING", token, Guid.NewGuid(), account, reference, reason, clock.GetUtcNow());
+
+    private static GiftDeliveryState ParseGiftDeliveryState(string state) => state switch
+    {
+        "pending" => GiftDeliveryState.Pending,
+        "delivering" => GiftDeliveryState.Delivering,
+        "delivered" => GiftDeliveryState.Delivered,
+        "retryable_failure" => GiftDeliveryState.RetryableFailure,
+        "reconciliation_required" => GiftDeliveryState.ReconciliationRequired,
+        _ => GiftDeliveryState.ReconciliationRequired
+    };
 
     internal Task<IReadOnlyList<FinancialReconciliationEntry>> ReadReconciliationAsync(Guid account, int limit = 20, int offset = 0, CancellationToken token = default)
     {
@@ -108,4 +144,4 @@ internal sealed partial class Phase04FinancialStore(EconomyDbContext db,
 }
 internal sealed record FinancialReconciliationEntry(Guid Id, Guid ReferenceId, string Reason, DateTimeOffset CreatedAt);
 internal sealed record ModuleFinancialHistory(Guid Id, string Module, string Kind, long Coins, bool Sent,
-    Guid SenderProfile, Guid RecipientProfile, DateTimeOffset At);
+    Guid SenderProfile, Guid RecipientProfile, DateTimeOffset At, string? DeliveryState);

@@ -20,7 +20,8 @@ public sealed record StoredMessagingMessage(
     ChatModule Module,
     Guid SenderProfileId,
     string Text,
-    DateTimeOffset CreatedAtUtc);
+    DateTimeOffset CreatedAtUtc,
+    string? MoodTone = null);
 
 public sealed record StoredMessageReceipt(
     Guid ReaderProfileId,
@@ -236,10 +237,11 @@ public sealed partial class PostgresMessagingStore(
         Guid messageId,
         string text,
         string? moodTone = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        IReadOnlySet<string>? approvedSocialMoodTones = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        ChatTextMessageDraft.Create(module, conversationId, text, moodTone);
+        ChatTextMessageDraft.Create(module, conversationId, text, moodTone, approvedSocialMoodTones);
 
         var moduleKey = ToModuleKey(module)
             ?? throw new ArgumentOutOfRangeException(nameof(module), "Unsupported Chat module.");
@@ -247,8 +249,17 @@ public sealed partial class PostgresMessagingStore(
             return null;
 
         await using var lease = await BeginGrantAsync(new("append", subjectId, moduleKey,
-            senderProfileId, conversationId, messageId), cancellationToken);
+            senderProfileId, conversationId, messageId, moodTone), cancellationToken);
         if (lease is null) return null;
+
+        if (moodTone is not null)
+        {
+            var moodToneAllowed = await db.Database.SqlQuery<bool>($"""
+                SELECT andril_chat.social_mood_tone_allowed(
+                    {moduleKey}, {conversationId}, {senderProfileId}, {messageId}, {moodTone}) AS "Value"
+                """).SingleAsync(cancellationToken);
+            if (!moodToneAllowed) return null;
+        }
 
         var createdAtUtc = _clock.GetUtcNow();
         var persisted = await db.Database.SqlQuery<bool>($"""
@@ -270,6 +281,7 @@ public sealed partial class PostgresMessagingStore(
             SELECT message_id AS "MessageId",
                 sender_module_profile_id AS "SenderProfileId",
                 text AS "Text",
+                mood_tone AS "MoodTone",
                 created_at_utc AS "CreatedAtUtc"
             FROM andril_chat.read_message(
                 {subjectId},
@@ -289,7 +301,8 @@ public sealed partial class PostgresMessagingStore(
                 module,
                 canonical.SenderProfileId,
                 canonical.Text,
-                canonical.CreatedAtUtc);
+                canonical.CreatedAtUtc,
+                canonical.MoodTone);
     }
 
     public Task<IReadOnlyList<StoredMessagingMessage>> ReadMessagesAsync(
@@ -332,6 +345,7 @@ public sealed partial class PostgresMessagingStore(
                 SELECT message_id AS "MessageId",
                     sender_module_profile_id AS "SenderProfileId",
                     text AS "Text",
+                    mood_tone AS "MoodTone",
                     created_at_utc AS "CreatedAtUtc"
                 FROM andril_chat.read_messages(
                     {subjectId},
@@ -348,6 +362,7 @@ public sealed partial class PostgresMessagingStore(
                 SELECT message_id AS "MessageId",
                     sender_module_profile_id AS "SenderProfileId",
                     text AS "Text",
+                    mood_tone AS "MoodTone",
                     created_at_utc AS "CreatedAtUtc"
                 FROM andril_chat.read_messages_before(
                     {subjectId},
@@ -368,7 +383,8 @@ public sealed partial class PostgresMessagingStore(
                 module,
                 r.SenderProfileId,
                 r.Text,
-                r.CreatedAtUtc))
+                r.CreatedAtUtc,
+                r.MoodTone))
             .ToArray();
     }
 
@@ -637,6 +653,7 @@ public sealed partial class PostgresMessagingStore(
         Guid MessageId,
         Guid SenderProfileId,
         string Text,
+        string? MoodTone,
         DateTimeOffset CreatedAtUtc);
 
     private sealed record CallSessionRow(

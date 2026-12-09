@@ -65,7 +65,23 @@ GRANT EXECUTE ON FUNCTION
     andril_chat.list_incoming_call_candidates(uuid,text,uuid,timestamptz,uuid,integer),
     andril_chat.read_incoming_call(uuid,text,uuid,uuid),
     andril_chat.transition_call_session(uuid,bigint,varchar,timestamptz),
-    andril_chat.record_call_webhook_event(varchar,varchar,varchar,varchar,timestamptz)
+    andril_chat.record_call_webhook_event(varchar,varchar,varchar,varchar,timestamptz),
+    andril_chat.social_mood_tone_allowed(text,uuid,uuid,uuid,text),
+    andril_chat.create_live_stream_session(uuid,uuid,varchar,uuid,uuid,varchar,uuid,text,integer,timestamptz,timestamptz),
+    andril_chat.read_live_stream_session(uuid,varchar,uuid,uuid,uuid),
+    andril_chat.join_live_stream(uuid,varchar,uuid,uuid,uuid,timestamptz),
+    andril_chat.leave_live_stream(uuid,varchar,uuid,uuid,uuid,timestamptz),
+    andril_chat.transition_live_stream(uuid,varchar,uuid,uuid,uuid,bigint,varchar,timestamptz),
+    andril_chat.initiate_chat_attachment(uuid,varchar,uuid,uuid,uuid,uuid,text,varchar,varchar,varchar,timestamptz,timestamptz),
+    andril_chat.mark_chat_attachment_quarantined(uuid,varchar,uuid,uuid,uuid,timestamptz),
+    andril_chat.complete_chat_attachment(uuid,varchar,uuid,uuid,uuid,varchar,bigint,text,varchar,timestamptz,timestamptz),
+    andril_chat.read_chat_attachment(uuid,varchar,uuid,uuid,uuid),
+    andril_chat.associate_chat_attachment(uuid,varchar,uuid,uuid,uuid,uuid,timestamptz),
+    andril_chat.record_live_stream_webhook_event(varchar,varchar,varchar,varchar,varchar,timestamptz),
+    andril_chat.claim_due_live_stream_cleanup(integer,timestamptz),
+    andril_chat.complete_live_stream_cleanup(uuid,boolean,timestamptz),
+    andril_chat.claim_due_chat_attachment_cleanup(integer,timestamptz),
+    andril_chat.complete_chat_attachment_cleanup(uuid,boolean,timestamptz)
     TO andril_chat_runtime;
 
 RESET ROLE;

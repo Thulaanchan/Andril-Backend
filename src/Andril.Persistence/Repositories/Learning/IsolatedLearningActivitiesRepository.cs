@@ -15,7 +15,7 @@ namespace Andril.Persistence.Repositories.Learning;
 /// operation/target/Circle/offer authority is explicitly required, never fabricated.
 /// Production multi-party authority and schema/permission review remain separate gates.
 /// </summary>
-public sealed class IsolatedLearningActivitiesRepository : ILearningActivitiesRepository
+public sealed class IsolatedLearningActivitiesRepository : ILearningActivitiesRepository, ILearningConnectionAccessReader
 {
     private readonly ILearningDocumentBoundary boundary;
     private readonly Func<NpgsqlConnection,DbContext> open = connection => new IsolatedLearningActivitiesDbContext(
@@ -68,6 +68,49 @@ public sealed class IsolatedLearningActivitiesRepository : ILearningActivitiesRe
             if (!state.Members.Contains(actor) || !SameMembers(state.Members, permission.Participants)) return new(LearningActivityOutcome.Denied);
             return new(LearningActivityOutcome.Available, state.Project(new(row.Generation, row.Version)));
         }, cancellationToken);
+
+    public async Task<Guid?> ResolveAcceptedPeerProfileAsync(Guid connectionId, Guid actorProfileId,
+        CancellationToken cancellationToken = default)
+    {
+        if (connectionId == Guid.Empty || actorProfileId == Guid.Empty)
+            return null;
+
+        Guid? peerProfileId = null;
+        var leases = new List<ReadLease>();
+        var result = await Run(LearningActivityKind.Connection, LearningActivityAction.Read, connectionId, null, false,
+            async (db, actor, permission, ct) =>
+            {
+                if (actor.ProfileId != actorProfileId)
+                    return new(LearningActivityOutcome.Denied);
+
+                var row = await db.Set<LearningActivityRow>().AsNoTracking()
+                    .SingleOrDefaultAsync(x => x.Id == connectionId && x.Kind == LearningActivityKind.Connection, ct);
+                if (row is null)
+                    return new(LearningActivityOutcome.NotFound);
+
+                var state = ReadState(row);
+                if (state.Kind != LearningActivityKind.Connection || state.Id != connectionId ||
+                    state.Members.Length != 2 || !state.Members.Contains(actor) ||
+                    permission.Participants.Count != 2 || !SameMembers(state.Members, permission.Participants))
+                    return new(LearningActivityOutcome.Denied);
+
+                var projected = Domain(() => state.Project(new(row.Generation, row.Version)));
+                if (!string.Equals(row.Status, projected.Status, StringComparison.Ordinal))
+                    return new(LearningActivityOutcome.Unavailable);
+                if (!string.Equals(projected.Status, "Accepted", StringComparison.Ordinal))
+                    return new(LearningActivityOutcome.Denied);
+
+                var peer = permission.Participants.SingleOrDefault(member => member != actor);
+                if (peer is null || peer.ProfileId == actorProfileId || peer.AccountId == actor.AccountId)
+                    return new(LearningActivityOutcome.Denied);
+
+                peerProfileId = peer.ProfileId;
+                leases.Add(new(connectionId, state.Members.ToArray()));
+                return new(LearningActivityOutcome.Available);
+            }, cancellationToken, leases);
+
+        return result.Outcome == LearningActivityOutcome.Available ? peerProfileId : null;
+    }
 
     public Task<LearningActivityResult> ChangeAsync(LearningActivityKind kind, Guid id, ChangeLearningActivityRequest request, CancellationToken cancellationToken = default)
     {

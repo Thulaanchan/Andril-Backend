@@ -55,7 +55,8 @@ internal static class Phase04FinancialApi
                 (HttpContext h, string module, Phase04SettlementRequest request) => Run(h, async (account, subject, store) =>
                 {
                     var receipt = await store.SettleAsync(new(subject, request.RecipientProfile, module, kind, request.Product ?? "", request.Amount, request.RequestKey), h.RequestAborted);
-                    return new FinancialSettlementResponse(receipt.Id, receipt.Module, receipt.Kind.ToString(), receipt.Coins, receipt.AcceptedAt);
+                    return new FinancialSettlementResponse(receipt.Id, receipt.Module, receipt.Kind.ToString(), receipt.Coins,
+                        receipt.AcceptedAt, receipt.DeliveryState?.ToString().ToLowerInvariant());
                 })).Produces<FinancialSettlementResponse>();
         }
         group.MapGet("/modules/{module}/transactions", (HttpContext h, string module, int? limit, int? offset) => Run(h, async (account, subject, store) =>
@@ -130,5 +131,6 @@ internal sealed record Phase04EvidenceRequest(string Evidence);
 internal sealed record Phase04UpgradeRequest(string FullPlan);
 
 // Named projections preserve the existing JSON shape and make the opt-in contract describable.
-internal sealed record FinancialSettlementResponse(Guid Id, string Module, string Kind, long Coins, DateTimeOffset AcceptedAt);
+internal sealed record FinancialSettlementResponse(Guid Id, string Module, string Kind, long Coins,
+    DateTimeOffset AcceptedAt, string? DeliveryState = null);
 internal sealed record FinancialRenewalResponse(bool RenewalCancelled);
