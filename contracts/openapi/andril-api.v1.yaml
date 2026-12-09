@@ -2453,6 +2453,7 @@ paths:
     get:
       summary: List module-scoped moderation case metadata after confirmed identity, reviewer MFA, and active reviewer grant checks
       operationId: moderationCaseList
+      description: Returns only metadata authorized for the requested module. The response never includes case evidence, private profile data, or reviewer grant details. An empty authorized queue returns 200 with cases as an empty array.
       parameters:
         - name: moduleScope
           in: query
@@ -2471,12 +2472,45 @@ paths:
       responses:
         '200':
           description: Bounded case summaries for the authorized module, including an empty list.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [cases]
+                properties:
+                  cases:
+                    type: array
+                    maxItems: 50
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [caseId, sourceReportId, moduleScope, state, caseRevision, assignmentRevision, evidenceRevision, assignedReviewerAccountId, decisionKind, decidedAtUtc]
+                      properties:
+                        caseId: { type: string, format: uuid }
+                        sourceReportId: { type: string, format: uuid }
+                        moduleScope: { type: string, enum: [learning, hobbies, social] }
+                        state: { type: string, enum: [Open, Assigned, Decided, Closed] }
+                        caseRevision: { type: integer, format: int64, minimum: 1 }
+                        assignmentRevision: { type: integer, format: int64, minimum: 1 }
+                        evidenceRevision: { type: integer, format: int64, minimum: 1 }
+                        assignedReviewerAccountId: { type: string, format: uuid, nullable: true }
+                        decisionKind: { type: string, nullable: true }
+                        decidedAtUtc: { type: string, format: date-time, nullable: true }
         '400':
           description: Invalid module scope or result limit.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [error]
+                properties:
+                  error: { type: string, enum: [invalid_moderation_queue_request] }
         '401':
           description: Missing or unconfirmed identity.
         '403':
-          description: Missing reviewer MFA or active module-scoped metadata grant.
+          description: Missing reviewer MFA, active module-scoped metadata grant, or per-case authorization.
         '503':
           description: Moderation runtime unavailable.
     post:
