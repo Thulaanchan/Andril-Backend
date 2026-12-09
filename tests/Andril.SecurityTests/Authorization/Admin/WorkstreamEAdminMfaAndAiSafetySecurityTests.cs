@@ -208,6 +208,13 @@ public sealed class WorkstreamEAdminMfaAndAiSafetySecurityTests
         var notFound = await client.GetAsync($"/api/v1/admin/ai-safety/flags/{missingFlagId:D}?moduleScope=social");
         Assert.Equal(HttpStatusCode.NotFound, notFound.StatusCode);
 
+        // Missing expectedRevision must fail before reaching the legacy decision path.
+        var missingRevision = await client.PostAsJsonAsync(
+            $"/api/v1/admin/ai-safety/flags/{flagId:D}/decisions",
+            new { moduleScope = "social", decisionId = Guid.NewGuid(), outcome = "Cleared" });
+        Assert.Equal(HttpStatusCode.BadRequest, missingRevision.StatusCode);
+        Assert.Equal(0, store.AuditCount);
+
         // 3. Stale expectedRevision -> 409 Conflict
         var staleDecisionId = Guid.NewGuid();
         var staleResp = await client.PostAsJsonAsync(
