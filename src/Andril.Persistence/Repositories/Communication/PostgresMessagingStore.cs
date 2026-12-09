@@ -45,7 +45,7 @@ public sealed record StoredCallSession(
 /// participant isolation, MoodTone fail-closed policy (including DB constraint), group chat sync,
 /// delivery/read receipts, cursor pagination, and durable call session / webhook replay state.
 /// </summary>
-public sealed class PostgresMessagingStore(
+public sealed partial class PostgresMessagingStore(
     MessagingStoreDbContext db,
     TimeProvider? clock = null,
     IChatOperationGrantIssuer? grantIssuer = null)

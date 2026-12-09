@@ -108,7 +108,7 @@ internal sealed class PostgresChatOperationGrantIssuer(
             return null;
 
         ChatAuthorizedActor? actor;
-        if (scope.Operation is "list" or "read_call")
+        if (scope.Operation == "list" || (scope.Operation == "read_call" && scope.ConversationId is null))
         {
             actor = await authorizer.AuthorizeModuleAsync(module, cancellationToken);
         }
@@ -134,8 +134,12 @@ internal sealed class PostgresChatOperationGrantIssuer(
                 scope.ConversationId is not null && scope.ResourceId is { } resource
                 && resource != Guid.Empty,
             "read" => scope.ConversationId is not null,
-            "read_call" => scope.ConversationId is null && scope.ResourceId is { } call
-                && call != Guid.Empty,
+            "read_call" => scope.ResourceId is { } call && call != Guid.Empty
+                && (scope.ConversationId is null
+                    ? scope.ResourceText is null && scope.ResourceAux is null
+                    : scope.ResourceText == "incoming"
+                        && actor.DirectPeerProfileId is { } peer && peer != Guid.Empty
+                        && scope.ResourceAux == peer.ToString("D")),
             "transition_call" => scope.ConversationId is not null
                 && scope.ResourceId is { } call && call != Guid.Empty
                 && scope.ResourceText is "ringing" or "accepted" or "connecting"

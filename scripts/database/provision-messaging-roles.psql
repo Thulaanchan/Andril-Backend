@@ -62,6 +62,8 @@ GRANT EXECUTE ON FUNCTION
     andril_chat.read_message_receipts(uuid,varchar,uuid,uuid,uuid),
     andril_chat.create_call_session(uuid,varchar,uuid,varchar,varchar,uuid,uuid,uuid,timestamptz),
     andril_chat.read_call_session(uuid,varchar,uuid,uuid),
+    andril_chat.list_incoming_call_candidates(uuid,text,uuid,timestamptz,uuid,integer),
+    andril_chat.read_incoming_call(uuid,text,uuid,uuid),
     andril_chat.transition_call_session(uuid,bigint,varchar,timestamptz),
     andril_chat.record_call_webhook_event(varchar,varchar,varchar,varchar,timestamptz)
     TO andril_chat_runtime;
