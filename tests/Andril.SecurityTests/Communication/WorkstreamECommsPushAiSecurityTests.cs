@@ -1,6 +1,9 @@
 using System.ComponentModel.DataAnnotations;
+using System.IdentityModel.Tokens.Jwt;
 using System.Net;
 using System.Security.Claims;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Encodings.Web;
 using Andril.AI.DTOs;
 using Andril.AI.Interfaces;
@@ -24,6 +27,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using Microsoft.IdentityModel.Tokens;
 using Xunit;
 
 namespace Andril.SecurityTests.Communication;
@@ -271,6 +275,63 @@ public sealed class WorkstreamECommsPushAiSecurityTests
         var body = System.Text.Encoding.UTF8.GetBytes("{\"id\":\"evt_1\",\"event\":\"room_started\",\"room\":{\"name\":\"room-1\"}}");
         Assert.Null(client.VerifyWebhook(body, null));
         Assert.Null(client.VerifyWebhook(body, "Bearer invalid.jwt.token"));
+    }
+
+    [Theory]
+    [InlineData("valid")]
+    [InlineData("missing_exp")]
+    [InlineData("expired")]
+    [InlineData("wrong_algorithm")]
+    [InlineData("wrong_issuer")]
+    [InlineData("missing_hash")]
+    [InlineData("wrong_hash")]
+    [InlineData("invalid_body_shape")]
+    public void LiveKitWebhookRequiresHs256IssuerAndFiniteLifetime(string variant)
+    {
+        const string apiKey = "test-livekit-key";
+        const string secret = "SYNTHETIC_LIVEKIT_SECRET_AT_LEAST_32_BYTES_LONG_0123456789";
+        var config = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["Communication:LiveKit:Enabled"] = "true",
+                ["Communication:LiveKit:ApiEndpoint"] = "https://rtc.andril.example/",
+                ["Communication:LiveKit:RtcEndpoint"] = "wss://rtc.andril.example/",
+                ["Communication:LiveKit:ApiKey"] = apiKey,
+                ["Communication:LiveKit:ApiSecret"] = secret
+            })
+            .Build();
+        var services = new ServiceCollection();
+        LiveKitCallingClient.AddHttpClient(services, config);
+        using var sp = services.BuildServiceProvider();
+        var client = new LiveKitCallingClient(sp.GetRequiredService<IHttpClientFactory>(), config);
+        var body = Encoding.UTF8.GetBytes(variant == "invalid_body_shape"
+            ? "[]"
+            : "{\"id\":\"evt_1\",\"event\":\"room_started\",\"room\":{\"name\":\"room-1\"}}");
+        var now = DateTime.UtcNow;
+        var claims = new List<Claim>();
+        if (variant != "missing_hash")
+        {
+            var digest = variant == "wrong_hash" ? new byte[32] : SHA256.HashData(body);
+            claims.Add(new Claim("sha256", Convert.ToBase64String(digest)));
+        }
+
+        var credentials = new SigningCredentials(
+            new SymmetricSecurityKey(Encoding.UTF8.GetBytes(secret)),
+            variant == "wrong_algorithm" ? SecurityAlgorithms.HmacSha384 : SecurityAlgorithms.HmacSha256);
+        var jwt = new JwtSecurityToken(
+            issuer: variant == "wrong_issuer" ? "foreign-issuer" : apiKey,
+            claims: claims,
+            notBefore: variant == "expired" ? now.AddMinutes(-2) : now.AddSeconds(-1),
+            expires: variant == "missing_exp" ? null : variant == "expired" ? now.AddMinutes(-1) : now.AddMinutes(1),
+            signingCredentials: credentials);
+        var verified = client.VerifyWebhook(body, "Bearer " + new JwtSecurityTokenHandler().WriteToken(jwt));
+
+        Assert.Equal(variant == "valid", verified is not null);
+        if (verified is not null)
+        {
+            Assert.Equal("evt_1", verified.EventId);
+            Assert.Equal("room-1", verified.RoomName);
+        }
     }
 
     private sealed class AllowAllAiPrivacyGate : IAiPrivacyNoticeGate
