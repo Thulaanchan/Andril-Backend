@@ -8,6 +8,7 @@ using Andril.Persistence.Repositories.Moderation;
 using Andril.Shared.Authentication;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using System.Data.Common;
 
 namespace Andril.API.Extensions;
 
@@ -87,8 +88,18 @@ public static class ModerationCaseRuntimeExtensions
             if (account is null)
                 return Results.Forbid();
 
-            var records = await store.ListAuthorizedCasesAsync(
-                account.Id, moduleScope, limit ?? 25, cancellationToken);
+            IReadOnlyList<ModerationCaseRecord>? records;
+            try
+            {
+                records = await store.ListAuthorizedCasesAsync(
+                    account.Id, moduleScope, limit ?? 25, cancellationToken);
+            }
+            catch (Exception error) when (error is DbException or TimeoutException
+                or InvalidOperationException { InnerException: DbException or TimeoutException })
+            {
+                return Results.Problem(statusCode: StatusCodes.Status503ServiceUnavailable,
+                    title: "Moderation queue unavailable.");
+            }
             if (records is null ||
                 !await HasRequiredReviewerMfaAsync(httpContext.RequestServices, subject, cancellationToken) ||
                 !currentUser.IsAuthenticated || currentUser.UserId != subject ||
