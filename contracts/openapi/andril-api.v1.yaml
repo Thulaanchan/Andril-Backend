@@ -2358,6 +2358,30 @@ paths:
           description: Minimized pending flag summaries returned cleanly.
         '403':
           description: Missing MFA or reviewer authorization.
+  /api/v1/admin/ai-safety/flags/{flagId}:
+    get:
+      summary: Read minimized AI safety flag metadata and current revision for authorized human review
+      operationId: adminAiSafetyFlagGet
+      parameters:
+        - name: flagId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: moduleScope
+          in: query
+          required: true
+          schema:
+            type: string
+            enum: [learning, hobbies, social]
+      responses:
+        '200':
+          description: Minimized flag detail and current revision returned cleanly.
+        '403':
+          description: Missing MFA or reviewer authorization.
+        '404':
+          description: Flag not found in the requested module scope.
   /api/v1/admin/ai-safety/flags/{flagId}/decisions:
     post:
       summary: Record human reviewer decision on an AI safety flag

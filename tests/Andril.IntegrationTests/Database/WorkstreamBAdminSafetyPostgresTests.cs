@@ -77,6 +77,7 @@ public sealed class WorkstreamBAdminSafetyPostgresTests
                 GRANT EXECUTE ON FUNCTION andril_moderation.validate_ai_safety_flag(uuid, uuid, uuid, uuid, text) TO "{roleName}";
                 GRANT EXECUTE ON FUNCTION andril_moderation.route_ai_safety_flag(uuid, uuid, uuid, uuid, uuid, uuid, text, timestamptz) TO "{roleName}";
                 GRANT EXECUTE ON FUNCTION andril_moderation.decide_ai_safety_flag(uuid, uuid, text, uuid, text, timestamptz) TO "{roleName}";
+                GRANT EXECUTE ON FUNCTION andril_moderation.decide_ai_safety_flag_v2(uuid, uuid, text, uuid, text, bigint, timestamptz) TO "{roleName}";
 
                 -- Ensure active owner states for canonical standing & admin_permission_current checks:
                 INSERT INTO andril_identity.account_owner_states(account_id, state, revision, changed_at_utc)
@@ -187,15 +188,50 @@ public sealed class WorkstreamBAdminSafetyPostgresTests
         Assert.Equal(AiReviewAcknowledgementOutcome.Queued, routed1.Outcome);
         Assert.Equal(routed1.ReceiptId, routed2.ReceiptId);
 
+        // Verify exact lookup (AD15) with revision and cross-module / ordinary isolation:
+        var lookupUnauthorized = await gateway.GetFlagAsync(ordinaryAdmin.Account, flagId, "social");
+        Assert.Equal("ReviewerUnauthorized", lookupUnauthorized.Outcome);
+        var lookupCrossModule = await gateway.GetFlagAsync(humanReviewer.Account, flagId, "learning");
+        Assert.Equal("ReviewerUnauthorized", lookupCrossModule.Outcome);
+        var lookupOk = await gateway.GetFlagAsync(humanReviewer.Account, flagId, "social");
+        Assert.Equal("Found", lookupOk.Outcome);
+        Assert.Equal(1L, lookupOk.Flag!.Revision);
+
+        // Stale expectedRevision -> Conflict without mutation:
+        var stale = await gateway.RecordHumanDecisionAsync(flagId, humanReviewer.Account, "social", Guid.NewGuid(), "ContentRemoved", expectedRevision: 99);
+        Assert.Equal("Conflict", stale.Outcome);
+        Assert.Equal(1L, stale.Revision);
+
         // Ordinary admin with safety.ai.review CANNOT pass human-review gate; only granted M2 human reviewer can decide once:
-        var deniedOrdinary = await gateway.RecordHumanDecisionAsync(flagId, ordinaryAdmin.Account, "social", Guid.NewGuid(), "ContentRemoved");
+        var deniedOrdinary = await gateway.RecordHumanDecisionAsync(flagId, ordinaryAdmin.Account, "social", Guid.NewGuid(), "ContentRemoved", expectedRevision: 1);
         Assert.Equal("ReviewerUnauthorized", deniedOrdinary.Outcome);
 
-        var decided = await gateway.RecordHumanDecisionAsync(flagId, humanReviewer.Account, "social", Guid.NewGuid(), "ContentRemoved");
+        var decisionId = Guid.NewGuid();
+        var decided = await gateway.RecordHumanDecisionAsync(flagId, humanReviewer.Account, "social", decisionId, "ContentRemoved", expectedRevision: 1);
         Assert.Equal("Decided", decided.Outcome);
         Assert.Equal("ContentRemoved", decided.DecisionStatus);
+        Assert.Equal(2L, decided.Revision);
 
-        var replayConflict = await gateway.RecordHumanDecisionAsync(flagId, humanReviewer.Account, "social", Guid.NewGuid(), "Cleared");
+        // Idempotent replay with identical decisionId -> Decided without bumping revision or duplicating audit:
+        var replaySame = await gateway.RecordHumanDecisionAsync(flagId, humanReviewer.Account, "social", decisionId, "ContentRemoved", expectedRevision: 1);
+        Assert.Equal("Decided", replaySame.Outcome);
+        Assert.Equal(2L, replaySame.Revision);
+
+        // Different decisionId or status -> Conflict:
+        var replayConflict = await gateway.RecordHumanDecisionAsync(flagId, humanReviewer.Account, "social", Guid.NewGuid(), "Cleared", expectedRevision: 1);
         Assert.Equal("Conflict", replayConflict.Outcome);
+        Assert.Equal(2L, replayConflict.Revision);
+
+        // Verify durable audit row written atomically (super-user check):
+        await using (var ownerCheck = new NpgsqlConnection(store.Database.ConnectionString))
+        {
+            await ownerCheck.OpenAsync();
+            await using var auditCmd = new NpgsqlCommand(
+                "SELECT count(*) FROM andril_moderation.ai_safety_flag_audit WHERE flag_id = @f AND decision_id = @d AND previous_revision = 1 AND new_revision = 2",
+                ownerCheck);
+            auditCmd.Parameters.AddWithValue("f", flagId);
+            auditCmd.Parameters.AddWithValue("d", decisionId);
+            Assert.Equal(1L, (long)(await auditCmd.ExecuteScalarAsync())!);
+        }
     }
 }
