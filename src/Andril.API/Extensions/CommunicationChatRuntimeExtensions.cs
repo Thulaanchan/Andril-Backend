@@ -1036,13 +1036,31 @@ public static class CommunicationChatRuntimeExtensions
         var transitioned = await store.TransitionCallSessionAuthorizedAsync(subject, parsedModule,
             session.ConversationId, actor.ModuleProfileId,
             callId, request.ExpectedVersion, nextStatus, cancellationToken);
+        var finalVersion = request.ExpectedVersion + 1;
         if (!transitioned)
-            return Results.Conflict(new { error = "call_transition_conflict" });
+        {
+            // A caller may retry after the terminal database transition committed but provider cleanup failed
+            // or its acknowledgement was lost. Reconcile that exact terminal state and retry room deletion.
+            var current = await store.ReadCallSessionAsync(subject, parsedModule, callId,
+                actor.ModuleProfileId, cancellationToken);
+            if (current is null || !string.Equals(current.Status, nextStatus, StringComparison.Ordinal))
+                return Results.Conflict(new { error = "call_transition_conflict" });
+            session = current;
+            finalVersion = current.Version;
+        }
 
-        if (closeRoom && liveKit.IsConfigured)
-            await liveKit.CloseRoomAsync(session.RoomName, cancellationToken);
+        if (closeRoom && !await TryCloseCallRoomAsync(liveKit, session.RoomName, cancellationToken))
+            return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
 
-        return Results.Ok(new { callId, status = nextStatus, version = request.ExpectedVersion + 1 });
+        return Results.Ok(new { callId, status = nextStatus, version = finalVersion });
+    }
+
+    internal static async Task<bool> TryCloseCallRoomAsync(
+        LiveKitCallingClient liveKit,
+        string roomName,
+        CancellationToken cancellationToken)
+    {
+        return liveKit.IsConfigured && await liveKit.CloseRoomAsync(roomName, cancellationToken);
     }
 
     private static void MapChatAttachmentEndpoints(WebApplication app)
