@@ -278,7 +278,7 @@ public partial class AiSafetyFlagRevisionAndAudit : Migration
                 in_decision_status text,
                 in_decided_at timestamptz)
                 RETURNS TABLE(outcome text, flag_id uuid, decision_status text)
-                LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $
+                LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $$
             DECLARE
                 v_authorized boolean;
             BEGIN
@@ -315,7 +315,7 @@ public partial class AiSafetyFlagRevisionAndAudit : Migration
 
                 RETURN QUERY SELECT 'Decided'::text, in_flag_id, in_decision_status;
             END;
-            $;
+            $$;
             REVOKE ALL ON FUNCTION andril_moderation.decide_ai_safety_flag(uuid,uuid,text,uuid,text,timestamptz) FROM PUBLIC;
 
             DROP FUNCTION IF EXISTS andril_moderation.decide_ai_safety_flag_v2(uuid,uuid,text,uuid,text,bigint,timestamptz);
