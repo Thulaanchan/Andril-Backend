@@ -25,6 +25,30 @@ security:
   - supabaseBearer: []
 components:
   schemas:
+    IncomingCallsHttpResponse:
+      type: object
+      additionalProperties: false
+      required: [items, nextCursor]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/IncomingCallItem' }
+        nextCursor:
+          type: string
+          nullable: true
+          maxLength: 2048
+    IncomingCallItem:
+      type: object
+      additionalProperties: false
+      required: [callId, conversationId, module, callType, status, version, updatedAtUtc]
+      properties:
+        callId: { type: string, format: uuid }
+        conversationId: { type: string, format: uuid }
+        module: { type: string, enum: [learning, hobbies, social] }
+        callType: { type: string, enum: [audio, video] }
+        status: { type: string, enum: [ringing] }
+        version: { type: integer, format: int64, minimum: 1 }
+        updatedAtUtc: { type: string, format: date-time }
     QuestionnaireOptionDto:
       type: object
       additionalProperties: false
@@ -763,6 +787,31 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { description: Conversation authorization denied. }
         '503': { description: LiveKit calling provider unavailable. }
+  /api/v1/communication/calls/incoming:
+    get:
+      operationId: listIncomingCalls
+      summary: Discover ringing calls for the authenticated recipient's active module profile
+      description: >-
+        Requires a confirmed authenticated identity and current module-scoped communication
+        authority. Results are limited to direct conversations addressed to the caller's active
+        module profile. The opaque continuation cursor is protected and bound to the subject,
+        module and profile; malformed or foreign cursors are rejected. Responses are private and
+        non-cacheable. Each candidate is reauthorized before its current ringing state is returned.
+      parameters:
+        - { name: module, in: query, required: true, schema: { type: string, enum: [learning, hobbies, social] } }
+        - { name: cursor, in: query, required: false, schema: { type: string, maxLength: 2048 } }
+        - { name: limit, in: query, required: false, schema: { type: integer, minimum: 1, maximum: 100, default: 25 } }
+      responses:
+        '200':
+          description: Authorized ringing calls and an optional identity-bound continuation cursor.
+          headers:
+            Cache-Control: { schema: { type: string, enum: [private, no-store] } }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/IncomingCallsHttpResponse' }
+        '400': { description: Invalid module, limit or opaque cursor. }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: Current module/profile authorization denied. }
   /api/v1/communication/calls/{callId}:
     parameters:
       - { name: callId, in: path, required: true, schema: { type: string, format: uuid } }
