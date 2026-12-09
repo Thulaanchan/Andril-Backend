@@ -486,7 +486,7 @@ public sealed partial class SocialMatchingHttpPostgresTests
                 || p.Name == "/api/v1/groups" || p.Name.StartsWith("/api/v1/groups/", StringComparison.Ordinal))
             .SelectMany(p => p.Value.EnumerateObject().Where(m => methods.Contains(m.Name)).Select(m => $"{m.Name} {p.Name.TrimEnd('/')}"))
             .Order(StringComparer.Ordinal).ToArray();
-        Assert.Equal(39, operations.Length);
+        Assert.Equal(42, operations.Length);
         Assert.Contains("get /api/v1/social/relationships/received-likes", operations);
         Assert.Contains("post /api/v1/social/relationships/disclosure-acknowledgements", operations);
         Assert.DoesNotContain(operations, p => p.Contains("/chat", StringComparison.OrdinalIgnoreCase) || p.Contains("/call", StringComparison.OrdinalIgnoreCase));
