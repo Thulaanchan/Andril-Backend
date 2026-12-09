@@ -46,9 +46,12 @@ public static class LearningOwnerActivitiesRuntimeExtensions
             var circleRepo = circles ? LearningCircleActivityPersistence.Create(db, user, profiles, policies!, circleRole!) : null;
             return new RoutedActivities(ownerRepo, peerRepo, circleRepo);
         });
-        services.TryAddScoped<ILearningConnectionAccessReader>(sp =>
-            sp.GetRequiredService<ILearningActivitiesRepository>() as ILearningConnectionAccessReader
-                ?? new DenyAllLearningConnectionAccessReader());
+        // The communication bridge is part of peer activities only. Owners and Circles
+        // must not install a Learning connection authority, even a deny-all fallback.
+        if (peers)
+            services.TryAddScoped<ILearningConnectionAccessReader>(sp =>
+                sp.GetRequiredService<ILearningActivitiesRepository>() as ILearningConnectionAccessReader
+                    ?? new DenyAllLearningConnectionAccessReader());
         return services;
     }
 

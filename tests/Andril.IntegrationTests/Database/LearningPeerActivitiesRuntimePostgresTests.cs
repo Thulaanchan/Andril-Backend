@@ -68,6 +68,7 @@ public sealed class LearningPeerActivitiesRuntimePostgresTests
         var a=await f.Groups.SeedAsync("learning");
         var b=await f.Groups.SeedAsync("learning");
         var stranger=await f.Groups.SeedAsync("learning");
+        var otherModule=await f.Groups.SeedAsync("hobbies");
         await using var db=f.Groups.Database.OpenAccounts();
         var kind=LearningActivityKind.Connection;
         var created=await f.Store(db,a).CreateAsync(kind,Request(kind,b.Profile));
@@ -77,6 +78,9 @@ public sealed class LearningPeerActivitiesRuntimePostgresTests
         Assert.Null(await f.Store(db,a).ResolveAcceptedPeerProfileAsync(request.Id,a.Profile));
         Assert.Null(await f.Store(db,b).ResolveAcceptedPeerProfileAsync(request.Id,b.Profile));
         Assert.Null(await f.Store(db,stranger).ResolveAcceptedPeerProfileAsync(request.Id,stranger.Profile));
+        Assert.Null(await f.Store(db,otherModule).ResolveAcceptedPeerProfileAsync(request.Id,otherModule.Profile));
+        Assert.NotEqual(LearningActivityOutcome.Saved,
+            (await f.Store(db,a).CreateAsync(kind,Request(kind,otherModule.Profile))).Outcome);
 
         var accepted=await f.Store(db,b).ChangeAsync(kind,request.Id,
             new(LearningActivityAction.Accept,request.Revision));
