@@ -2450,6 +2450,35 @@ paths:
         '409':
           description: Flag already decided or revision conflict.
   /api/v1/moderation/cases:
+    get:
+      summary: List module-scoped moderation case metadata after confirmed identity, reviewer MFA, and active reviewer grant checks
+      operationId: moderationCaseList
+      parameters:
+        - name: moduleScope
+          in: query
+          required: true
+          schema:
+            type: string
+            enum: [learning, hobbies, social]
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 50
+            default: 25
+      responses:
+        '200':
+          description: Bounded case summaries for the authorized module, including an empty list.
+        '400':
+          description: Invalid module scope or result limit.
+        '401':
+          description: Missing or unconfirmed identity.
+        '403':
+          description: Missing reviewer MFA or active module-scoped metadata grant.
+        '503':
+          description: Moderation runtime unavailable.
     post:
       summary: Open bound moderation case with mandatory reviewer MFA
       operationId: moderationCaseOpen
