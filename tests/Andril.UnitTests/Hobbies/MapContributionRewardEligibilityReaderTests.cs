@@ -1,4 +1,5 @@
 using System.Data.Common;
+using Andril.Economy.FlightPoints;
 using Andril.Hobbies.Map.Contributions;
 using Andril.Hobbies.Map.LocationValidation;
 using Andril.Persistence.Configurations;
@@ -31,6 +32,49 @@ public sealed class MapContributionRewardEligibilityReaderTests
 
         Assert.Equal(new MapContributionRewardSource(_scope.ContributionId, _profile, _scope.AttractionId, _decision), first);
         Assert.Equal(first, repeated);
+        var reward = MapFlightPointsRewardIdentity.FromApprovedSource(first!.Value,
+            FlightPointsRewardType.FirstEligibleContribution);
+        Assert.NotNull(reward);
+        Assert.Equal(reward, MapFlightPointsRewardIdentity.FromApprovedSource(repeated!.Value,
+            FlightPointsRewardType.FirstEligibleContribution));
+        Assert.Equal(_profile, reward.RecipientId);
+    }
+
+    [Fact]
+    public void ProposedRewardEventsAndEntitlementsHaveSeparateKeys()
+    {
+        var first = new MapContributionRewardSource(_scope.ContributionId, _profile, _scope.AttractionId, _decision);
+        var anotherDecision = first with { DecisionId = Guid.NewGuid() };
+        var anotherContribution = first with { ContributionId = Guid.NewGuid() };
+        var anotherOwner = anotherContribution with { HobbiesProfileId = Guid.NewGuid() };
+        var anotherAttraction = first with { AttractionId = Guid.NewGuid() };
+        var contribution = FlightPointsRewardType.FirstEligibleContribution;
+        var explorer = FlightPointsRewardType.FirstExplorer;
+
+        var original = MapFlightPointsRewardIdentity.FromApprovedSource(first, contribution)!;
+        var alternate = MapFlightPointsRewardIdentity.FromApprovedSource(anotherDecision, contribution)!;
+        Assert.Equal("Hobbies", MapFlightPointsEventKey.Module);
+        Assert.NotEqual(original.EventKey, alternate.EventKey);
+        Assert.Equal(original.EntitlementKey, alternate.EntitlementKey);
+        var repeatAtPlace = MapFlightPointsRewardIdentity.FromApprovedSource(anotherContribution, contribution)!;
+        Assert.NotEqual(original.EventKey, repeatAtPlace.EventKey);
+        Assert.Equal(original.EntitlementKey, repeatAtPlace.EntitlementKey);
+        Assert.NotEqual(original.EntitlementKey,
+            MapFlightPointsRewardIdentity.FromApprovedSource(anotherOwner, contribution)!.EntitlementKey);
+        Assert.NotEqual(original.EntitlementKey,
+            MapFlightPointsRewardIdentity.FromApprovedSource(anotherAttraction, contribution)!.EntitlementKey);
+
+        var originalExplorer = MapFlightPointsRewardIdentity.FromApprovedSource(first, explorer)!;
+        var competingExplorer = MapFlightPointsRewardIdentity.FromApprovedSource(anotherOwner, explorer)!;
+        Assert.Equal(originalExplorer.EntitlementKey, competingExplorer.EntitlementKey);
+        Assert.Null(originalExplorer.EntitlementKey.HobbiesOwnerId);
+        Assert.NotEqual(originalExplorer.RecipientId, competingExplorer.RecipientId);
+        Assert.NotEqual(original.EventKey, originalExplorer.EventKey);
+        Assert.Null(MapFlightPointsRewardIdentity.FromApprovedSource(first, default));
+        Assert.Null(MapFlightPointsRewardIdentity.FromApprovedSource(first with { ContributionId = Guid.Empty }, contribution));
+        Assert.Null(MapFlightPointsRewardIdentity.FromApprovedSource(first with { DecisionId = Guid.Empty }, contribution));
+        Assert.Null(MapFlightPointsRewardIdentity.FromApprovedSource(first with { HobbiesProfileId = Guid.Empty }, contribution));
+        Assert.Null(MapFlightPointsRewardIdentity.FromApprovedSource(first with { AttractionId = Guid.Empty }, contribution));
     }
 
     [Theory]
