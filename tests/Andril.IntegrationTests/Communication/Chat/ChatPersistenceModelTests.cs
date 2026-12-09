@@ -204,7 +204,7 @@ public sealed class ChatPersistenceModelTests
         {
             Assert.Equal("module IN ('learning', 'hobbies', 'social')", Assert.Single(checks, check => check.Name == name).Sql);
         }
-        Assert.Equal("mood_tone IS NULL", Assert.Single(checks, check => check.Name == "ck_chat_message_mood_tone_pending").Sql);
+        Assert.Equal("mood_tone IS NULL OR module = 'social'", Assert.Single(checks, check => check.Name == "ck_chat_message_mood_tone_social").Sql);
         var message = Entity(model, "ChatMessageRecord");
         Assert.Null(message.FindProperty("Text")!.GetMaxLength());
         Assert.Null(message.FindProperty("MoodTone")!.GetMaxLength());

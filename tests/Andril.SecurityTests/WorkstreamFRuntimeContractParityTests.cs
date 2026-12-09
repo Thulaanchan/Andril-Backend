@@ -5,6 +5,7 @@ using Andril.AI.Interfaces;
 using Andril.API.Extensions;
 using Andril.API.Integrations.AI;
 using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc.Testing;
@@ -20,6 +21,59 @@ namespace Andril.SecurityTests;
 
 public sealed class WorkstreamFRuntimeContractParityTests(ITestOutputHelper output)
 {
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    public void LiveStreamCleanupWorker_IsDisabledByDefaultAndExplicitlyOptIn(
+        bool enableCleanupWorker, bool expectedRegistered)
+    {
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["ConnectionStrings:AndrilAccounts"] = "Host=localhost;Database=andril_test;Username=andril_app.test;Password=test-only",
+            ["ConnectionStrings:AndrilMessagingRuntime"] = "Host=localhost;Database=andril_test;Username=andril_chat_runtime.test;Password=test-only",
+            ["ConnectionStrings:AndrilMessagingGrantIssuer"] = "Host=localhost;Database=andril_test;Username=andril_chat_grant_issuer.test;Password=test-only",
+            ["Communication:LiveStreaming:Enabled"] = "true",
+            ["Communication:LiveStreaming:CleanupWorker:Enabled"] = enableCleanupWorker.ToString()
+        }).Build();
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddVerifiedCommunicationChatRuntime(configuration);
+        using var provider = services.BuildServiceProvider();
+
+        Assert.Equal(expectedRegistered, provider.GetServices<IHostedService>()
+            .Any(service => service.GetType().Name == "LiveStreamCleanupHostedService"));
+    }
+
+    [Theory]
+    [InlineData(false, true, false)]
+    [InlineData(true, true, true)]
+    [InlineData(true, false, true)]
+    public void ChatAttachmentCleanupWorker_RequiresExplicitOptInAndPrivateStorage(
+        bool enableCleanupWorker, bool enableAttachmentUploads, bool expectedRegistered)
+    {
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["ConnectionStrings:AndrilAccounts"] = "Host=localhost;Database=andril_test;Username=andril_app.test;Password=test-only",
+            ["ConnectionStrings:AndrilMessagingRuntime"] = "Host=localhost;Database=andril_test;Username=andril_chat_runtime.test;Password=test-only",
+            ["ConnectionStrings:AndrilMessagingGrantIssuer"] = "Host=localhost;Database=andril_test;Username=andril_chat_grant_issuer.test;Password=test-only",
+            ["Communication:Chat:Enabled"] = enableAttachmentUploads.ToString(),
+            ["Communication:Chat:Attachments:Enabled"] = enableAttachmentUploads.ToString(),
+            ["Communication:Chat:Attachments:MaximumBytes"] = "1024",
+            ["Communication:Chat:Attachments:AllowedMediaTypes:0"] = "image/png",
+            ["Communication:Chat:Attachments:Storage:BucketName"] = "andril-chat-attachments-private",
+            ["Communication:Chat:Attachments:Storage:ProjectUrl"] = "https://andril-test.supabase.co",
+            ["Communication:Chat:Attachments:Storage:SecretKey"] = "sb_secret_test_only_0123456789",
+            ["Communication:Chat:Attachments:CleanupWorker:Enabled"] = enableCleanupWorker.ToString()
+        }).Build();
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddVerifiedCommunicationChatRuntime(configuration);
+        using var provider = services.BuildServiceProvider();
+
+        Assert.Equal(expectedRegistered, provider.GetServices<IHostedService>()
+            .Any(service => service.GetType().Name == "ChatAttachmentCleanupHostedService"));
+    }
+
     private const string TrustedSessionRegistration = "POST /api/v1/account/sessions/synchronize";
 
     private static readonly string[] PolicyBlockedLearningAiOperations =
@@ -55,8 +109,12 @@ public sealed class WorkstreamFRuntimeContractParityTests(ITestOutputHelper outp
         ["Admin:Runtime:RuntimeRole"] = "andril_admin_runtime",
         ["AiSafety:AdminReview:Enabled"] = "true",
         ["Communication:Calling:Enabled"] = "true",
+        ["Communication:LiveStreaming:Enabled"] = "true",
+        ["Communication:LiveStreaming:MaximumDurationSeconds"] = "1800",
+        ["Communication:LiveStreaming:MaximumParticipants"] = "25",
         ["Communication:Chat:Enabled"] = "true",
         ["Communication:Chat:RealtimeEnabled"] = "true",
+        ["Communication:Chat:Attachments:Enabled"] = "true",
         ["Economy:Billing:EnableApprovedCatalogueContracts"] = "true",
         ["Economy:Runtime:Enabled"] = "true",
         ["Hobbies:Clubs:Enabled"] = "true",
@@ -132,7 +190,7 @@ public sealed class WorkstreamFRuntimeContractParityTests(ITestOutputHelper outp
     };
 
     [Fact]
-    public void FullRuntimeEndpoints_MatchOpenApiContracts_WhenLearningAiGatedOff()
+    public async Task FullRuntimeEndpoints_MatchOpenApiContracts_WhenLearningAiGatedOff()
     {
         using var factory = new WebApplicationFactory<Program>();
         using var host = factory.WithWebHostBuilder(b =>
@@ -152,6 +210,36 @@ public sealed class WorkstreamFRuntimeContractParityTests(ITestOutputHelper outp
         });
 
         var runtimeOps = ExtractRuntimeHttpOperations(host.Services.GetRequiredService<EndpointDataSource>());
+        var streamRoutes = host.Services.GetRequiredService<EndpointDataSource>().Endpoints
+            .OfType<RouteEndpoint>()
+            .Where(e => e.RoutePattern.RawText?.StartsWith("/api/v1/communication/streams", StringComparison.Ordinal) == true)
+            .Where(e => e.RoutePattern.RawText != "/api/v1/communication/streams/webhooks/livekit")
+            .ToArray();
+        Assert.Equal(6, streamRoutes.Length);
+        Assert.All(streamRoutes, endpoint =>
+        {
+            Assert.NotEmpty(endpoint.Metadata.GetOrderedMetadata<IAuthorizeData>());
+            Assert.Contains(endpoint.Metadata, metadata => metadata.GetType().Name == "ConfirmedIdentityRequired");
+        });
+        var streamWebhook = Assert.Single(
+            host.Services.GetRequiredService<EndpointDataSource>().Endpoints.OfType<RouteEndpoint>(),
+            e => e.RoutePattern.RawText == "/api/v1/communication/streams/webhooks/livekit");
+        Assert.Contains(streamWebhook.Metadata, metadata => metadata is IAllowAnonymous);
+        Assert.DoesNotContain(streamWebhook.Metadata, metadata => metadata.GetType().Name == "ConfirmedIdentityRequired");
+        var attachmentRoutes = host.Services.GetRequiredService<EndpointDataSource>().Endpoints
+            .OfType<RouteEndpoint>()
+            .Where(e => e.RoutePattern.RawText?.StartsWith("/api/v1/communication/chat/conversations/", StringComparison.Ordinal) == true
+                && e.RoutePattern.RawText?.Contains("attachments", StringComparison.Ordinal) == true)
+            .ToArray();
+        Assert.Equal(3, attachmentRoutes.Length);
+        Assert.All(attachmentRoutes, endpoint =>
+        {
+            Assert.NotEmpty(endpoint.Metadata.GetOrderedMetadata<IAuthorizeData>());
+            Assert.Contains(endpoint.Metadata, metadata => metadata.GetType().Name == "ConfirmedIdentityRequired");
+        });
+        using (var client = host.CreateClient())
+        using (var denied = await client.GetAsync($"/api/v1/communication/chat/conversations/{Guid.NewGuid():D}/attachments/{Guid.NewGuid():D}?module=social"))
+            Assert.Equal(System.Net.HttpStatusCode.Unauthorized, denied.StatusCode);
         var openApiOps = LoadAllOpenApiOperations();
 
         var missingFromOpenApi = runtimeOps.Except(openApiOps, StringComparer.OrdinalIgnoreCase).OrderBy(x => x).ToArray();

@@ -60,6 +60,45 @@ public sealed class LearningPeerActivitiesRuntimePostgresTests
             Assert.Equal(LearningActivityOutcome.Conflict,(await f.Store(first,a).ChangeAsync(kind,item.Id,new(LearningActivityAction.Cancel,item.Revision))).Outcome);
         }
     }
+
+    [LocalPostgresFact]
+    public async Task CommunicationAccessRequiresAcceptedUnblockedConnectionAndResolvesOnlyTheOtherProfile()
+    {
+        await using var f=await Fixture.Create();
+        var a=await f.Groups.SeedAsync("learning");
+        var b=await f.Groups.SeedAsync("learning");
+        var stranger=await f.Groups.SeedAsync("learning");
+        await using var db=f.Groups.Database.OpenAccounts();
+        var kind=LearningActivityKind.Connection;
+        var created=await f.Store(db,a).CreateAsync(kind,Request(kind,b.Profile));
+        Assert.Equal(LearningActivityOutcome.Saved,created.Outcome);
+        var request=created.Activity!;
+
+        Assert.Null(await f.Store(db,a).ResolveAcceptedPeerProfileAsync(request.Id,a.Profile));
+        Assert.Null(await f.Store(db,b).ResolveAcceptedPeerProfileAsync(request.Id,b.Profile));
+        Assert.Null(await f.Store(db,stranger).ResolveAcceptedPeerProfileAsync(request.Id,stranger.Profile));
+
+        var accepted=await f.Store(db,b).ChangeAsync(kind,request.Id,
+            new(LearningActivityAction.Accept,request.Revision));
+        Assert.Equal(LearningActivityOutcome.Saved,accepted.Outcome);
+        Assert.Equal(b.Profile,await f.Store(db,a).ResolveAcceptedPeerProfileAsync(request.Id,a.Profile));
+        Assert.Equal(a.Profile,await f.Store(db,b).ResolveAcceptedPeerProfileAsync(request.Id,b.Profile));
+
+        var disconnected=await f.Store(db,a).ChangeAsync(kind,request.Id,
+            new(LearningActivityAction.Disconnect,accepted.Activity!.Revision));
+        Assert.Equal(LearningActivityOutcome.Saved,disconnected.Outcome);
+        Assert.Null(await f.Store(db,a).ResolveAcceptedPeerProfileAsync(request.Id,a.Profile));
+
+        var second=await f.Store(db,a).CreateAsync(kind,Request(kind,b.Profile));
+        Assert.Equal(LearningActivityOutcome.Saved,second.Outcome);
+        var secondAccepted=await f.Store(db,b).ChangeAsync(kind,second.Activity!.Id,
+            new(LearningActivityAction.Accept,second.Activity.Revision));
+        Assert.Equal(LearningActivityOutcome.Saved,secondAccepted.Outcome);
+        await f.Block(b,a);
+        Assert.Null(await f.Store(db,a).ResolveAcceptedPeerProfileAsync(second.Activity.Id,a.Profile));
+        Assert.Null(await f.Store(db,b).ResolveAcceptedPeerProfileAsync(second.Activity.Id,b.Profile));
+    }
+
     [LocalPostgresFact]
     public async Task MultiMemberPactsPreserveAllParticipantsAndRequireUnblockedPairs()
     {

@@ -138,6 +138,25 @@ public sealed class ChatTextMessageDraftTests
         Assert.All(drafts, draft => Assert.Equal(conversationId, draft.ConversationId));
     }
 
+    [Fact]
+    public void ConfiguredMoodToneVocabulary_AllowsExactSocialValuesOnly()
+    {
+        var conversationId = Guid.NewGuid();
+        IReadOnlySet<string> approved = new HashSet<string>(StringComparer.Ordinal) { "approved-tone" };
+
+        var draft = ChatTextMessageDraft.Create(ChatModule.Social, conversationId, "hello", "approved-tone", approved);
+
+        Assert.Equal("approved-tone", draft.MoodTone);
+        Assert.Throws<ArgumentException>(() =>
+            ChatTextMessageDraft.Create(ChatModule.Social, conversationId, "hello", "Approved-tone", approved));
+        Assert.Throws<ArgumentException>(() =>
+            ChatTextMessageDraft.Create(ChatModule.Learning, conversationId, "hello", "approved-tone", approved));
+        Assert.Throws<ArgumentException>(() =>
+            ChatTextMessageDraft.Create(ChatModule.Hobbies, conversationId, "hello", "approved-tone", approved));
+        Assert.Throws<ArgumentException>(() =>
+            ChatTextMessageDraft.Create(ChatModule.Social, conversationId, "hello", "unconfigured-tone", approved));
+    }
+
     [Theory]
     [InlineData(ChatModule.Learning)]
     [InlineData(ChatModule.Hobbies)]

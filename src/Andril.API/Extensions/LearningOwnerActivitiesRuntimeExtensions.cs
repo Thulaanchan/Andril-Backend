@@ -4,6 +4,7 @@ using Andril.Learning.Activities;
 using Andril.Persistence.DbContexts;
 using Andril.Persistence.Repositories.Learning;
 using Andril.Shared.Authentication;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 
 namespace Andril.API.Extensions;
 
@@ -45,6 +46,9 @@ public static class LearningOwnerActivitiesRuntimeExtensions
             var circleRepo = circles ? LearningCircleActivityPersistence.Create(db, user, profiles, policies!, circleRole!) : null;
             return new RoutedActivities(ownerRepo, peerRepo, circleRepo);
         });
+        services.TryAddScoped<ILearningConnectionAccessReader>(sp =>
+            sp.GetRequiredService<ILearningActivitiesRepository>() as ILearningConnectionAccessReader
+                ?? new DenyAllLearningConnectionAccessReader());
         return services;
     }
 
@@ -57,7 +61,7 @@ public static class LearningOwnerActivitiesRuntimeExtensions
     private sealed class RoutedActivities(
         ILearningActivitiesRepository? owners,
         ILearningActivitiesRepository? peers,
-        ILearningActivitiesRepository? circles) : ILearningActivitiesRepository
+        ILearningActivitiesRepository? circles) : ILearningActivitiesRepository, ILearningConnectionAccessReader
     {
         private ILearningActivitiesRepository? For(LearningActivityKind kind) => kind switch
         {
@@ -83,5 +87,21 @@ public static class LearningOwnerActivitiesRuntimeExtensions
 
         public Task<LearningActivityResult> ChangeAsync(LearningActivityKind kind, Guid id, ChangeLearningActivityRequest request, CancellationToken cancellationToken = default) =>
             For(kind)?.ChangeAsync(kind, id, request, cancellationToken) ?? Missing(cancellationToken);
+
+        public Task<Guid?> ResolveAcceptedPeerProfileAsync(Guid connectionId, Guid actorProfileId,
+            CancellationToken cancellationToken = default) =>
+            peers is ILearningConnectionAccessReader reader
+                ? reader.ResolveAcceptedPeerProfileAsync(connectionId, actorProfileId, cancellationToken)
+                : Task.FromResult<Guid?>(null);
+    }
+
+    private sealed class DenyAllLearningConnectionAccessReader : ILearningConnectionAccessReader
+    {
+        public Task<Guid?> ResolveAcceptedPeerProfileAsync(Guid connectionId, Guid actorProfileId,
+            CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return Task.FromResult<Guid?>(null);
+        }
     }
 }

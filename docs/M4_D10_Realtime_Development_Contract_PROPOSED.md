@@ -49,7 +49,7 @@ EventId is stable for the logical message and is reused on retry. CreatedAtUtc r
 
 `ConversationAccessRevoked` contains only version, module and conversationId. It removes local routing even if the control event cannot be delivered. A future event is prevented by fresh server checks, not by trusting the client to process this event. Revocation reasons and profile metadata are withheld. Current owner evidence failures also fail closed. `RefreshSubscriptions` is an explicit refresh hook, not an implemented production owner-event feed.
 
-`ReadHistory` returns items with messageId, module, conversationId, text, createdAtUtc and nullable moodTone, plus nextCursor. It omits account/private-profile metadata. Content follows D9 validation: non-null Learning/Hobbies MoodTone is rejected; non-null Social vocabulary remains unavailable pending approval.
+`ReadHistory` returns items with messageId, module, conversationId, text, createdAtUtc and nullable moodTone, plus nextCursor. It omits account/private-profile metadata. Content follows D9 validation: non-null Learning/Hobbies MoodTone is rejected; Social MoodTone must exactly match both the configured Social vocabulary and an enabled database vocabulary row. Both vocabularies default empty, so values remain unavailable until explicitly configured.
 
 ## Flutter reconnect and reconciliation
 

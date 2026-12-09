@@ -145,6 +145,31 @@ internal sealed class PostgresChatOperationGrantIssuer(
                 && scope.ResourceText is "ringing" or "accepted" or "connecting"
                     or "active" or "ended" or "rejected" or "cancelled"
                     or "missed" or "failed" or "disconnected",
+            "create_stream" => scope.ConversationId is not null
+                && scope.ResourceId is { } stream && stream != Guid.Empty
+                && Guid.TryParse(scope.ResourceText, out var idem) && idem != Guid.Empty
+                && scope.ResourceAux is { Length: 64 } fingerprint
+                && fingerprint.All(Uri.IsHexDigit) && fingerprint == fingerprint.ToLowerInvariant(),
+            "read_stream" or "join_stream" or "leave_stream" => scope.ConversationId is not null
+                && scope.ResourceId is { } stream && stream != Guid.Empty
+                && scope.ResourceText is null && scope.ResourceAux is null,
+            "transition_stream" => scope.ConversationId is not null
+                && scope.ResourceId is { } stream && stream != Guid.Empty
+                && scope.ResourceText is "live" or "ended" or "revoked" or "expired" or "failed"
+                && scope.ResourceAux is null,
+            "initiate_attachment" => scope.ConversationId is not null
+                && scope.ResourceId is { } attachment && attachment != Guid.Empty
+                && Guid.TryParse(scope.ResourceText, out var attachmentKey) && attachmentKey != Guid.Empty
+                && scope.ResourceAux is { Length: 64 } attachmentFingerprint
+                && attachmentFingerprint.All(Uri.IsHexDigit)
+                && attachmentFingerprint == attachmentFingerprint.ToLowerInvariant(),
+            "complete_attachment" or "read_attachment" => scope.ConversationId is not null
+                && scope.ResourceId is { } attachment && attachment != Guid.Empty
+                && scope.ResourceText is null && scope.ResourceAux is null,
+            "associate_attachment" => scope.ConversationId is not null
+                && scope.ResourceId is { } attachment && attachment != Guid.Empty
+                && Guid.TryParse(scope.ResourceText, out var message) && message != Guid.Empty
+                && scope.ResourceAux is null,
             _ => false
         };
         return allowed ? actor.AccountId : null;
