@@ -19,6 +19,13 @@ public sealed record SocialMatchingPreferenceRequest(
     [property: JsonRequired] string[] ConnectionGoals);
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+[JsonNumberHandling(JsonNumberHandling.Strict)]
+public sealed record SocialDiscoveryPreferenceRequest(
+    [property: JsonRequired] string ShowMe, [property: JsonRequired] int MinAge,
+    [property: JsonRequired] int MaxAge, [property: JsonRequired] int MaxDistanceKm,
+    [property: JsonRequired] string[] Languages, [property: JsonRequired] string[] ConnectionGoals);
+
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record SocialMatchingLanguagesRequest([property: JsonRequired] string[] Languages);
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
@@ -58,6 +65,16 @@ public sealed class SocialMatchingSettingsController(PostgresSocialProfileEviden
     public async Task<IActionResult> PatchLanguages([FromBody] SocialMatchingLanguagesRequest input, CancellationToken token)
     {
         await profiles.SetSelfLanguagesAsync(input.Languages, token);
+        return NoContent();
+    }
+
+    [HttpPatch("matching/preferences"), StrictSocialJson]
+    [ProducesResponseType(StatusCodes.Status204NoContent)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status400BadRequest)]
+    public async Task<IActionResult> PatchDiscovery([FromBody] SocialDiscoveryPreferenceRequest input, CancellationToken token)
+    {
+        await profiles.SetSelfDiscoveryPreferencesAsync(input.ShowMe, input.MinAge, input.MaxAge,
+            input.MaxDistanceKm, input.Languages, input.ConnectionGoals, token);
         return NoContent();
     }
 

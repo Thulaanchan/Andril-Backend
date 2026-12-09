@@ -103,6 +103,39 @@ public sealed class PostgresSocialProfileEvidenceRepository(
         }, cancellationToken);
     }
 
+    public Task SetSelfDiscoveryPreferencesAsync(string showMe, int minAge, int maxAge, int maxDistanceKm,
+        IReadOnlyCollection<string> languages, IReadOnlyCollection<string> goals, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(languages);
+        ArgumentNullException.ThrowIfNull(goals);
+        var normalizedShowMe = SocialGenderPreferences.Normalize(showMe);
+        var normalizedLanguages = languages.Select(SocialLanguages.Normalize).Distinct(StringComparer.Ordinal).Order().ToArray();
+        var normalizedGoals = goals.Select(SocialConnectionGoals.Normalize).Distinct(StringComparer.Ordinal).Order().ToArray();
+        _ = new SocialExploreRangeFilters(minAge, maxAge, 0, maxDistanceKm);
+        return profiles.WithAuthorizedProfileAsync("social", async profile =>
+        {
+            var facts = await ReadVerifiedIdentityAsync(profile, cancellationToken);
+            if (facts.State != "active" || !facts.OptedIn) throw new ProfileAccessDeniedException();
+            return await questionnaires.InAuthorizedTransactionAsync(profile.ProfileId, async (db, token) =>
+            {
+                await db.Database.ExecuteSqlRawAsync("SELECT andril_social.social_safety_lock()", token);
+                var saved = await db.Set<SocialMatchingPreferencesRow>().AsNoTracking()
+                    .SingleOrDefaultAsync(row => row.ProfileId == profile.ProfileId, token);
+                if (saved is null) throw new ArgumentException("Matching preferences must be configured first.");
+                _ = new SocialExploreRangeFilters(minAge, maxAge, saved.ToPreferences().Ranges.MinDistanceKm, maxDistanceKm);
+                return await db.Database.ExecuteSqlInterpolatedAsync($"""
+                    UPDATE andril_social.social_matching_preferences
+                    SET show_me = {normalizedShowMe}, min_age = {minAge}, max_age = {maxAge},
+                        max_distance_km = {maxDistanceKm}, languages = {normalizedLanguages},
+                        connection_goals = {normalizedGoals}, revision = revision + 1
+                    WHERE profile_id = {profile.ProfileId}
+                        AND (show_me, min_age, max_age, max_distance_km, languages, connection_goals)
+                        IS DISTINCT FROM ({normalizedShowMe}, {minAge}, {maxAge}, {maxDistanceKm}, {normalizedLanguages}, {normalizedGoals})
+                    """, token);
+            }, cancellationToken);
+        }, cancellationToken);
+    }
+
     // A field-specific write avoids read/replace races and never changes visibility,
     // ranges, goals or partner personality preferences.
     public Task SetSelfLanguagesAsync(IReadOnlyCollection<string> languages, CancellationToken cancellationToken = default)

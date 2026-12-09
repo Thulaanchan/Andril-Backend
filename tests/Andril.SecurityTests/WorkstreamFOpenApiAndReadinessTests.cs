@@ -146,7 +146,7 @@ public sealed class WorkstreamFOpenApiAndReadinessTests
         {
             ["andril-api.v1.yaml"] = 178,
             ["social-questionnaire.v1.yaml"] = 3,
-            ["social-matching.v1.yaml"] = 21,
+            ["social-matching.v1.yaml"] = 22,
             ["shared-groups.v1.yaml"] = 15,
             ["social-received-likes.v1.yaml"] = 2
         };
@@ -182,7 +182,7 @@ public sealed class WorkstreamFOpenApiAndReadinessTests
 
         Assert.Equal(6, jsonOps);
         totalOps += jsonOps;
-        Assert.Equal(225, totalOps);
+        Assert.Equal(226, totalOps);
     }
 
     private static int CountYamlOperations(string yaml)

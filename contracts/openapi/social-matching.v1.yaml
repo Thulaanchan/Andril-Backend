@@ -146,6 +146,31 @@ paths:
         '415': { $ref: '#/components/responses/UnsupportedMedia' }
         '503': { $ref: '#/components/responses/Unavailable' }
   /api/v1/social/matching/preferences:
+    patch:
+      operationId: updateSocialDiscoveryPreferences
+      description: Updates only submitted discovery fields atomically; preserves discoverability, minimum distance and partner preferences. Existing owner preferences required.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [showMe, minAge, maxAge, maxDistanceKm, languages, connectionGoals]
+              properties:
+                showMe: { type: string, enum: [All, Men, Women] }
+                minAge: { type: integer, minimum: 18, maximum: 99 }
+                maxAge: { type: integer, minimum: 18, maximum: 99 }
+                maxDistanceKm: { type: integer, minimum: 0, maximum: 999 }
+                languages: { type: array, items: { type: string } }
+                connectionGoals: { type: array, items: { type: string } }
+      responses:
+        '204': { description: Explicit discovery fields committed. }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '415': { $ref: '#/components/responses/UnsupportedMedia' }
+        '503': { $ref: '#/components/responses/Unavailable' }
     get:
       operationId: getSocialMatchingPreferences
       description: Returns only the caller's editable matching fields and revision. No private personality or profile evidence.

@@ -61,6 +61,15 @@ public sealed partial class SocialMatchingHttpPostgresTests
         Assert.True(after.GetProperty("revision").GetInt64() > before.GetProperty("revision").GetInt64());
         Assert.Equal(new[] { "connectionGoals", "discoverable", "languages", "maxAge", "maxDistanceKm", "minAge", "minDistanceKm", "revision", "showMe" },
             after.EnumerateObject().Select(x => x.Name).Order());
+        using var discovery = new HttpRequestMessage(HttpMethod.Patch, Preferences) {
+            Content = JsonContent.Create(new { showMe = "All", minAge = 25, maxAge = 60,
+                maxDistanceKm = 100, languages = new[] { "English" }, connectionGoals = new[] { "Friendship" } })
+        };
+        await Expect(await a.SendAsync(discovery), HttpStatusCode.NoContent);
+        after = await Json(await a.GetAsync(Preferences));
+        Assert.False(after.GetProperty("discoverable").GetBoolean());
+        Assert.Equal(12, after.GetProperty("minDistanceKm").GetInt32());
+        Assert.Equal(25, after.GetProperty("minAge").GetInt32());
         using var invalid = new HttpRequestMessage(HttpMethod.Patch, Preferences + "/languages") {
             Content = JsonContent.Create(new { languages = Array.Empty<string>() })
         };
