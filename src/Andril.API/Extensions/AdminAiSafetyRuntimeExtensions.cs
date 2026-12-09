@@ -46,6 +46,8 @@ public static class AdminAiSafetyRuntimeExtensions
 
         services.TryAddSingleton(TimeProvider.System);
         services.TryAddScoped<PostgresAiSafetyReviewGateway>();
+        services.TryAddScoped<IAdminAiSafetyReviewStore>(sp =>
+            sp.GetRequiredService<PostgresAiSafetyReviewGateway>());
         services.Replace(ServiceDescriptor.Scoped<IAiSafetyReviewGateway>(sp =>
             sp.GetRequiredService<PostgresAiSafetyReviewGateway>()));
         services.AddSingleton(new AdminAiSafetyOptions(true, isDevelopment));
@@ -83,55 +85,72 @@ public static class AdminAiSafetyRuntimeExtensions
             [FromServices] IOnboardingIdentity onboardingIdentity,
             [FromServices] IAuthorizationService authorization,
             [FromServices] IAccountRepository accounts,
-            [FromServices] PostgresAiSafetyReviewGateway gateway,
+            [FromServices] IAdminAiSafetyReviewStore store,
             CancellationToken cancellationToken) =>
         {
-            if (VerifiedUserSubject.GetId(httpContext.User) is not { } subject ||
-                !currentUser.IsAuthenticated ||
-                currentUser.UserId != subject ||
-                !onboardingIdentity.IsConfirmedFor(subject))
-            {
-                return Results.Unauthorized();
-            }
-
+            httpContext.Response.Headers.CacheControl = "no-store";
             if (moduleScope is not ("learning" or "hobbies" or "social"))
                 return Results.BadRequest(new { error = "invalid_ai_safety_module_scope" });
 
-            var mfa = httpContext.RequestServices.GetService<IAdminCurrentMfaEvidenceReader>();
-            if (mfa is null || !await mfa.HasCurrentMfaAsync(subject, cancellationToken))
-                return Results.Forbid();
+            var (authFailure, subject, accountId) = await AuthorizeModuleReviewerAsync(
+                httpContext, moduleScope, currentUser, onboardingIdentity, authorization, accounts, cancellationToken);
+            if (authFailure is not null)
+                return authFailure;
 
-            var modulePolicy = PolicyPrefix + moduleScope;
-            if (!(await authorization.AuthorizeAsync(httpContext.User, null, modulePolicy)).Succeeded)
-                return Results.Forbid();
+            var flags = await store.ListPendingFlagsAsync(accountId, moduleScope, limit ?? 25, cancellationToken);
 
-            var account = await accounts.FindBySubjectAsync(subject, cancellationToken);
-            if (account is null)
+            if (!await ReverifyModuleReviewerAsync(httpContext, subject, moduleScope, authorization, cancellationToken))
                 return Results.Forbid();
-
-            var flags = await gateway.ListPendingFlagsAsync(account.Id, moduleScope, limit ?? 25, cancellationToken);
-
-            // Re-verify MFA and module grant after async I/O before releasing minimized queue items.
-            if (!await mfa.HasCurrentMfaAsync(subject, cancellationToken) ||
-                !(await authorization.AuthorizeAsync(httpContext.User, null, modulePolicy)).Succeeded)
-            {
-                return Results.Forbid();
-            }
 
             return Results.Ok(new { flags });
         });
 
-        group.MapPost("/flags/{flagId:guid}/decisions", async (
+        group.MapGet("/flags/{flagId:guid}", async (
             Guid flagId,
-            AiSafetyHumanDecisionHttpRequest request,
+            string moduleScope,
             HttpContext httpContext,
             [FromServices] ICurrentUser currentUser,
             [FromServices] IOnboardingIdentity onboardingIdentity,
             [FromServices] IAuthorizationService authorization,
             [FromServices] IAccountRepository accounts,
-            [FromServices] PostgresAiSafetyReviewGateway gateway,
+            [FromServices] IAdminAiSafetyReviewStore store,
             CancellationToken cancellationToken) =>
         {
+            httpContext.Response.Headers.CacheControl = "no-store";
+            if (flagId == Guid.Empty || !AdminModuleScope.IsValid(moduleScope))
+                return Results.BadRequest(new { error = "invalid_ai_safety_flag_lookup" });
+
+            var (authFailure, subject, accountId) = await AuthorizeModuleReviewerAsync(
+                httpContext, moduleScope, currentUser, onboardingIdentity, authorization, accounts, cancellationToken);
+            if (authFailure is not null)
+                return authFailure;
+
+            var lookup = await store.GetFlagAsync(accountId, flagId, moduleScope, cancellationToken);
+
+            if (!await ReverifyModuleReviewerAsync(httpContext, subject, moduleScope, authorization, cancellationToken))
+                return Results.Forbid();
+
+            return lookup.Outcome switch
+            {
+                "Found" when lookup.Flag is not null => Results.Ok(lookup.Flag),
+                "NotFound" => Results.NotFound(new { error = "ai_safety_flag_not_found" }),
+                "InvalidRequest" => Results.BadRequest(new { error = "invalid_ai_safety_flag_lookup" }),
+                _ => Results.Forbid()
+            };
+        });
+
+        group.MapPost("/flags/{flagId:guid}/decisions", async (
+            Guid flagId,
+            [FromBody] AiSafetyHumanDecisionHttpRequest? request,
+            HttpContext httpContext,
+            [FromServices] ICurrentUser currentUser,
+            [FromServices] IOnboardingIdentity onboardingIdentity,
+            [FromServices] IAuthorizationService authorization,
+            [FromServices] IAccountRepository accounts,
+            [FromServices] IAdminAiSafetyReviewStore store,
+            CancellationToken cancellationToken) =>
+        {
+            httpContext.Response.Headers.CacheControl = "no-store";
             if (VerifiedUserSubject.GetId(httpContext.User) is not { } subject ||
                 !currentUser.IsAuthenticated ||
                 currentUser.UserId != subject ||
@@ -140,41 +159,41 @@ public static class AdminAiSafetyRuntimeExtensions
                 return Results.Unauthorized();
             }
 
+            var resolvedStatus = !string.IsNullOrWhiteSpace(request?.DecisionStatus)
+                ? request.DecisionStatus
+                : request?.Outcome;
+
             if (flagId == Guid.Empty ||
                 request is null ||
                 request.DecisionId == Guid.Empty ||
                 !AdminModuleScope.IsValid(request.ModuleScope) ||
-                string.IsNullOrWhiteSpace(request.DecisionStatus))
+                string.IsNullOrWhiteSpace(resolvedStatus) ||
+                (request.ExpectedRevision is not null && request.ExpectedRevision < 1))
             {
                 return Results.BadRequest(new { error = "invalid_ai_safety_decision_request" });
             }
 
-            var mfa = httpContext.RequestServices.GetService<IAdminCurrentMfaEvidenceReader>();
-            if (mfa is null || !await mfa.HasCurrentMfaAsync(subject, cancellationToken))
-                return Results.Forbid();
-
-            var modulePolicy = PolicyPrefix + request.ModuleScope;
-            var modAuth = await authorization.AuthorizeAsync(httpContext.User, null, modulePolicy);
-            if (!modAuth.Succeeded)
-                return Results.Forbid();
-
-            var account = await accounts.FindBySubjectAsync(subject, cancellationToken);
-            if (account is null)
-                return Results.Forbid();
-
-            // Re-verify MFA and module grant immediately before persistence.
-            if (!await mfa.HasCurrentMfaAsync(subject, cancellationToken) ||
-                !(await authorization.AuthorizeAsync(httpContext.User, null, modulePolicy)).Succeeded)
+            if (httpContext.Request.Headers.TryGetValue("Idempotency-Key", out var idemRaw) &&
+                (!Guid.TryParse(idemRaw.ToString(), out var idemKey) || idemKey != request.DecisionId))
             {
-                return Results.Forbid();
+                return Results.BadRequest(new { error = "invalid_ai_safety_decision_request" });
             }
 
-            var result = await gateway.RecordHumanDecisionAsync(
+            var (authFailure, _, accountId) = await AuthorizeModuleReviewerAsync(
+                httpContext, request.ModuleScope, currentUser, onboardingIdentity, authorization, accounts, cancellationToken);
+            if (authFailure is not null)
+                return authFailure;
+
+            if (!await ReverifyModuleReviewerAsync(httpContext, subject, request.ModuleScope, authorization, cancellationToken))
+                return Results.Forbid();
+
+            var result = await store.RecordHumanDecisionAsync(
                 flagId,
-                account.Id,
+                accountId,
                 request.ModuleScope,
                 request.DecisionId,
-                request.DecisionStatus,
+                resolvedStatus.Trim(),
+                request.ExpectedRevision,
                 cancellationToken);
 
             return result.Outcome switch
@@ -182,9 +201,19 @@ public static class AdminAiSafetyRuntimeExtensions
                 "Decided" => Results.Ok(new
                 {
                     flagId = result.FlagId,
+                    moduleScope = request.ModuleScope,
+                    decisionStatus = result.DecisionStatus,
+                    decisionId = result.DecisionId ?? request.DecisionId,
+                    revision = result.Revision,
+                    decidedAtUtc = result.DecidedAtUtc
+                }),
+                "NotFound" => Results.NotFound(new { error = "ai_safety_flag_not_found" }),
+                "Conflict" => Results.Conflict(new
+                {
+                    error = "ai_safety_decision_conflict",
+                    currentRevision = result.Revision,
                     decisionStatus = result.DecisionStatus
                 }),
-                "Conflict" => Results.Conflict(new { error = "ai_safety_decision_conflict" }),
                 "InvalidRequest" => Results.BadRequest(new { error = "invalid_ai_safety_decision_request" }),
                 _ => Results.Forbid()
             };
@@ -193,10 +222,57 @@ public static class AdminAiSafetyRuntimeExtensions
         return app;
     }
 
+    private static async Task<(IResult? Failure, Guid Subject, Guid AccountId)> AuthorizeModuleReviewerAsync(
+        HttpContext httpContext,
+        string moduleScope,
+        ICurrentUser currentUser,
+        IOnboardingIdentity onboardingIdentity,
+        IAuthorizationService authorization,
+        IAccountRepository accounts,
+        CancellationToken cancellationToken)
+    {
+        if (VerifiedUserSubject.GetId(httpContext.User) is not { } subject ||
+            !currentUser.IsAuthenticated ||
+            currentUser.UserId != subject ||
+            !onboardingIdentity.IsConfirmedFor(subject))
+        {
+            return (Results.Unauthorized(), Guid.Empty, Guid.Empty);
+        }
+
+        var mfa = httpContext.RequestServices.GetService<IAdminCurrentMfaEvidenceReader>();
+        if (mfa is null || !await mfa.HasCurrentMfaAsync(subject, cancellationToken))
+            return (Results.Forbid(), Guid.Empty, Guid.Empty);
+
+        var modulePolicy = PolicyPrefix + moduleScope;
+        if (!(await authorization.AuthorizeAsync(httpContext.User, null, modulePolicy)).Succeeded)
+            return (Results.Forbid(), Guid.Empty, Guid.Empty);
+
+        var account = await accounts.FindBySubjectAsync(subject, cancellationToken);
+        if (account is null)
+            return (Results.Forbid(), Guid.Empty, Guid.Empty);
+
+        return (null, subject, account.Id);
+    }
+
+    private static async Task<bool> ReverifyModuleReviewerAsync(
+        HttpContext httpContext,
+        Guid subject,
+        string moduleScope,
+        IAuthorizationService authorization,
+        CancellationToken cancellationToken)
+    {
+        var mfa = httpContext.RequestServices.GetService<IAdminCurrentMfaEvidenceReader>();
+        return mfa is not null
+            && await mfa.HasCurrentMfaAsync(subject, cancellationToken)
+            && (await authorization.AuthorizeAsync(httpContext.User, null, PolicyPrefix + moduleScope)).Succeeded;
+    }
+
     public sealed record AiSafetyHumanDecisionHttpRequest(
         string ModuleScope,
         Guid DecisionId,
-        string DecisionStatus);
+        string? DecisionStatus = null,
+        string? Outcome = null,
+        long? ExpectedRevision = null);
 
     private sealed record AdminAiSafetyOptions(bool Enabled, bool IsDevelopment);
 }

@@ -129,7 +129,7 @@ public sealed class WorkstreamBAdminAndSafetySecurityTests
         var aiSafetyEndpoints = endpoints
             .Where(e => (e.RoutePattern.RawText ?? string.Empty).StartsWith("/api/v1/admin/ai-safety", StringComparison.Ordinal))
             .ToArray();
-        Assert.Equal(2, aiSafetyEndpoints.Length);
+        Assert.Equal(3, aiSafetyEndpoints.Length);
         Assert.All(aiSafetyEndpoints, e => Assert.NotNull(e.Metadata.GetMetadata<ConfirmedIdentityRequired>()));
     }
 

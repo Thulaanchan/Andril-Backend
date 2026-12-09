@@ -118,7 +118,7 @@ public sealed class TeamRuntimeInventoryTests
         foreach (var group in new[] { "applicationHttpApis", "administrativeApis", "providerWebhooks", "healthReadinessApis" })
             foreach (var entry in inventory.RootElement.GetProperty(group).EnumerateArray())
                 expected.Add(Key(entry.GetProperty("method").GetString()!, entry.GetProperty("route").GetString()!));
-        Assert.Equal(213, expected.Count);
+        Assert.Equal(214, expected.Count);
 
         var response = await factory.Server.SendAsync(context =>
         {
@@ -171,7 +171,7 @@ public sealed class TeamRuntimeInventoryTests
             .SelectMany(group => inventory.RootElement.GetProperty(group).EnumerateArray())
             .Select(entry => Key(entry.GetProperty("method").GetString()!, entry.GetProperty("route").GetString()!))
             .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
-        Assert.Equal(213, rows.Length);
+        Assert.Equal(214, rows.Length);
         Assert.Equal(rows.Length, rows.Select(row => row.GetProperty("id").GetString()).Distinct().Count());
         Assert.Equal(expected, rows.Select(row => Key(row.GetProperty("method").GetString()!, row.GetProperty("route").GetString()!))
             .Order(StringComparer.Ordinal));
@@ -299,7 +299,7 @@ public sealed class TeamRuntimeInventoryTests
                 failures.Add(key + ": " + error.GetType().Name);
             }
         }
-        Assert.Equal(208, bearerCount);
+        Assert.Equal(209, bearerCount);
         Assert.Equal(3, publicCount);
         Assert.Equal(2, webhookCount);
         Assert.True(failures.Count == 0, string.Join(Environment.NewLine, failures));

@@ -1,4 +1,4 @@
-﻿{
+{
     "schemaVersion":  "1.1",
     "verifiedAtUtc":  "2026-12-03T09:15:00Z",
     "summary":  {
@@ -1213,6 +1213,12 @@
                                    "contract":  "andril-api.v1.yaml",
                                    "method":  "GET",
                                    "route":  "/api/v1/admin/ai-safety/flags",
+                                   "module":  "M6-Admin-Moderation"
+                               },
+                               {
+                                   "contract":  "andril-api.v1.yaml",
+                                   "method":  "GET",
+                                   "route":  "/api/v1/admin/ai-safety/flags/{flagId}",
                                    "module":  "M6-Admin-Moderation"
                                },
                                {

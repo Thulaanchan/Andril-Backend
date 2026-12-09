@@ -34,14 +34,15 @@ internal static class SocialContextualConversationOwnershipPostgresChecks
             await runtime.Database.MigrateAsync();
             const string signature = "andril_social_ai.complete_self_mock_result(uuid,uuid,uuid,uuid,uuid,uuid,uuid,uuid,bytea)";
             var migrations = runtime.Database.GetMigrations().ToArray();
-            Assert.Equal("20261206100000_SocialMockResultAuthority", migrations[^1]);
+            var mockIdx = Array.IndexOf(migrations, "20261206100000_SocialMockResultAuthority");
+            Assert.True(mockIdx > 0, "SocialMockResultAuthority migration must exist.");
             var migrator = runtime.GetService<IMigrator>();
             Assert.True(await runtime.Database.SqlQuery<bool>($"SELECT to_regprocedure({signature}) IS NOT NULL AS \"Value\"").SingleAsync());
             // Published Down targets nine UUIDs, while Up creates eight.
             // In this disposable test only, reproduce the exact rollback error,
             // then emulate the corrected cleanup before re-applying canonical Up.
             var rollback = await Assert.ThrowsAsync<Npgsql.PostgresException>(
-                () => migrator.MigrateAsync(migrations[^2]));
+                () => migrator.MigrateAsync(migrations[mockIdx - 1]));
             Assert.Equal("42883", rollback.SqlState);
             Assert.Equal(1, await runtime.Database.SqlQueryRaw<int>("SELECT count(*) AS \"Value\" FROM andril_social.\"__EFMigrationsHistory_SocialRuntime\" WHERE \"MigrationId\" = '20261206100000_SocialMockResultAuthority'").SingleAsync());
             Assert.True(await runtime.Database.SqlQuery<bool>($"SELECT to_regprocedure({signature}) IS NOT NULL AS \"Value\"").SingleAsync());

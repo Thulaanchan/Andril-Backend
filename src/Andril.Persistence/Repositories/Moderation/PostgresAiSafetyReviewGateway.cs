@@ -13,9 +13,33 @@ namespace Andril.Persistence.Repositories.Moderation;
 /// decisions strictly to M2 reviewer authority (`authorize_reviewer`).
 /// Never discloses raw diary/person-to-person conversation text in diagnostics.
 /// </summary>
+public interface IAdminAiSafetyReviewStore
+{
+    Task<IReadOnlyList<PostgresAiSafetyReviewGateway.AiSafetyPendingFlagSummary>> ListPendingFlagsAsync(
+        Guid reviewerAccountId,
+        string moduleScope,
+        int limit,
+        CancellationToken cancellationToken = default);
+
+    Task<PostgresAiSafetyReviewGateway.AiSafetyFlagDetailResult> GetFlagAsync(
+        Guid reviewerAccountId,
+        Guid flagId,
+        string moduleScope,
+        CancellationToken cancellationToken = default);
+
+    Task<PostgresAiSafetyReviewGateway.AiSafetyHumanDecisionResult> RecordHumanDecisionAsync(
+        Guid flagId,
+        Guid reviewerAccountId,
+        string moduleScope,
+        Guid decisionId,
+        string decisionStatus,
+        long? expectedRevision = null,
+        CancellationToken cancellationToken = default);
+}
+
 public sealed class PostgresAiSafetyReviewGateway(
     SocialRuntimeDbContext db,
-    TimeProvider? clock = null) : IAiSafetyReviewGateway
+    TimeProvider? clock = null) : IAiSafetyReviewGateway, IAdminAiSafetyReviewStore
 {
     private readonly TimeProvider _clock = clock ?? TimeProvider.System;
 
@@ -159,26 +183,50 @@ public sealed class PostgresAiSafetyReviewGateway(
         string moduleScope,
         Guid decisionId,
         string decisionStatus,
+        long? expectedRevision = null,
         CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
         var now = _clock.GetUtcNow();
+        if (expectedRevision is null)
+        {
+            var legacyRow = await db.Database.SqlQuery<LegacyDecisionRow>($"""
+                SELECT outcome AS "Outcome",
+                       flag_id AS "FlagId",
+                       decision_status AS "DecisionStatus"
+                  FROM andril_moderation.decide_ai_safety_flag(
+                    {flagId},
+                    {reviewerAccountId},
+                    {moduleScope},
+                    {decisionId},
+                    {decisionStatus},
+                    {now})
+                """).SingleOrDefaultAsync(cancellationToken);
+
+            return legacyRow is null
+                ? new AiSafetyHumanDecisionResult("Denied", flagId, null)
+                : new AiSafetyHumanDecisionResult(legacyRow.Outcome, legacyRow.FlagId, legacyRow.DecisionStatus, DecisionId: decisionId);
+        }
+
         var row = await db.Database.SqlQuery<DecisionRow>($"""
             SELECT outcome AS "Outcome",
                    flag_id AS "FlagId",
-                   decision_status AS "DecisionStatus"
-              FROM andril_moderation.decide_ai_safety_flag(
+                   decision_status AS "DecisionStatus",
+                   revision AS "Revision",
+                   decided_at_utc AS "DecidedAtUtc"
+              FROM andril_moderation.decide_ai_safety_flag_v2(
                 {flagId},
                 {reviewerAccountId},
                 {moduleScope},
                 {decisionId},
                 {decisionStatus},
+                {expectedRevision},
                 {now})
             """).SingleOrDefaultAsync(cancellationToken);
 
         return row is null
             ? new AiSafetyHumanDecisionResult("Denied", flagId, null)
-            : new AiSafetyHumanDecisionResult(row.Outcome, row.FlagId, row.DecisionStatus);
+            : new AiSafetyHumanDecisionResult(row.Outcome, row.FlagId, row.DecisionStatus, row.Revision, row.DecidedAtUtc, decisionId);
     }
 
     private static string? ToModuleKey(AiModule module) => module switch
@@ -228,6 +276,7 @@ public sealed class PostgresAiSafetyReviewGateway(
                    f.stage AS "Stage",
                    f.content_digest AS "ContentDigest",
                    f.evidence_revision AS "EvidenceRevision",
+                   f.revision AS "Revision",
                    f.decision_status AS "DecisionStatus",
                    f.created_at_utc AS "CreatedAtUtc"
               FROM andril_moderation.ai_safety_flags f
@@ -238,16 +287,86 @@ public sealed class PostgresAiSafetyReviewGateway(
             """).ToListAsync(cancellationToken);
     }
 
+    public async Task<AiSafetyFlagDetailResult> GetFlagAsync(
+        Guid reviewerAccountId,
+        Guid flagId,
+        string moduleScope,
+        CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (reviewerAccountId == Guid.Empty || flagId == Guid.Empty || moduleScope is not ("learning" or "hobbies" or "social"))
+            return new AiSafetyFlagDetailResult("InvalidRequest", null);
+
+        var authorized = await db.Database.SqlQuery<bool>($"""
+            SELECT COALESCE((
+                SELECT ar.is_authorized
+                FROM andril_moderation.authorize_reviewer({reviewerAccountId}, {moduleScope}, {flagId}, 1) ar
+                LIMIT 1
+            ), false) AS "Value"
+            """).SingleAsync(cancellationToken);
+
+        if (!authorized)
+            return new AiSafetyFlagDetailResult("ReviewerUnauthorized", null);
+
+        var detail = await db.Database.SqlQuery<AiSafetyFlagDetail>($"""
+            SELECT f.flag_id AS "FlagId",
+                   f.module AS "ModuleScope",
+                   f.stage AS "Stage",
+                   f.content_digest AS "ContentDigest",
+                   f.evidence_revision AS "EvidenceRevision",
+                   f.revision AS "Revision",
+                   f.decision_status AS "DecisionStatus",
+                   f.decision_id AS "DecisionId",
+                   f.decided_at_utc AS "DecidedAtUtc",
+                   f.created_at_utc AS "CreatedAtUtc"
+              FROM andril_moderation.ai_safety_flags f
+             WHERE f.flag_id = {flagId}
+               AND f.module = {moduleScope}
+            """).SingleOrDefaultAsync(cancellationToken);
+
+        return detail is null
+            ? new AiSafetyFlagDetailResult("NotFound", null)
+            : new AiSafetyFlagDetailResult("Found", detail);
+    }
+
     public sealed record AiSafetyPendingFlagSummary(
         Guid FlagId,
         string ModuleScope,
         int Stage,
         string ContentDigest,
         Guid EvidenceRevision,
+        long Revision,
         string DecisionStatus,
         DateTimeOffset CreatedAtUtc);
 
-    public sealed record AiSafetyHumanDecisionResult(string Outcome, Guid FlagId, string? DecisionStatus);
+    public sealed record AiSafetyFlagDetail(
+        Guid FlagId,
+        string ModuleScope,
+        int Stage,
+        string ContentDigest,
+        Guid EvidenceRevision,
+        long Revision,
+        string DecisionStatus,
+        Guid? DecisionId,
+        DateTimeOffset? DecidedAtUtc,
+        DateTimeOffset CreatedAtUtc);
 
-    private sealed record DecisionRow(string Outcome, Guid FlagId, string? DecisionStatus);
+    public sealed record AiSafetyFlagDetailResult(string Outcome, AiSafetyFlagDetail? Flag);
+
+    public sealed record AiSafetyHumanDecisionResult(
+        string Outcome,
+        Guid FlagId,
+        string? DecisionStatus,
+        long? Revision = null,
+        DateTimeOffset? DecidedAtUtc = null,
+        Guid? DecisionId = null);
+
+    private sealed record LegacyDecisionRow(string Outcome, Guid FlagId, string? DecisionStatus);
+
+    private sealed record DecisionRow(
+        string Outcome,
+        Guid FlagId,
+        string? DecisionStatus,
+        long? Revision,
+        DateTimeOffset? DecidedAtUtc);
 }
