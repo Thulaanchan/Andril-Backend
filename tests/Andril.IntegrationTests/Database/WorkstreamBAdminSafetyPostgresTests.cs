@@ -78,6 +78,8 @@ public sealed class WorkstreamBAdminSafetyPostgresTests
                 GRANT EXECUTE ON FUNCTION andril_moderation.route_ai_safety_flag(uuid, uuid, uuid, uuid, uuid, uuid, text, timestamptz) TO "{roleName}";
                 GRANT EXECUTE ON FUNCTION andril_moderation.decide_ai_safety_flag(uuid, uuid, text, uuid, text, timestamptz) TO "{roleName}";
                 GRANT EXECUTE ON FUNCTION andril_moderation.decide_ai_safety_flag_v2(uuid, uuid, text, uuid, text, bigint, timestamptz) TO "{roleName}";
+                GRANT EXECUTE ON FUNCTION andril_moderation.list_ai_safety_flags(uuid, text, integer) TO "{roleName}";
+                GRANT EXECUTE ON FUNCTION andril_moderation.get_ai_safety_flag(uuid, uuid, text) TO "{roleName}";
 
                 -- Ensure active owner states for canonical standing & admin_permission_current checks:
                 INSERT INTO andril_identity.account_owner_states(account_id, state, revision, changed_at_utc)

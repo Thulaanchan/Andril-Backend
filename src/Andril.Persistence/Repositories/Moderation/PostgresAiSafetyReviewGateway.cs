@@ -258,32 +258,17 @@ public sealed class PostgresAiSafetyReviewGateway(
         if (reviewerAccountId == Guid.Empty || moduleScope is not ("learning" or "hobbies" or "social"))
             return [];
 
-        var authorized = await db.Database.SqlQuery<bool>($"""
-            SELECT COALESCE((
-                SELECT ar.is_authorized
-                FROM andril_moderation.authorize_reviewer({reviewerAccountId}, {moduleScope}, {Guid.Empty}, 1) ar
-                LIMIT 1
-            ), false) AS "Value"
-            """).SingleAsync(cancellationToken);
-
-        if (!authorized)
-            return [];
-
         var bound = Math.Clamp(limit, 1, 50);
         return await db.Database.SqlQuery<AiSafetyPendingFlagSummary>($"""
-            SELECT f.flag_id AS "FlagId",
-                   f.module AS "ModuleScope",
-                   f.stage AS "Stage",
-                   f.content_digest AS "ContentDigest",
-                   f.evidence_revision AS "EvidenceRevision",
-                   f.revision AS "Revision",
-                   f.decision_status AS "DecisionStatus",
-                   f.created_at_utc AS "CreatedAtUtc"
-              FROM andril_moderation.ai_safety_flags f
-             WHERE f.module = {moduleScope}
-               AND f.decision_status = 'PendingHumanReview'
-             ORDER BY f.created_at_utc ASC, f.flag_id ASC
-             LIMIT {bound}
+            SELECT flag_id AS "FlagId",
+                   module AS "ModuleScope",
+                   stage AS "Stage",
+                   content_digest AS "ContentDigest",
+                   evidence_revision AS "EvidenceRevision",
+                   revision AS "Revision",
+                   decision_status AS "DecisionStatus",
+                   created_at_utc AS "CreatedAtUtc"
+              FROM andril_moderation.list_ai_safety_flags({reviewerAccountId}, {moduleScope}, {bound})
             """).ToListAsync(cancellationToken);
     }
 
@@ -297,37 +282,51 @@ public sealed class PostgresAiSafetyReviewGateway(
         if (reviewerAccountId == Guid.Empty || flagId == Guid.Empty || moduleScope is not ("learning" or "hobbies" or "social"))
             return new AiSafetyFlagDetailResult("InvalidRequest", null);
 
-        var authorized = await db.Database.SqlQuery<bool>($"""
-            SELECT COALESCE((
-                SELECT ar.is_authorized
-                FROM andril_moderation.authorize_reviewer({reviewerAccountId}, {moduleScope}, {flagId}, 1) ar
-                LIMIT 1
-            ), false) AS "Value"
+        var row = await db.Database.SqlQuery<GetFlagRow>($"""
+            SELECT outcome AS "Outcome",
+                   flag_id AS "FlagId",
+                   module AS "ModuleScope",
+                   stage AS "Stage",
+                   content_digest AS "ContentDigest",
+                   evidence_revision AS "EvidenceRevision",
+                   revision AS "Revision",
+                   decision_status AS "DecisionStatus",
+                   decision_id AS "DecisionId",
+                   decided_at_utc AS "DecidedAtUtc",
+                   created_at_utc AS "CreatedAtUtc"
+              FROM andril_moderation.get_ai_safety_flag({reviewerAccountId}, {flagId}, {moduleScope})
             """).SingleAsync(cancellationToken);
 
-        if (!authorized)
-            return new AiSafetyFlagDetailResult("ReviewerUnauthorized", null);
+        if (!string.Equals(row.Outcome, "Found", StringComparison.Ordinal) || row.FlagId is null)
+            return new AiSafetyFlagDetailResult(row.Outcome, null);
 
-        var detail = await db.Database.SqlQuery<AiSafetyFlagDetail>($"""
-            SELECT f.flag_id AS "FlagId",
-                   f.module AS "ModuleScope",
-                   f.stage AS "Stage",
-                   f.content_digest AS "ContentDigest",
-                   f.evidence_revision AS "EvidenceRevision",
-                   f.revision AS "Revision",
-                   f.decision_status AS "DecisionStatus",
-                   f.decision_id AS "DecisionId",
-                   f.decided_at_utc AS "DecidedAtUtc",
-                   f.created_at_utc AS "CreatedAtUtc"
-              FROM andril_moderation.ai_safety_flags f
-             WHERE f.flag_id = {flagId}
-               AND f.module = {moduleScope}
-            """).SingleOrDefaultAsync(cancellationToken);
-
-        return detail is null
-            ? new AiSafetyFlagDetailResult("NotFound", null)
-            : new AiSafetyFlagDetailResult("Found", detail);
+        return new AiSafetyFlagDetailResult(
+            "Found",
+            new AiSafetyFlagDetail(
+                row.FlagId.Value,
+                row.ModuleScope ?? moduleScope,
+                row.Stage ?? 0,
+                row.ContentDigest ?? string.Empty,
+                row.EvidenceRevision ?? Guid.Empty,
+                row.Revision ?? 1,
+                row.DecisionStatus ?? string.Empty,
+                row.DecisionId,
+                row.DecidedAtUtc,
+                row.CreatedAtUtc ?? DateTimeOffset.MinValue));
     }
+
+    private sealed record GetFlagRow(
+        string Outcome,
+        Guid? FlagId,
+        string? ModuleScope,
+        int? Stage,
+        string? ContentDigest,
+        Guid? EvidenceRevision,
+        long? Revision,
+        string? DecisionStatus,
+        Guid? DecisionId,
+        DateTimeOffset? DecidedAtUtc,
+        DateTimeOffset? CreatedAtUtc);
 
     public sealed record AiSafetyPendingFlagSummary(
         Guid FlagId,
