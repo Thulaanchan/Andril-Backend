@@ -4,6 +4,8 @@ using Andril.AI.Interfaces;
 using Andril.Persistence.DbContexts;
 using Andril.Persistence.Repositories.Moderation;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Migrations;
 using Npgsql;
 using Xunit;
 
@@ -11,6 +13,34 @@ namespace Andril.IntegrationTests.Database;
 
 public sealed class WorkstreamBAdminSafetyPostgresTests
 {
+    [LocalPostgresFact]
+    public async Task Ad15Migration_UpDownUp_RestoresLegacyDecisionFunction()
+    {
+        await using var store = await SocialLifecycleDatabase.CreateAsync();
+        var connection = store.Database.ConnectionString;
+        await using (var accounts = new AccountsDbContext(new DbContextOptionsBuilder<AccountsDbContext>()
+            .UseNpgsql(connection, p => p.MigrationsHistoryTable("__EFMigrationsHistory", "andril_identity")).Options))
+            await accounts.Database.MigrateAsync();
+        await using (var economy = new EconomyDbContext(new DbContextOptionsBuilder<EconomyDbContext>()
+            .UseNpgsql(connection, p => p.MigrationsHistoryTable("__EFMigrationsHistory_Economy", "andril_economy")).Options))
+            await economy.Database.MigrateAsync();
+        await using (var authority = new FinancialAuthorityDbContext(new DbContextOptionsBuilder<FinancialAuthorityDbContext>()
+            .UseNpgsql(connection, p => p.MigrationsHistoryTable(FinancialAuthorityDbContext.History, FinancialAuthorityDbContext.Schema)).Options))
+            await authority.Database.MigrateAsync();
+        await using var runtime = new SocialRuntimeDbContext(new DbContextOptionsBuilder<SocialRuntimeDbContext>()
+            .UseNpgsql(connection).Options);
+        var migrator = runtime.GetService<IMigrator>();
+        await runtime.Database.MigrateAsync();
+        const string v2 = "andril_moderation.decide_ai_safety_flag_v2(uuid,uuid,text,uuid,text,bigint,timestamptz)";
+        const string legacy = "andril_moderation.decide_ai_safety_flag(uuid,uuid,text,uuid,text,timestamptz)";
+        Assert.True(await runtime.Database.SqlQuery<bool>($"SELECT to_regprocedure({v2}) IS NOT NULL AS \"Value\"").SingleAsync());
+        await migrator.MigrateAsync("20261206100000_SocialMockResultAuthority");
+        Assert.False(await runtime.Database.SqlQuery<bool>($"SELECT to_regprocedure({v2}) IS NOT NULL AS \"Value\"").SingleAsync());
+        Assert.True(await runtime.Database.SqlQuery<bool>($"SELECT to_regprocedure({legacy}) IS NOT NULL AS \"Value\"").SingleAsync());
+        await runtime.Database.MigrateAsync();
+        Assert.True(await runtime.Database.SqlQuery<bool>($"SELECT to_regprocedure({v2}) IS NOT NULL AS \"Value\"").SingleAsync());
+    }
+
     [Fact]
     public void WorkstreamBDbContexts_HaveNoPendingModelChanges()
     {
