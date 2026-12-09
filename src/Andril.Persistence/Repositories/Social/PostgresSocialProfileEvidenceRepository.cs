@@ -103,6 +103,32 @@ public sealed class PostgresSocialProfileEvidenceRepository(
         }, cancellationToken);
     }
 
+    // A field-specific write avoids read/replace races and never changes visibility,
+    // ranges, goals or partner personality preferences.
+    public Task SetSelfLanguagesAsync(IReadOnlyCollection<string> languages, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(languages);
+        var normalized = languages.Select(SocialLanguages.Normalize).Distinct(StringComparer.Ordinal).Order().ToArray();
+        if (normalized.Length == 0) throw new ArgumentException("At least one language is required.", nameof(languages));
+        return profiles.WithAuthorizedProfileAsync("social", async profile =>
+        {
+            var facts = await ReadVerifiedIdentityAsync(profile, cancellationToken);
+            if (facts.State != "active" || !facts.OptedIn) throw new ProfileAccessDeniedException();
+            return await questionnaires.InAuthorizedTransactionAsync(profile.ProfileId, async (db, token) =>
+            {
+                await db.Database.ExecuteSqlRawAsync("SELECT andril_social.social_safety_lock()", token);
+                var saved = await db.Set<SocialMatchingPreferencesRow>().AsNoTracking()
+                    .SingleOrDefaultAsync(row => row.ProfileId == profile.ProfileId, token);
+                if (saved is null) throw new ArgumentException("Matching preferences must be configured first.");
+                return await db.Database.ExecuteSqlInterpolatedAsync($"""
+                    UPDATE andril_social.social_matching_preferences
+                    SET languages = {normalized}, revision = revision + 1
+                    WHERE profile_id = {profile.ProfileId} AND languages IS DISTINCT FROM {normalized}
+                    """, token);
+            }, cancellationToken);
+        }, cancellationToken);
+    }
+
     private async Task<IdentityEvidence> ReadVerifiedIdentityAsync(PrivateProfileDto profile, CancellationToken token)
     {
         if (profile.ProfileId == Guid.Empty || profile.Module != "social" || !currentUser.IsAuthenticated || currentUser.UserId is not Guid subject

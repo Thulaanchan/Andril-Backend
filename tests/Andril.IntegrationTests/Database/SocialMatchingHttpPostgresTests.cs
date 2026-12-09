@@ -35,6 +35,40 @@ public sealed partial class SocialMatchingHttpPostgresTests
     private const string Interest = Relationships + "/interest";
 
     [LocalPostgresFact]
+    public async Task OwnerReadbackAndAtomicLanguageUpdatePreserveUnrelatedPreferences()
+    {
+        await using var database = await OpenAsync();
+        var owner = await SeedAsync(database);
+        var other = await SeedAsync(database);
+        using var host = new Host(database);
+        using var a = Client(host, owner);
+        using var b = Client(host, other);
+        await Expect(await a.PutAsJsonAsync(Preferences, new {
+            discoverable = false, showMe = "All", minAge = 24, maxAge = 55,
+            minDistanceKm = 12, maxDistanceKm = 80, languages = new[] { "Tamil" },
+            connectionGoals = new[] { "Friendship" }
+        }), HttpStatusCode.NoContent);
+        await Expect(await b.GetAsync(Preferences), HttpStatusCode.NotFound);
+        var before = await Json(await a.GetAsync(Preferences));
+        using var patch = new HttpRequestMessage(HttpMethod.Patch, Preferences + "/languages") {
+            Content = JsonContent.Create(new { languages = new[] { "English" } })
+        };
+        await Expect(await a.SendAsync(patch), HttpStatusCode.NoContent);
+        var after = await Json(await a.GetAsync(Preferences));
+        foreach (var field in new[] { "discoverable", "showMe", "minAge", "maxAge", "minDistanceKm", "maxDistanceKm", "connectionGoals" })
+            Assert.Equal(before.GetProperty(field).GetRawText(), after.GetProperty(field).GetRawText());
+        Assert.Equal("English", Assert.Single(after.GetProperty("languages").EnumerateArray()).GetString());
+        Assert.True(after.GetProperty("revision").GetInt64() > before.GetProperty("revision").GetInt64());
+        Assert.Equal(new[] { "connectionGoals", "discoverable", "languages", "maxAge", "maxDistanceKm", "minAge", "minDistanceKm", "revision", "showMe" },
+            after.EnumerateObject().Select(x => x.Name).Order());
+        using var invalid = new HttpRequestMessage(HttpMethod.Patch, Preferences + "/languages") {
+            Content = JsonContent.Create(new { languages = Array.Empty<string>() })
+        };
+        await Expect(await a.SendAsync(invalid), HttpStatusCode.BadRequest);
+        Assert.Equal(after.GetRawText(), (await Json(await a.GetAsync(Preferences))).GetRawText());
+    }
+
+    [LocalPostgresFact]
     public async Task DiscoveryUsesOnlyConsentedDistanceAndWithdrawalSuppressesTheCard()
     {
         await using var database = await OpenAsync();
