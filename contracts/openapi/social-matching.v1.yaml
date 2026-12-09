@@ -155,12 +155,7 @@ paths:
           content:
             application/json:
               schema:
-                allOf:
-                  - { $ref: '#/components/schemas/MatchingPreferences' }
-                  - type: object
-                    required: [revision]
-                    properties:
-                      revision: { type: integer, format: int64 }
+                $ref: '#/components/schemas/MatchingPreferencesReadback'
         '404': { description: Owner has not configured matching preferences. }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
@@ -527,6 +522,20 @@ components:
         maxDistanceKm: { type: integer, minimum: 0, maximum: 999 }
         languages: { type: array, items: { type: string } }
         connectionGoals: { type: array, items: { type: string } }
+    MatchingPreferencesReadback:
+      type: object
+      additionalProperties: false
+      required: [discoverable, showMe, minAge, maxAge, minDistanceKm, maxDistanceKm, languages, connectionGoals, revision]
+      properties:
+        discoverable: { type: boolean }
+        showMe: { type: string, enum: [All, Men, Women] }
+        minAge: { type: integer, minimum: 18, maximum: 99 }
+        maxAge: { type: integer, minimum: 18, maximum: 99 }
+        minDistanceKm: { type: integer, minimum: 0, maximum: 999 }
+        maxDistanceKm: { type: integer, minimum: 0, maximum: 999 }
+        languages: { type: array, items: { type: string } }
+        connectionGoals: { type: array, items: { type: string } }
+        revision: { type: integer, format: int64, minimum: 1 }
     LocationUpdate:
       type: object
       additionalProperties: false

@@ -182,7 +182,7 @@ public sealed class WorkstreamFOpenApiAndReadinessTests
 
         Assert.Equal(6, jsonOps);
         totalOps += jsonOps;
-        Assert.Equal(223, totalOps);
+        Assert.Equal(225, totalOps);
     }
 
     private static int CountYamlOperations(string yaml)
