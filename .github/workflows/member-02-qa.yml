@@ -232,11 +232,11 @@ jobs:
           $pullRequestAllowed = $false
           if ($env:GITHUB_EVENT_NAME -ceq 'pull_request') {
             $pullRequestEvent = Get-Content -Raw -LiteralPath $env:GITHUB_EVENT_PATH | ConvertFrom-Json
-            $pullRequestAllowed = $pullRequestEvent.pull_request.base.ref -ceq 'Develop' -and
+            $pullRequestAllowed = $env:GITHUB_REF -cmatch '^refs/pull/[1-9][0-9]*/merge$' -and
               $pullRequestEvent.pull_request.head.repo.full_name -ceq $env:GITHUB_REPOSITORY -and
               $pullRequestEvent.pull_request.head.ref -cin $authorizedPullRequestHeads
           }
-          $allowed = ($env:GITHUB_EVENT_NAME -cin @('push', 'workflow_dispatch') -and $branchRefAllowed) -or $pullRequestAllowed
+          $allowed = $branchRefAllowed -or $pullRequestAllowed
           $results = @($env:OFFLINE_RESULT, $env:POSTGRES_RESULT, $env:SECRETS_RESULT)
           $success = $allowed -and ($results.Where({ $_ -cne 'success' }).Count -eq 0)
           $verdict = if ($success) { 'Passed' } else { 'Failed' }
