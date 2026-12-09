@@ -60,6 +60,44 @@ public static class ModerationCaseRuntimeExtensions
             .RequireAuthorization()
             .WithMetadata(new ConfirmedIdentityRequired());
 
+        group.MapGet("", async (
+            string moduleScope,
+            int? limit,
+            HttpContext httpContext,
+            ICurrentUser currentUser,
+            IOnboardingIdentity onboardingIdentity,
+            IAccountRepository accounts,
+            PostgresModerationCaseStore store,
+            CancellationToken cancellationToken) =>
+        {
+            httpContext.Response.Headers.CacheControl = "no-store";
+            if (VerifiedUserSubject.GetId(httpContext.User) is not { } subject ||
+                !currentUser.IsAuthenticated || currentUser.UserId != subject ||
+                !onboardingIdentity.IsConfirmedFor(subject))
+                return Results.Unauthorized();
+
+            if (moduleScope is not ("learning" or "hobbies" or "social") ||
+                (limit ?? 25) is < 1 or > 50)
+                return Results.BadRequest(new { error = "invalid_moderation_queue_request" });
+
+            if (!await HasRequiredReviewerMfaAsync(httpContext.RequestServices, subject, cancellationToken))
+                return Results.Forbid();
+
+            var account = await accounts.FindBySubjectAsync(subject, cancellationToken);
+            if (account is null)
+                return Results.Forbid();
+
+            var records = await store.ListAuthorizedCasesAsync(
+                account.Id, moduleScope, limit ?? 25, cancellationToken);
+            if (records is null ||
+                !await HasRequiredReviewerMfaAsync(httpContext.RequestServices, subject, cancellationToken) ||
+                !currentUser.IsAuthenticated || currentUser.UserId != subject ||
+                !onboardingIdentity.IsConfirmedFor(subject))
+                return Results.Forbid();
+
+            return Results.Ok(new { cases = records.Select(MapCaseSummary).ToArray() });
+        });
+
         group.MapPost("", async (
             OpenBoundCaseHttpRequest request,
             HttpContext httpContext,

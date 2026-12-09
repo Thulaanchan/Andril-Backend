@@ -60,6 +60,52 @@ public sealed class PostgresModerationCaseStore(
                 moderationCase.CaseId);
     }
 
+    public async Task<IReadOnlyList<ModerationCaseRecord>?> ListAuthorizedCasesAsync(
+        Guid accountId, string moduleScope, int limit, CancellationToken cancellationToken)
+    {
+        if (accountId == Guid.Empty || moduleScope is not ("learning" or "hobbies" or "social") ||
+            limit is < 1 or > 50)
+            return null;
+
+        // Existing reviewer grants are module-wide; use a dedicated module grant check
+        // rather than inventing a case identifier for authorize_reviewer.
+        var grant = await db.Database.SqlQuery<Guid>($"""
+            SELECT grant_revision AS "Value"
+            FROM andril_moderation.reviewer_grants
+            WHERE reviewer_account_id = {accountId} AND module = {moduleScope}
+                AND is_active AND can_inspect_metadata
+            """).SingleOrDefaultAsync(cancellationToken);
+        if (grant == Guid.Empty)
+            return null;
+
+        var ids = await db.Database.SqlQuery<Guid>($"""
+            SELECT case_id AS "Value" FROM andril_moderation.cases
+            WHERE module = {moduleScope}
+            ORDER BY created_at_utc DESC, case_id
+            LIMIT {limit}
+            """).ToListAsync(cancellationToken);
+        var records = new List<ModerationCaseRecord>();
+        foreach (var id in ids)
+        {
+            var record = await GetCaseAsync(id, moduleScope, cancellationToken);
+            if (record is null)
+                continue;
+            var authorization = await AuthorizeReviewerAsync(accountId, record.Case,
+                ModerationCaseAction.InspectMetadata, cancellationToken);
+            if (!authorization.IsAuthorized || authorization.ReviewerGrantRevision != grant)
+                return null;
+            records.Add(record);
+        }
+
+        var currentGrant = await db.Database.SqlQuery<Guid>($"""
+            SELECT grant_revision AS "Value"
+            FROM andril_moderation.reviewer_grants
+            WHERE reviewer_account_id = {accountId} AND module = {moduleScope}
+                AND is_active AND can_inspect_metadata
+            """).SingleOrDefaultAsync(cancellationToken);
+        return currentGrant == grant ? records : null;
+    }
+
     public async Task<ModerationCaseOperationResult<ModerationCaseRecord>> OpenBoundCaseAsync(
         ModerationReport sourceReport,
         ModerationCase moderationCase,
