@@ -224,6 +224,25 @@ public sealed class ModerationReportSubmissionServiceTests
     }
 
     [Fact]
+    public async Task RetryAfterAuthorizationIsWithdrawn_DeniesWithoutAnotherWrite()
+    {
+        var permitted = true;
+        var verifier = new FakeVerifier { OnCheck = (_, _, _) => Task.FromResult(permitted) };
+        var repository = new FakeRepository();
+        var service = new ModerationReportSubmissionService(verifier, repository);
+        var report = CreateReport();
+
+        Assert.True(await service.SubmitAsync(AccountId, report));
+        Assert.Equal(1, repository.AddCalls);
+
+        permitted = false;
+
+        Assert.False(await service.SubmitAsync(AccountId, report));
+        Assert.Equal(2, verifier.Calls);
+        Assert.Equal(1, repository.AddCalls);
+    }
+
+    [Fact]
     public async Task RepeatedDeniedRequests_NeverWrite()
     {
         var verifier = new FakeVerifier();

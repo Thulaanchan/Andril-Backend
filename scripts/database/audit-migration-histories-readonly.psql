@@ -1,0 +1,86 @@
+-- psql-only metadata inventory. Use verify-full TLS and a read-only transaction.
+\set ON_ERROR_STOP on
+BEGIN READ ONLY;
+\conninfo
+-- The caller must supply expected_role (database role, without project suffix).
+-- Catalog views and every existing history table must be readable before output.
+SELECT (current_database() = 'postgres'
+    AND current_user = :'expected_role'
+    AND session_user = :'expected_role'
+    AND current_setting('transaction_read_only') = 'on'
+    AND NOT EXISTS (
+        SELECT 1 FROM (VALUES
+            ('pg_catalog.pg_roles'), ('pg_catalog.pg_auth_members'),
+            ('pg_catalog.pg_namespace'), ('pg_catalog.pg_class'),
+            ('pg_catalog.pg_proc'), ('pg_catalog.pg_default_acl'),
+            ('pg_catalog.pg_stat_ssl')
+        ) AS catalogs(name)
+        WHERE NOT has_table_privilege(current_user, name, 'SELECT'))
+    AND NOT EXISTS (
+        SELECT 1 FROM (VALUES
+            ('andril_identity','__EFMigrationsHistory'),
+            ('andril_economy','__EFMigrationsHistory_Economy'),
+            ('andril_security_authority','__EFMigrationsHistory_Authority'),
+            ('andril_social','__EFMigrationsHistory_Social'),
+            ('andril_social','__EFMigrationsHistory_SocialRuntime'),
+            ('andril_groups','__EFMigrationsHistory_Groups'),
+            ('andril_learning','__EFMigrationsHistory_Learning'),
+            ('andril_learning','__EFMigrationsHistory_LearningCatalogue'),
+            ('andril_learning','__EFMigrationsHistory_LearningCircles'),
+            ('andril_learning','__EFMigrationsHistory_LearningPeers'),
+            ('andril_learning','__EFMigrationsHistory_LearningPrivateActivities'),
+            ('andril_learning','__EFMigrationsHistory_LearningPublications'),
+            ('andril_learning','__EFMigrationsHistory_LearningXpRead'),
+            ('andril_ai','__EFMigrationsHistory_AI'),
+            ('andril_diary','__EFMigrationsHistory_Diary'),
+            ('andril_hobbies','__EFMigrationsHistory_Gallery'),
+            ('andril_hobbies','__EFMigrationsHistory_Map'),
+            ('andril_hobbies','__EFMigrationsHistory_HobbiesCommunity'),
+            ('andril_chat','__EFMigrationsHistory_Messaging'),
+            ('andril_notifications','__EFMigrationsHistory_Notifications')
+        ) AS histories(schema_name, history_name)
+        CROSS JOIN LATERAL (SELECT to_regclass(format('%I.%I',schema_name,history_name)) AS object_id) AS found
+        WHERE found.object_id IS NOT NULL
+          AND NOT has_table_privilege(current_user, found.object_id, 'SELECT'))
+    ) AS audit_preflight_ok
+\gset
+\if :audit_preflight_ok
+\else
+\echo 'STOP: hosted identity, read-only transaction, catalog or migration-history SELECT access failed.'
+SELECT 1 / 0;
+\endif
+SELECT current_database() AS database_name, current_user AS auditor,
+       current_setting('transaction_read_only') AS transaction_read_only,
+       ssl.ssl AS server_session_tls, ssl.version AS server_session_tls_version
+FROM pg_stat_ssl ssl WHERE ssl.pid = pg_backend_pid();
+
+-- Missing histories produce an explicit row. Existing histories emit exact IDs.
+SELECT CASE WHEN to_regclass(format('%I.%I', schema_name, history_name)) IS NULL
+    THEN format('SELECT %L AS track, NULL::text AS migration_id, false AS history_exists;', track)
+    ELSE format('SELECT %L AS track, "MigrationId"::text AS migration_id, true AS history_exists FROM %I.%I UNION ALL SELECT %L, NULL::text, true WHERE NOT EXISTS (SELECT 1 FROM %I.%I) ORDER BY migration_id;',
+                track, schema_name, history_name, track, schema_name, history_name)
+    END
+FROM (VALUES
+    ('Accounts','andril_identity','__EFMigrationsHistory'),
+    ('Economy','andril_economy','__EFMigrationsHistory_Economy'),
+    ('FinancialAuthority','andril_security_authority','__EFMigrationsHistory_Authority'),
+    ('Social','andril_social','__EFMigrationsHistory_Social'),
+    ('SocialRuntime','andril_social','__EFMigrationsHistory_SocialRuntime'),
+    ('Groups','andril_groups','__EFMigrationsHistory_Groups'),
+    ('Learning','andril_learning','__EFMigrationsHistory_Learning'),
+    ('LearningCatalogue','andril_learning','__EFMigrationsHistory_LearningCatalogue'),
+    ('LearningCircles','andril_learning','__EFMigrationsHistory_LearningCircles'),
+    ('LearningPeerActivities','andril_learning','__EFMigrationsHistory_LearningPeers'),
+    ('LearningPrivateActivities','andril_learning','__EFMigrationsHistory_LearningPrivateActivities'),
+    ('LearningPublications','andril_learning','__EFMigrationsHistory_LearningPublications'),
+    ('LearningXpRead','andril_learning','__EFMigrationsHistory_LearningXpRead'),
+    ('LearningAi','andril_ai','__EFMigrationsHistory_AI'),
+    ('Diary','andril_diary','__EFMigrationsHistory_Diary'),
+    ('HobbiesGallery','andril_hobbies','__EFMigrationsHistory_Gallery'),
+    ('HobbiesMap','andril_hobbies','__EFMigrationsHistory_Map'),
+    ('HobbiesCommunity','andril_hobbies','__EFMigrationsHistory_HobbiesCommunity'),
+    ('MessagingStore','andril_chat','__EFMigrationsHistory_Messaging'),
+    ('Notifications','andril_notifications','__EFMigrationsHistory_Notifications')
+) AS tracks(track, schema_name, history_name)
+\gexec
+ROLLBACK;

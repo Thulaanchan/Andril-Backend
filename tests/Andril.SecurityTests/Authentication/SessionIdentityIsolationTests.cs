@@ -4,6 +4,7 @@ using System.Net;
 using System.Net.Http.Json;
 using Andril.Common.Accounts;
 using Microsoft.AspNetCore.TestHost;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Xunit;
@@ -12,6 +13,30 @@ namespace Andril.SecurityTests.Authentication;
 
 public sealed class SessionIdentityIsolationTests
 {
+    [Fact]
+    public async Task ConfiguredAccountsGrantIssuerWithoutProviderSessionAuthorityFailsClosedBeforeRegistration()
+    {
+        var accounts = new Accounts();
+        using var authentication = new AuthenticationFactory(identityHandler: new IdentityHandler());
+        using var host = authentication.WithWebHostBuilder(builder =>
+        {
+            builder.ConfigureAppConfiguration((_, config) => config.AddInMemoryCollection(
+                new Dictionary<string, string?>
+                {
+                    ["ConnectionStrings:AndrilAccountsGrantIssuer"] =
+                        "Host=127.0.0.1;Database=andril_test;Username=andril_accounts_grant_issuer"
+                }));
+            builder.ConfigureTestServices(services =>
+                services.Replace(ServiceDescriptor.Singleton<IAccountRepository>(accounts)));
+        });
+        using var client = host.CreateClient();
+        client.DefaultRequestHeaders.Authorization = new("Bearer", authentication.Token());
+        using var response = await client.PostAsync("/api/v1/account/initialize", null);
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, response.StatusCode);
+        Assert.True(response.Headers.CacheControl?.NoStore);
+        Assert.Equal(0, accounts.Calls);
+    }
+
     [Fact]
     public async Task EarlierConfirmationCannotBypassLaterProviderDenial()
     {

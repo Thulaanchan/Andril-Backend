@@ -11,17 +11,20 @@ namespace Andril.API.Extensions;
 public static class AuthenticationServiceCollectionExtensions
 {
     public static IServiceCollection AddSupabaseAuthentication(
-        this IServiceCollection services, IConfiguration configuration)
+        this IServiceCollection services, IConfiguration configuration, bool isDevelopment)
     {
+        if (!isDevelopment && configuration.GetValue<bool>("SupabaseAuth:AllowLoopbackQaIssuer"))
+            throw new InvalidOperationException("Development issuer configuration is prohibited in deployed environments.");
         services.AddHttpContextAccessor();
         services.AddScoped<ICurrentUser, HttpCurrentUser>();
         services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme).AddJwtBearer(options =>
         {
             var settings = configuration.GetSection("SupabaseAuth").Get<SupabaseAuthOptions>() ?? new();
+            var loopbackQa = isDevelopment && settings.AllowLoopbackQaIssuer;
             options.MapInboundClaims = false;
             options.SaveToken = false;
             options.IncludeErrorDetails = false;
-            options.RequireHttpsMetadata = true;
+            options.RequireHttpsMetadata = !loopbackQa;
             options.Events = new JwtBearerEvents
             {
                 OnTokenValidated = context =>
@@ -32,7 +35,7 @@ public static class AuthenticationServiceCollectionExtensions
                 }
             };
 
-            if (!settings.TryGetIssuer(out var issuer))
+            if (!settings.TryGetIssuer(out var issuer, isDevelopment))
             {
                 // Keep public health available, but authenticate nobody until the
                 // operator explicitly confirms a supported asymmetric signing key.
@@ -50,9 +53,9 @@ public static class AuthenticationServiceCollectionExtensions
                 MaxResponseContentBufferSize = 1024 * 1024
             };
             options.ConfigurationManager = new ConfigurationManager<OpenIdConnectConfiguration>(
-                issuer + "/.well-known/jwks.json",
-                new SupabaseJwksRetriever(issuer, settings.SigningAlgorithm),
-                new HttpDocumentRetriever(options.Backchannel) { RequireHttps = true })
+                SupabaseAuthOptions.AuthEndpoint(issuer, "/.well-known/jwks.json", loopbackQa),
+                new SupabaseJwksRetriever(issuer, settings.SigningAlgorithm, loopbackQa),
+                new HttpDocumentRetriever(options.Backchannel) { RequireHttps = !loopbackQa })
             {
                 AutomaticRefreshInterval = TimeSpan.FromMinutes(10),
                 RefreshInterval = TimeSpan.FromMinutes(1),

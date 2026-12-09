@@ -2,7 +2,10 @@ name: ANDRIL Member-03 Map QA
 
 on:
   push:
-    branches: [Member-3]
+    branches: [Develop, Member-3]
+  pull_request:
+    branches: [Develop]
+    types: [opened, synchronize, reopened]
 
 permissions:
   contents: read
@@ -17,7 +20,7 @@ defaults:
 
 jobs:
   map-postgres:
-    if: github.ref == 'refs/heads/Member-3'
+    if: github.event_name == 'push' || (github.event.pull_request.head.repo.full_name == github.repository && (github.event.pull_request.head.ref == 'Member-3' || github.event.pull_request.head.ref == 'Member-5' || github.event.pull_request.head.ref == 'm5/batch01-map-qa-inventory-count'))
     runs-on: ubuntu-24.04
     timeout-minutes: 50
     services:
@@ -36,12 +39,16 @@ jobs:
           --health-timeout 3s
           --health-retries 12
     steps:
-      - name: Verify exact Member-3 ref
-        run: if ($env:GITHUB_REF -cne 'refs/heads/Member-3') { throw 'Unauthorized ref.' }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
+      - uses: actions/cache@v4
+        with:
+          path: ~/.nuget/packages
+          key: nuget-map-${{ runner.os }}-${{ hashFiles('**/*.csproj') }}
+          restore-keys: |
+            nuget-map-${{ runner.os }}-
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           global-json-file: global.json

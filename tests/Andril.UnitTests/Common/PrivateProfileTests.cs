@@ -128,9 +128,9 @@ public sealed class PrivateProfileTests
     }
 
     [Theory]
-    [InlineData("learning")]
-    [InlineData("hobbies")]
-    public async Task ExistingShellsNeverCompleteOnboardingOrAuthorizeModuleHome(string module)
+    [InlineData("learning", "learning_display_name")]
+    [InlineData("hobbies", "hobbies_display_name")]
+    public async Task ExistingShellsNeverCompleteOnboardingOrAuthorizeModuleHome(string module, string expectedBlocker)
     {
         var f = new Fixture(module);
         var reader = new PrivateProfileCompletionReader(f.Service);
@@ -138,7 +138,7 @@ public sealed class PrivateProfileTests
         await f.Service.CreateAsync(module);
         var status = await onboarding.GetAsync();
         Assert.Equal("profile_setup", status.NextStep);
-        Assert.Equal("approved_profile_contract", status.BlockingDependency);
+        Assert.Equal(expectedBlocker, status.BlockingDependency);
         Assert.False(status.Progress.PrivateProfileComplete);
         Assert.False(status.OnboardingComplete);
         Assert.False(status.ModuleHomeAuthorized);
@@ -232,17 +232,18 @@ public sealed class PrivateProfileTests
     }
 
     [Theory]
-    [InlineData("learning")]
-    [InlineData("hobbies")]
-    public async Task OtherModuleNamesDoNotEnablePrivateCompletion(string module)
+    [InlineData("learning", false, "approved_profile_contract")]
+    [InlineData("hobbies", true, null)]
+    public async Task ModuleCompletionEvaluatesApprovedModuleContractsIndependently(string module, bool expectedComplete, string? expectedBlocker)
     {
         var f = new Fixture(module);
         f.Profile = PrivateModuleProfile.Create(f.Account.Id, module, f.GetUtcNow());
         f.Profile.SetDraftFields(new("Independent Name", null, "private"));
         var status = await new OnboardingStatusService(f, f, f, f, new PrivateProfileCompletionReader(f.Service)).GetAsync();
-        Assert.False(status.Progress.PrivateProfileComplete);
-        Assert.Equal("approved_profile_contract", status.BlockingDependency);
-        Assert.False(status.OnboardingComplete);
+        Assert.Equal(expectedComplete, status.Progress.PrivateProfileComplete);
+        Assert.Equal(expectedBlocker, status.BlockingDependency);
+        Assert.Equal(expectedComplete, status.OnboardingComplete);
+        Assert.False(status.ModuleHomeAuthorized);
     }
 
     [Theory]

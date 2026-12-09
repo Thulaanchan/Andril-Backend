@@ -92,7 +92,8 @@ public sealed class AccountPersistenceTests
     [LocalPostgresFact]
     public async Task MigrationRollback_PreservesUnrelatedTables()
     {
-        await using var database = await LocalAccountDatabase.CreateAsync();
+        await using var database = await LocalAccountDatabase.CreateAsync(
+            "20261114000100_InitialAccounts");
         await using var db = database.Open();
         await db.Database.ExecuteSqlRawAsync("CREATE TABLE public.teammate_sentinel (id integer PRIMARY KEY)");
         await db.GetService<IMigrator>().MigrateAsync("0");
@@ -168,7 +169,7 @@ internal sealed class LocalAccountDatabase : IAsyncDisposable
         this.adminConnection = adminConnection; this.connection = connection; this.name = name;
     }
 
-    internal static async Task<LocalAccountDatabase> CreateAsync()
+    internal static async Task<LocalAccountDatabase> CreateAsync(string? targetMigration = null)
     {
         var settings = new NpgsqlConnectionStringBuilder(Environment.GetEnvironmentVariable("ANDRIL_M2_TEST_POSTGRES"));
         if (settings.Host is not ("localhost" or "127.0.0.1" or "::1") || settings.Database != "postgres")
@@ -188,7 +189,8 @@ internal sealed class LocalAccountDatabase : IAsyncDisposable
         try
         {
             await using var db = database.Open();
-            await db.Database.MigrateAsync();
+            if (targetMigration is null) await db.Database.MigrateAsync();
+            else await db.GetService<IMigrator>().MigrateAsync(targetMigration);
             return database;
         }
         catch { await database.DisposeAsync(); throw; }

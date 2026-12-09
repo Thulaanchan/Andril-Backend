@@ -76,10 +76,8 @@ function Invoke-QaRestore([string]$Project, [string]$Gate, [string]$PackageCache
     if ($LASTEXITCODE -ne 0) { throw 'Could not inspect repository audit settings.' }
     $bypass = Select-String -LiteralPath $settings -Pattern 'NuGetAuditSuppress|<NuGetAudit>\s*false|<(NoWarn|WarningsNotAsErrors)>[^<]*NU190[0345]|RestoreAuditSources'
     if ($bypass) { throw 'Review repository settings that override the required NuGet audit.' }
-    # Separate from the safe report directory. This package cache lives until the job ends.
-    $packages = Join-Path $env:RUNNER_TEMP $PackageCache
     Invoke-CheckedDotnet @('restore', $Project, '--configfile', "$PSScriptRoot/NuGet.Member02.config",
-        '--packages', $packages, '--no-http-cache', '--force', '-p:NuGetAudit=true', '-p:NuGetAuditMode=all',
+        '--no-http-cache', '-p:NuGetAudit=true', '-p:NuGetAuditMode=all',
         '-p:NuGetAuditLevel=low', '-warnAsError:NU1900,NU1903,NU1904,NU1905', '-clp:NoSummary') $Gate -Audit
 }
 
@@ -148,7 +146,7 @@ function Invoke-QaTests([string]$Suite, [string]$Project, $Expected, [switch]$Co
 }
 
 function Invoke-OfflineQa($Inventory) {
-    Remove-Item Env:ANDRIL_M2_TEST_POSTGRES, Env:ANDRIL_M3_TEST_POSTGRES, Env:ANDRIL_M2_TEST_POSTGRES_ALLOW_ROLES, Env:ANDRIL_RUN_LIVEKIT_SANDBOX -ErrorAction SilentlyContinue
+    Remove-Item Env:ANDRIL_M2_TEST_POSTGRES, Env:ANDRIL_M3_TEST_POSTGRES, Env:ANDRIL_M2_TEST_POSTGRES_ALLOW_ROLES, Env:ANDRIL_M2_TEST_ACCOUNTS_RUNTIME_PASSWORD, Env:ANDRIL_RUN_LIVEKIT_SANDBOX -ErrorAction SilentlyContinue
     $suites = [ordered]@{
         unit = 'tests/Andril.UnitTests/Andril.UnitTests.csproj'
         security = 'tests/Andril.SecurityTests/Andril.SecurityTests.csproj'
@@ -228,7 +226,7 @@ function Invoke-RelationalQa($Inventory) {
     if ($env:GITHUB_ACTIONS -ne 'true' -or $ServiceId -cnotmatch '^[0-9a-f]{64}$') {
         throw 'The relational gate requires the isolated GitHub Actions job service.'
     }
-    Remove-Item Env:ANDRIL_M3_TEST_POSTGRES, Env:ANDRIL_M2_TEST_POSTGRES, Env:ANDRIL_M2_TEST_POSTGRES_ALLOW_ROLES -ErrorAction SilentlyContinue
+    Remove-Item Env:ANDRIL_M3_TEST_POSTGRES, Env:ANDRIL_M2_TEST_POSTGRES, Env:ANDRIL_M2_TEST_POSTGRES_ALLOW_ROLES, Env:ANDRIL_M2_TEST_ACCOUNTS_RUNTIME_PASSWORD -ErrorAction SilentlyContinue
     $port = & docker port $ServiceId '5432/tcp' 2>&1
     if ($LASTEXITCODE -ne 0 -or "$port" -cne '127.0.0.1:55432') { throw 'Unexpected PostgreSQL service port binding.' }
     $budget = [Diagnostics.Stopwatch]::StartNew()
@@ -242,8 +240,9 @@ function Invoke-RelationalQa($Inventory) {
     }
     $probesPassed = $false
     $password = [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(24))
+    $runtimePassword = [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(32))
     try {
-        "SET statement_timeout = '15s'; CREATE ROLE andril_qa_fixture LOGIN CREATEDB CREATEROLE NOSUPERUSER NOBYPASSRLS PASSWORD '$password';" |
+        "SET statement_timeout = '15s'; CREATE ROLE andril_qa_fixture LOGIN CREATEDB CREATEROLE NOSUPERUSER NOBYPASSRLS PASSWORD '$password'; CREATE ROLE andril_accounts_runtime LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS PASSWORD '$runtimePassword'; CREATE ROLE anon NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS; CREATE ROLE authenticated NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS; GRANT anon, authenticated TO andril_qa_fixture WITH SET TRUE, INHERIT FALSE;" |
             & docker exec -i $ServiceId psql -X -U postgres -d postgres -v ON_ERROR_STOP=1 *> $null
         if ($LASTEXITCODE -ne 0) { throw 'Could not provision the restricted disposable fixture bootstrap role.' }
         $env:PGPASSWORD = $password
@@ -285,6 +284,7 @@ COMMIT;
         Add-Detail "- Relational selection includes $($expected.Count) M2 methods and excludes $($Inventory.offlineOnlySkips.Count) other environment-dependent methods."
         $env:ANDRIL_M2_TEST_POSTGRES = "Host=127.0.0.1;Port=55432;Database=postgres;Username=andril_qa_fixture;Password=$password;SSL Mode=Disable;Timeout=5"
         $env:ANDRIL_M2_TEST_POSTGRES_ALLOW_ROLES = '1'
+        $env:ANDRIL_M2_TEST_ACCOUNTS_RUNTIME_PASSWORD = $runtimePassword
         foreach ($partition in $partitions.Keys) {
             $state = $states[$partition]
             if ($budget.Elapsed -ge $deadline) {
@@ -298,7 +298,7 @@ COMMIT;
         if (@($states.Values | Where-Object outcome -cne 'Passed').Count) { throw 'M2 relational verification incomplete or unsuccessful.' }
     } finally {
         Remove-Item Env:PGPASSWORD, Env:PGSSLMODE, Env:PGCONNECT_TIMEOUT, Env:PGOPTIONS, Env:ANDRIL_M2_TEST_POSTGRES,
-            Env:ANDRIL_M2_TEST_POSTGRES_ALLOW_ROLES -ErrorAction SilentlyContinue
+            Env:ANDRIL_M2_TEST_POSTGRES_ALLOW_ROLES, Env:ANDRIL_M2_TEST_ACCOUNTS_RUNTIME_PASSWORD -ErrorAction SilentlyContinue
         if ($probesPassed) {
             $cleanup = Get-QaPostgresSnapshot $ServiceId -Cleanup
             Write-QaRelationalEvent $out 'relational' 'Fixture cleanup observation' $cleanup
@@ -333,7 +333,7 @@ function Invoke-GitleaksQa {
         if ($LASTEXITCODE -ne 0) { throw 'Could not export the tracked checkout for scanning.' }
         $dispositions = $null
         try {
-            $dispositions = Read-QaHistoryDispositions "$PSScriptRoot/member-02-gitleaks-dispositions.json"
+            $dispositions = Read-QaHistoryDispositions "$PSScriptRoot/member-02-gitleaks-dispositions.json" -RequireComplete
         } catch {
             Add-Detail '- Historical disposition evidence is missing or invalid.'
         }
@@ -342,11 +342,23 @@ function Invoke-GitleaksQa {
             $report = Join-Path $raw "$mode.json"
             $arguments = @($mode, '--redact=100', '--exit-code=42', '--no-banner', '--no-color',
                 '--report-format=json', "--report-path=$report", '--timeout=300')
-            if ($mode -eq 'git') { $arguments += @('--log-opts=--full-history --diff-merges=first-parent HEAD', $repo) }
+            $activeDispositions = $dispositions
+            if ($mode -eq 'git') {
+                $scope = Get-QaHistoryScope $repo HEAD $dispositions
+                $activeDispositions = $scope.expected
+                $arguments += @("--log-opts=$($scope.logOptions)", $repo)
+                [ordered]@{
+                    revision = $scope.revision
+                    logOptions = $scope.logOptions
+                    commitCount = $scope.commitCount
+                    expectedFingerprints = @($scope.expected.Keys | Sort-Object)
+                    outOfScopeFingerprints = @($scope.outside | Sort-Object)
+                } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $out 'gitleaks-scope.json') -Encoding utf8
+            }
             else { $arguments += $source }
             & $scanner @arguments *> $null
             $code = $LASTEXITCODE
-            $result = Get-QaGitleaksResult $mode $code $report $dispositions
+            $result = Get-QaGitleaksResult $mode $code $report $activeDispositions
             $result | ConvertTo-Json -Depth 5 |
                 Set-Content -LiteralPath (Join-Path $out "gitleaks-$mode.json") -Encoding utf8
             Add-Detail ("- Gitleaks {0} {1}. Raw findings: {2}. Accepted history: {3}. Unresolved history: {4}. Missing dispositions: {5}. Current source: {6}." -f
@@ -354,8 +366,16 @@ function Invoke-GitleaksQa {
                 $result.missingDispositions, $result.currentSource)
             $failed = $failed -or ($result.status -ne 'passed')
         }
+        $global:LASTEXITCODE = 0
         & "$PSScriptRoot/Test-Member02GitleaksQa.ps1"
+        $verifierSucceeded = $?
+        $verifierNativeExit = $LASTEXITCODE
         if ($failed) { throw 'Secret scanning failed. See the redacted reports.' }
+        if (!$verifierSucceeded) { throw 'Gitleaks verifier execution failed.' }
+        if ($verifierNativeExit -notin 0, 128, -1) {
+            throw "Unexpected native exit code during Gitleaks verifier: $verifierNativeExit."
+        }
+        $global:LASTEXITCODE = 0
     } catch {
         Add-Detail '- Gitleaks gate failed.'
         throw 'Gitleaks verification did not complete successfully.'

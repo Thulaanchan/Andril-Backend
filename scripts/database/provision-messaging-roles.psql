@@ -1,0 +1,80 @@
+-- Run interactively with psql as an approved database role administrator,
+-- after all Messaging migrations. Supply -v accounts_runtime_role=NAME.
+-- psql's \password prompts without echoing or placing secrets in arguments.
+\set ON_ERROR_STOP on
+-- Deliberately raise SQL error on a failed preflight. psql \quit ignores an
+-- exit-code argument and otherwise reports success without running the script.
+\if :{?expected_database}
+\else
+\echo 'Set expected_database to the reviewed target database.'
+SELECT 1/0;
+\endif
+SELECT current_database() = :'expected_database' AS messaging_provision_target_ok \gset
+\if :messaging_provision_target_ok
+\else
+\echo 'STOP: unexpected database target.'
+SELECT 1/0;
+\endif
+\if :{?accounts_runtime_role}
+\else
+\echo 'Set accounts_runtime_role to the existing shared Accounts login.'
+SELECT 1/0;
+\endif
+
+BEGIN;
+CREATE ROLE andril_chat_runtime LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE
+    NOINHERIT NOBYPASSRLS;
+CREATE ROLE andril_chat_grant_issuer LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE
+    NOINHERIT NOBYPASSRLS;
+\password andril_chat_runtime
+\password andril_chat_grant_issuer
+
+-- Use only the reviewed owner for schema/object ACLs. Preserve prior SET access.
+SELECT current_user AS acl_admin, pg_has_role(current_user, 'andril_application_owner', 'SET') AS acl_had_set \gset
+\if :acl_had_set
+\else
+DO $owner_access$ BEGIN
+ IF EXISTS(SELECT 1 FROM pg_auth_members WHERE roleid='andril_application_owner'::regrole AND member=current_user::regrole AND grantor=current_user::regrole) THEN RAISE EXCEPTION 'Existing self-granted membership requires reviewed reconciliation'; END IF;
+ EXECUTE format('GRANT andril_application_owner TO %I WITH ADMIN FALSE, INHERIT FALSE, SET TRUE',current_user);
+END $owner_access$;
+\endif
+SET LOCAL ROLE andril_application_owner;
+REVOKE ALL ON SCHEMA andril_chat FROM PUBLIC;
+REVOKE ALL ON ALL TABLES IN SCHEMA andril_chat FROM PUBLIC,
+    andril_chat_runtime, andril_chat_grant_issuer, :"accounts_runtime_role";
+REVOKE EXECUTE ON ALL FUNCTIONS IN SCHEMA andril_chat FROM PUBLIC,
+    andril_chat_runtime, andril_chat_grant_issuer, :"accounts_runtime_role";
+REVOKE ALL ON SCHEMA andril_chat FROM :"accounts_runtime_role";
+
+GRANT USAGE ON SCHEMA andril_chat TO andril_chat_runtime, andril_chat_grant_issuer;
+GRANT EXECUTE ON FUNCTION andril_chat.issue_operation_grant(
+    text,uuid,uuid,text,uuid,uuid,uuid,text,text,uuid,integer,bigint)
+    TO andril_chat_grant_issuer;
+GRANT EXECUTE ON FUNCTION
+    andril_chat.create_or_get_conversation(uuid,text,uuid,uuid,uuid),
+    andril_chat.append_message(uuid,uuid,text,uuid,uuid,text,text,timestamptz),
+    andril_chat.read_messages(uuid,text,uuid,uuid,integer),
+    andril_chat.read_message(uuid,text,uuid,uuid,uuid),
+    andril_chat.list_conversations(uuid,varchar,uuid,integer),
+    andril_chat.create_or_sync_group_conversation(uuid,varchar,uuid,uuid,uuid),
+    andril_chat.read_messages_before(uuid,varchar,uuid,uuid,timestamptz,integer),
+    andril_chat.record_message_receipt(uuid,varchar,uuid,uuid,uuid,varchar,timestamptz),
+    andril_chat.read_message_receipts(uuid,varchar,uuid,uuid,uuid),
+    andril_chat.create_call_session(uuid,varchar,uuid,varchar,varchar,uuid,uuid,uuid,timestamptz),
+    andril_chat.read_call_session(uuid,varchar,uuid,uuid),
+    andril_chat.transition_call_session(uuid,bigint,varchar,timestamptz),
+    andril_chat.record_call_webhook_event(varchar,varchar,varchar,varchar,timestamptz)
+    TO andril_chat_runtime;
+
+RESET ROLE;
+\if :acl_had_set
+\else
+DO $owner_release$ BEGIN
+ EXECUTE format('REVOKE andril_application_owner FROM %I GRANTED BY %I',current_user,current_user);
+END $owner_release$;
+\endif
+-- The release operator grants CONNECT on the target database to these two
+-- logins, then configures separate secret-backed connection strings.
+-- Neither role receives direct table access, role membership, or issuer access
+-- through the shared Accounts login.
+COMMIT;

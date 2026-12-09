@@ -126,7 +126,10 @@ internal sealed class ChatPrototypeTestHost : IAsyncDisposable
                 result = new ProbeResult(user.IsAuthenticated, user.UserId, state.Actor, state);
             }));
         });
-        return result ?? throw new InvalidOperationException("Synthetic probe did not execute.");
+        if (result is null)
+            throw new InvalidOperationException("Synthetic probe did not execute.");
+        await result.State.DisposedTask.WaitAsync(TimeSpan.FromSeconds(5));
+        return result;
     }
 
     public async ValueTask DisposeAsync()
@@ -171,9 +174,11 @@ internal sealed class ChatPrototypeTestHost : IAsyncDisposable
 
     internal sealed class RequestActorState : IDisposable
     {
+        private readonly TaskCompletionSource _disposed = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal ChatAuthorizedActor? Actor { get; set; }
         internal bool IsDisposed { get; private set; }
-        public void Dispose() { Actor = null; IsDisposed = true; }
+        internal Task DisposedTask => _disposed.Task;
+        public void Dispose() { Actor = null; IsDisposed = true; _disposed.TrySetResult(); }
         public override string ToString() => nameof(RequestActorState);
     }
 

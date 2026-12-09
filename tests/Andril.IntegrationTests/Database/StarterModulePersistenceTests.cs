@@ -101,7 +101,11 @@ public sealed class StarterModulePersistenceTests
         await Service(db, account).SelectAsync("learning", null);
         await Reject(account.Id, "hobbies", null, PostgresErrorCodes.UniqueViolation);
         Assert.True(await db.Database.SqlQueryRaw<bool>("SELECT relrowsecurity AS \"Value\" FROM pg_class WHERE oid = 'andril_identity.account_starter_memberships'::regclass").SingleAsync());
-        Assert.Equal(0, await db.Database.SqlQueryRaw<int>("SELECT count(*)::int AS \"Value\" FROM pg_policies WHERE schemaname = 'andril_identity' AND tablename = 'account_starter_memberships'").SingleAsync());
+        Assert.Equal(1, await db.Database.SqlQueryRaw<int>("""
+            SELECT count(*)::int AS "Value" FROM pg_policies
+            WHERE schemaname = 'andril_identity' AND tablename = 'account_starter_memberships'
+              AND policyname = 'accounts_runtime_guard' AND permissive = 'RESTRICTIVE'
+            """).SingleAsync());
     }
 
     [LocalPostgresFact]

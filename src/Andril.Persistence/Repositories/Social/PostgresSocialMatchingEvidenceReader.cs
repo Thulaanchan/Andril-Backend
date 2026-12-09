@@ -6,7 +6,11 @@ using Microsoft.EntityFrameworkCore;
 namespace Andril.Persistence.Repositories.Social;
 
 /// <summary>Reads only the standing and evidence visible to the verified Social caller.</summary>
-public sealed class PostgresSocialMatchingEvidenceReader(PostgresSocialQuestionnaireLifecycleRepository scope, bool includeInterests = false, bool includePersonality = false)
+public sealed class PostgresSocialMatchingEvidenceReader(
+    PostgresSocialQuestionnaireLifecycleRepository scope,
+    bool includeInterests = false,
+    bool includePersonality = false,
+    bool includeEligibilityProjection = false)
 {
     public Task<List<SocialMatchingEvidenceRecord>> ReadAsync(Guid caller, Guid? target, int maximum, CancellationToken token) =>
         scope.InAuthorizedTransactionAsync(caller, async (db, ct) =>
@@ -26,6 +30,37 @@ public sealed class PostgresSocialMatchingEvidenceReader(PostgresSocialQuestionn
                 FROM andril_social.read_social_matching_evidence({caller}, {target}, {maximum})
                 """).ToListAsync(ct);
             if (rows.Count == 0) return rows;
+            if (includeEligibilityProjection)
+            {
+                var eligibility = await db.Database.SqlQuery<EligibilityEvidence>($"""
+                    SELECT profile_id AS "ProfileId", is_opted_in AS "IsOptedIn", is_active AS "IsActive",
+                        is_blocked_by_caller AS "IsBlockedByCaller",
+                        is_caller_blocked_by_candidate AS "IsCallerBlockedByCandidate"
+                    FROM andril_social.read_social_matching_eligibility({caller}, {target}, {maximum})
+                    """).ToDictionaryAsync(row => row.ProfileId, ct);
+                if (eligibility.Count != rows.Count || rows.Any(row => !eligibility.ContainsKey(row.ProfileId)))
+                    throw new AccountStoreUnavailableException();
+                rows = rows.Select(row => eligibility[row.ProfileId].Apply(row)).ToList();
+            }
+            else
+            {
+                var projected = new List<SocialMatchingEvidenceRecord>(rows.Count);
+                foreach (var row in rows)
+                {
+                    var decision = await db.Database.SqlQuery<string>($"""
+                        SELECT decision AS "Value" FROM andril_social.social_safety_decision({caller}, {row.ProfileId})
+                        """).SingleAsync(ct);
+                    var allowed = string.Equals(decision, "allowed", StringComparison.Ordinal);
+                    projected.Add(row with
+                    {
+                        IsOptedIn = allowed,
+                        IsActive = allowed,
+                        IsBlockedByCaller = string.Equals(decision, "blocked_by_caller", StringComparison.Ordinal),
+                        IsCallerBlockedByCandidate = string.Equals(decision, "blocked_by_candidate", StringComparison.Ordinal)
+                    });
+                }
+                rows = projected;
+            }
             if (includeInterests)
             {
                 var interests = await db.Database.SqlQuery<InterestEvidence>($"""
@@ -50,6 +85,22 @@ public sealed class PostgresSocialMatchingEvidenceReader(PostgresSocialQuestionn
             }
             return rows;
         }, token);
+
+    private sealed record EligibilityEvidence(
+        Guid ProfileId,
+        bool IsOptedIn,
+        bool IsActive,
+        bool IsBlockedByCaller,
+        bool IsCallerBlockedByCandidate)
+    {
+        public SocialMatchingEvidenceRecord Apply(SocialMatchingEvidenceRecord row) => row with
+        {
+            IsOptedIn = IsOptedIn,
+            IsActive = IsActive,
+            IsBlockedByCaller = IsBlockedByCaller,
+            IsCallerBlockedByCandidate = IsCallerBlockedByCandidate
+        };
+    }
 
     private sealed record InterestEvidence(Guid ProfileId, Guid[]? InterestIds, long Revision);
 
@@ -99,5 +150,9 @@ public sealed record SocialMatchingEvidenceRecord(
     [System.ComponentModel.DataAnnotations.Schema.NotMapped, JsonIgnore] public long InterestsRevision { get; init; }
     [System.ComponentModel.DataAnnotations.Schema.NotMapped, JsonIgnore] public PersonalityArchetypeConfirmation? Confirmation { get; init; }
     [System.ComponentModel.DataAnnotations.Schema.NotMapped, JsonIgnore] public long ConfirmationRevision { get; init; }
+    [System.ComponentModel.DataAnnotations.Schema.NotMapped, JsonIgnore] public bool IsOptedIn { get; init; }
+    [System.ComponentModel.DataAnnotations.Schema.NotMapped, JsonIgnore] public bool IsActive { get; init; }
+    [System.ComponentModel.DataAnnotations.Schema.NotMapped, JsonIgnore] public bool IsBlockedByCaller { get; init; }
+    [System.ComponentModel.DataAnnotations.Schema.NotMapped, JsonIgnore] public bool IsCallerBlockedByCandidate { get; init; }
     public override string ToString() => "SocialMatchingEvidenceRecord [private]";
 }

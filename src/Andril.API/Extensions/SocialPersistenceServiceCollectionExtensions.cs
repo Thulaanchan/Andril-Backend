@@ -115,16 +115,18 @@ public static class SocialPersistenceServiceCollectionExtensions
                     socialSettings.Database != identitySettings.Database || socialSettings.Username != identitySettings.Username)
                     throw new InvalidOperationException("The Accounts and Social database connections must match.");
 
-                // The questionnaire routes require their own migration history even when matching is disabled.
-                if ((await database.Database.GetPendingMigrationsAsync(cancellationToken))
-                    .Any(id => string.CompareOrdinal(id, "20261127203424_SocialQuestionnaireLifecycle") <= 0))
-                    throw new InvalidOperationException("The Social questionnaire migrations must be applied before activation.");
-
                 await using var tx = await database.Database.BeginTransactionAsync(cancellationToken);
                 await database.Database.ExecuteSqlInterpolatedAsync($"SELECT set_config('role', {runtime.RuntimeRole}, true)", cancellationToken);
+                var historyExists = await database.Database.SqlQueryRaw<bool>(
+                    """SELECT to_regclass('andril_social."__EFMigrationsHistory_Social"') IS NOT NULL AS "Value" """)
+                    .SingleAsync(cancellationToken);
+                if (!historyExists)
+                    throw new InvalidOperationException("The Social questionnaire migrations must be applied before activation.");
+
                 var access = await database.Database.SqlQueryRaw<bool>("""
                     SELECT (current_user <> session_user AND NOT rolsuper AND NOT rolbypassrls AND NOT rolcreatedb AND NOT rolcreaterole
                         AND has_schema_privilege('andril_social','USAGE')
+                        AND has_table_privilege('andril_social."__EFMigrationsHistory_Social"','SELECT')
                         AND has_function_privilege('andril_social.questionnaire_owner_visible(uuid)','EXECUTE')
                         AND EXISTS (SELECT 1 FROM pg_constraint
                             WHERE conname = 'fk_social_questionnaire_current_social_profile' AND convalidated
@@ -139,6 +141,16 @@ public static class SocialPersistenceServiceCollectionExtensions
                     FROM pg_roles WHERE rolname = current_user
                     """).SingleAsync(cancellationToken);
                 if (!access) throw new InvalidOperationException("Social questionnaire database privileges are invalid.");
+
+                // Verify migration history inside the role-switched transaction so Accounts runtime never needs direct Social schema access.
+                var appliedMigrations = await database.Database.SqlQueryRaw<string>(
+                    """SELECT "MigrationId" AS "Value" FROM andril_social."__EFMigrationsHistory_Social" """)
+                    .ToListAsync(cancellationToken);
+                var requiredMigrations = database.Database.GetMigrations()
+                    .Where(id => string.CompareOrdinal(id, "20261127203424_SocialQuestionnaireLifecycle") <= 0);
+                if (requiredMigrations.Except(appliedMigrations, StringComparer.Ordinal).Any())
+                    throw new InvalidOperationException("The Social questionnaire migrations must be applied before activation.");
+
                 await tx.RollbackAsync(cancellationToken);
             }
             catch (Exception error) when (error is DbException or TimeoutException)

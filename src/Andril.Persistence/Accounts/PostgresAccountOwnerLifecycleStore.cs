@@ -6,6 +6,7 @@ using Andril.Persistence.DbContexts;
 using Microsoft.EntityFrameworkCore;
 
 [assembly: System.Runtime.CompilerServices.InternalsVisibleTo("Andril.API")]
+[assembly: System.Runtime.CompilerServices.InternalsVisibleTo("Andril.SecurityTests")]
 
 namespace Andril.Persistence.Accounts;
 

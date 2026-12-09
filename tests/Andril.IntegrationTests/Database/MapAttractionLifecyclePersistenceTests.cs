@@ -42,7 +42,9 @@ public sealed partial class MapAttractionLifecyclePersistenceTests
             "20261121185145_AddMapSubmissionSessionUniqueness",
             "20261125022647_AddMapAttractionLifecycle",
             "20261126092843_AddMapPrivateMedia",
-            "20261127014224_AddMapModeration"
+            "20261127014224_AddMapModeration",
+            "20261202010100_HardenHobbiesMapAndFlightPointsSecurity",
+            "20261203030000_FlightPointsGrantUniqueness"
         },production.Database.GetMigrations());
         Assert.False(production.Database.HasPendingModelChanges());
         using var test=new MappingContext(new DbContextOptionsBuilder<MappingContext>().UseNpgsql("Host=127.0.0.1;Database=model_only;Enlist=false").Options);

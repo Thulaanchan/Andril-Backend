@@ -1,6 +1,10 @@
 <Project Sdk="Microsoft.NET.Sdk.Web">
   <PropertyGroup>
     <AssemblyName>Andril.API</AssemblyName>
+    <UserSecretsId>andril-backend-api-dev</UserSecretsId>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(SixLaborsLicenseFile)' != '' or '$(SixLaborsLicenseKey)' != ''">
+    <DefineConstants>$(DefineConstants);ANDRIL_PROFILE_PHOTO_PROCESSOR</DefineConstants>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\Andril.Shared\Andril.Shared.csproj" />
@@ -13,6 +17,14 @@
     <ProjectReference Include="..\Andril.Economy\Andril.Economy.csproj" />
     <ProjectReference Include="..\Andril.AI\Andril.AI.csproj" />
     <ProjectReference Include="..\Andril.Persistence\Andril.Persistence.csproj" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(SixLaborsLicenseFile)' != '' or '$(SixLaborsLicenseKey)' != ''">
+    <ProjectReference Include="..\Andril.ProfilePhotoProcessor\Andril.ProfilePhotoProcessor.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="../../contracts/openapi/andril-api.v1.yaml;../../contracts/openapi/shared-groups.v1.yaml;../../contracts/openapi/social-matching.v1.yaml;../../contracts/openapi/social-questionnaire.v1.yaml;../../contracts/openapi/social-received-likes.v1.yaml;../../contracts/openapi/learning-catalogue.v1.json;../../contracts/openapi/api-inventory.v1.json">
+      <LogicalName>Andril.ContractReference.%(Filename)%(Extension)</LogicalName>
+    </EmbeddedResource>
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" Version="10.0.11" />

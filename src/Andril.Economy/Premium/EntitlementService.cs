@@ -1,3 +1,4 @@
+using Andril.Economy.Wallet;
 using Andril.Shared.Authentication;
 
 namespace Andril.Economy.Premium;
@@ -19,13 +20,25 @@ public interface IEntitlementService
 public sealed class EntitlementService(
     ICurrentUser currentUser,
     IEntitlementRepository repository,
-    TimeProvider clock)
+    TimeProvider clock,
+    IWalletAccountResolver? accountResolver = null)
     : IEntitlementService
 {
     public async Task<UserEntitlementDto> GetMyEntitlementAsync(CancellationToken cancellationToken = default)
     {
         if (!currentUser.IsAuthenticated || currentUser.UserId is not Guid userId || userId == Guid.Empty)
             throw new InvalidOperationException("Authenticated user identity required.");
+
+        if (accountResolver is not null)
+        {
+            var accountId = await accountResolver.ResolveAccountIdAsync(cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!currentUser.IsAuthenticated || currentUser.UserId != userId)
+                throw new InvalidOperationException("Authenticated user identity changed during entitlement resolution.");
+            if (accountId == Guid.Empty)
+                throw new InvalidOperationException("Canonical account is required for entitlement resolution.");
+            return await GetEntitlementByAccountIdAsync(accountId, cancellationToken);
+        }
 
         return await GetEntitlementByAccountIdAsync(userId, cancellationToken);
     }

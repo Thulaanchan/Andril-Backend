@@ -1,5 +1,6 @@
 using System.Net;
 using System.Text.Json;
+using System.Text;
 using Andril.Learning.Portfolio;
 using Xunit;
 
@@ -8,6 +9,30 @@ namespace Andril.IntegrationTests.Database;
 public sealed class PortfolioPreviewPostgresTests
 {
     private static LearningPortfolio P(PortfolioReadResult result) { Assert.Equal(PortfolioOperationState.Available, result.State); return Assert.IsType<LearningPortfolio>(result.Portfolio); }
+
+    [LocalPostgresFact]
+    public async Task PdfExportUsesEveryApprovedTemplateCurrentProjectOrderAndOwnerFence()
+    {
+        await using var f = await PortfolioPostgresFixture.Create();
+        var p = P(await f.Service.CreateAsync(PortfolioTemplate.Developer));
+        var first = new PortfolioProject(Guid.NewGuid(), "FIRST", "one");
+        var second = new PortfolioProject(Guid.NewGuid(), "SECOND", "two");
+        P(await f.Service.AddProjectAsync(p.Id, first)); P(await f.Service.AddProjectAsync(p.Id, second));
+        P(await f.Service.ReorderProjectsAsync(p.Id, [second.Id, first.Id]));
+        foreach (var template in Enum.GetValues<PortfolioTemplate>())
+        {
+            P(await f.Service.SelectTemplateAsync(p.Id, template));
+            var result = await f.Service.ExportPdfAsync(p.Id);
+            Assert.Equal(PortfolioOperationState.Available, result.State);
+            var pdf = Encoding.Latin1.GetString(result.Document!.Bytes);
+            Assert.StartsWith("%PDF-", pdf); Assert.DoesNotContain("/URI", pdf); Assert.DoesNotContain("/Annots", pdf);
+            Assert.True(pdf.IndexOf("SECOND", StringComparison.Ordinal) < pdf.IndexOf("FIRST", StringComparison.Ordinal));
+        }
+        var foreign = new DiaryPostgresFixture.Authority(Guid.NewGuid(), Guid.NewGuid());
+        await LearningPostgresFixture.Profile(f.Shared.Shared.Database, new(foreign.Account, foreign.Profiles["learning"]), foreign.Subject);
+        var denied = await f.Repository(foreign).ExportPdfAsync(p.Id);
+        Assert.Equal(PortfolioOperationState.NotFound, denied.State); Assert.Null(denied.Document);
+    }
     [LocalPostgresFact]
     public async Task AllTemplatesRenderStoredProjectFieldsAndReferencesWithoutFetchingOrActivation()
     {

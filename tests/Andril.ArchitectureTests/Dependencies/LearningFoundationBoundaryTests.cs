@@ -172,7 +172,7 @@ public sealed class LearningFoundationBoundaryTests
             typeof(CvSectionCategory), typeof(CvSection), typeof(CvSection.Entry), typeof(CvStructuredFields),
             typeof(LearningCv), typeof(CvPreview), typeof(CvPdfDocument),typeof(ILearningPortfolioRepository),
             typeof(PortfolioTemplate),typeof(PortfolioProject),typeof(PortfolioSaveChange),typeof(PortfolioOperationState),
-            typeof(PortfolioReadResult),typeof(PortfolioListResult),typeof(PortfolioDeleteResult),typeof(PortfolioPreviewResult),
+            typeof(PortfolioReadResult),typeof(PortfolioListResult),typeof(PortfolioDeleteResult),typeof(PortfolioPreviewResult),typeof(PortfolioPdfResult),typeof(PortfolioPdfDocument),
             typeof(LearningPortfolio),typeof(PortfolioPreview),typeof(ILearningActivitiesRepository),typeof(LearningActivityKind),
             typeof(LearningActivityAction),typeof(LearningActivityResult),typeof(LearningActivityView),typeof(LearningActivityOutcome),
             typeof(CreateLearningActivityRequest),typeof(ChangeLearningActivityRequest),typeof(ILearningXpRepository),
@@ -186,11 +186,13 @@ public sealed class LearningFoundationBoundaryTests
             // DEC-M1-CAT-01 / B6-P14: explicit backend catalogue, Setup commands and Home contracts.
             // No raw entity/context composition, administrator grant or fabricated M2 authority.
             typeof(Andril.Learning.Interfaces.ILearningCataloguePublicationReader),typeof(Andril.Learning.Interfaces.ILearningSkillCatalogueReader),
+            typeof(Andril.Learning.Interfaces.ILearningCataloguePublisher),typeof(Andril.Learning.Interfaces.ILearningCatalogueCurationAuthority),
             typeof(Andril.Learning.Interfaces.LearningCatalogueRead),typeof(Andril.Learning.Interfaces.LearningCatalogueOutcome),
             typeof(Andril.Learning.Interfaces.LearningCataloguePublication),typeof(Andril.Learning.Interfaces.LearningCatalogueSkill),typeof(Andril.Learning.Interfaces.LearningCatalogueCategory),typeof(LearningSkillCatalogueStatus),
             typeof(Andril.Learning.Interfaces.ILearningHomeReader),typeof(LearningHomeResult),typeof(LearningHomeView),typeof(LearningHomeSkill),typeof(LearningHomeGoal),
             typeof(Andril.Learning.Interfaces.ILearningSetupMutationRepository),typeof(Andril.Learning.Interfaces.ILearningSetupRepository),typeof(Andril.Learning.Interfaces.ILearningSetupAccessBoundary),
-            typeof(LearningPreferencesApplicationService),typeof(Andril.Learning.Interfaces.LearningSetupWriteOutcome),typeof(Andril.Learning.Interfaces.LearningGoalChange),typeof(Andril.Learning.Interfaces.LearningGoalChangeKind) }.Contains(type);
+            typeof(LearningPreferencesApplicationService),typeof(Andril.Learning.Interfaces.LearningSetupWriteOutcome),typeof(Andril.Learning.Interfaces.LearningGoalChange),typeof(Andril.Learning.Interfaces.LearningGoalChangeKind),
+            typeof(ILearningPartnerDiscoveryReader),typeof(LearningPartnerDiscoverySnapshot),typeof(LearningPartnerEvidence),typeof(LearningPartnerField),typeof(LearningDiscoveryDecision),typeof(LearningDiscoveryLifecycle) }.Contains(type);
 
     [Fact]
     public void ApprovedCatalogueSetupHomeCompositionPreservesRealM2AndCannotInstallCurationOrStandalonePersistence()
@@ -208,6 +210,15 @@ public sealed class LearningFoundationBoundaryTests
         Assert.Equal(typeof(PrivateProfileRepository),Assert.Single(services,s=>s.ServiceType==typeof(IPrivateProfileRepository)).ImplementationType);
         Assert.DoesNotContain(services,s=>s.ServiceType==typeof(DbContextOptions<LearningDbContext>)||s.ServiceType==typeof(DbContextOptions<LearningCatalogueDbContext>)||
             s.ServiceType==typeof(Andril.Learning.Interfaces.ILearningCataloguePublisher)||s.ServiceType==typeof(Andril.Learning.Interfaces.ILearningCatalogueCurationAuthority));
+    }
+    [Fact]
+    public void CatalogueAdministrationCannotBeEnabledByPermissionConfigurationWithoutExplicitAuthority()
+    {
+        var services=new ServiceCollection();services.AddVerifiedLearningCatalogueAdministration(new ConfigurationBuilder().Build());Assert.Empty(services);
+        var config=new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string,string?>{
+            ["Learning:CatalogueAdministration:Enabled"]="true",["Learning:CatalogueAdministration:Permission"]="synthetic.permission.binding"}).Build();
+        Assert.Throws<InvalidOperationException>(()=>services.AddVerifiedLearningCatalogueAdministration(config));Assert.Empty(services);
+        Assert.DoesNotContain(ProductionServices(),x=>x.ServiceType==typeof(Andril.Learning.Interfaces.ILearningCataloguePublisher)||x.ServiceType==typeof(Andril.Learning.Interfaces.ILearningCatalogueCurationAuthority));
     }
 
     [Theory] [InlineData(false)] [InlineData(true)]
@@ -261,7 +272,7 @@ public sealed class LearningFoundationBoundaryTests
         builder.Services.AddVerifiedLearningPrivatePortfolios(configuration);builder.Services.AddVerifiedLearningPrivateDiary(configuration);
         await using var app=builder.Build();app.MapVerifiedLearningPrivatePortfolios();app.MapVerifiedLearningPrivateDiary();
         var endpoints=((IEndpointRouteBuilder)app).DataSources.SelectMany(s=>s.Endpoints).OfType<RouteEndpoint>().ToArray();
-        Assert.Equal((portfolios?9:0)+(diary?5:0),endpoints.Length);
+        Assert.Equal((portfolios?10:0)+(diary?5:0),endpoints.Length);
         Assert.All(endpoints,endpoint=>{Assert.NotEmpty(endpoint.Metadata.GetOrderedMetadata<IAuthorizeData>());Assert.Null(endpoint.Metadata.GetMetadata<IAllowAnonymous>());Assert.StartsWith("/api/learning/",endpoint.RoutePattern.RawText);});
     }
 
@@ -437,18 +448,26 @@ public sealed class LearningFoundationBoundaryTests
         Assert.Contains(registrations, method => method.Name == "AddSupabaseAuthentication");
         foreach (var registration in registrations)
         {
+            // These registrations are inside Program's Development-only branch. This helper
+            // models Production composition, so invoking them would not reflect the real host.
+            if (registration.Name is "AddM2RuntimeOpenApi" or "AddMainApplicationWalletRead") continue;
+
             var parameters = registration.GetParameters();
-            Assert.True(parameters.Length is 1 or 2, "Review new production registration signature before changing this temporary gate.");
-            object?[] arguments;
-            if (parameters.Length == 1) arguments = [services];
-            else if (parameters[1].ParameterType == typeof(IConfiguration)) arguments = [services, configuration];
-            else
+            var arguments = new object?[parameters.Length];
+            arguments[0] = services;
+            for (var index = 1; index < parameters.Length; index++)
             {
-                // The OpenAPI source generator emits an interceptor into the API assembly.
-                // Keep it in discovery and supply Program's real callback, not an empty substitute.
-                Assert.Equal("AddOpenApi", registration.Name);
-                Assert.Equal(typeof(Action<OpenApiOptions>), parameters[1].ParameterType);
-                arguments = [services, ProductionOpenApiCallback()];
+                var parameterType = parameters[index].ParameterType;
+                if (parameterType == typeof(IConfiguration)) arguments[index] = configuration;
+                else if (parameterType == typeof(bool)) arguments[index] = false;
+                else
+                {
+                    // The OpenAPI source generator emits an interceptor into the API assembly.
+                    // Keep it in discovery and supply Program's real callback, not an empty substitute.
+                    Assert.Equal("AddOpenApi", registration.Name);
+                    Assert.Equal(typeof(Action<OpenApiOptions>), parameterType);
+                    arguments[index] = ProductionOpenApiCallback();
+                }
             }
             registration.Invoke(null, arguments);
         }

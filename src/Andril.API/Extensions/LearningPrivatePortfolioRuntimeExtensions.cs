@@ -47,6 +47,8 @@ public static class LearningPrivatePortfolioRuntimeExtensions
         },ct));
         group.MapGet("/{id:guid}/preview",(Guid id,ILearningPortfolioRepository store,CancellationToken ct)=>Safe(async()=>
         {var result=await store.PreviewAsync(id,ct);return result.Preview is null?Results.StatusCode(Status(result.State)):Results.Content(result.Preview.Html,"text/html; charset=utf-8");},ct));
+        group.MapGet("/{id:guid}/pdf",(Guid id,ILearningPortfolioRepository store,CancellationToken ct)=>Safe(async()=>
+        {var result=await store.ExportPdfAsync(id,ct);return result.Document is null?Results.StatusCode(Status(result.State)):Results.File(result.Document.Bytes,"application/pdf");},ct)).Produces<byte[]>(200,contentType:"application/pdf").Produces(403).Produces(404).Produces(503);
         group.MapPut("/{id:guid}/template",(Guid id,HttpRequest request,ILearningPortfolioRepository store,CancellationToken ct)=>Safe(async()=>
         {
             var body=await Read<TemplateRequest>(request,ct);if(body?.Template is not {} template||!Enum.IsDefined(template))return Results.StatusCode(400);

@@ -101,6 +101,20 @@ public interface IAiContextualRecommendationGenerator
         AiAuthorizedActor actor,
         AiConsentPurpose purpose,
         CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Generates recommendation content bound directly to the admitted canonical pending consent reference.
+    /// Defaults to purpose-only delegation for existing test stubs until migrated.
+    /// </summary>
+    Task<string> GenerateRecommendationAsync(
+        AiModule module,
+        AiAuthorizedActor actor,
+        AiConsentPendingReference pendingConsent,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(pendingConsent);
+        return Task.FromException<string>(new UnauthorizedAccessException("Admitted-reference generation is unavailable."));
+    }
 }
 
 /// <summary>
@@ -178,7 +192,7 @@ public sealed class AiContextualRecommendationService
 
         // 5. Generate minimal contextual recommendation
         var content = await _generator.GenerateRecommendationAsync(
-            targetModule, currentActor, pendingConsent.Reference.Purpose, cancellationToken);
+            targetModule, currentActor, pendingConsent, cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();
 
         // 6. Re-verify consent continuation immediately before delivery
@@ -239,7 +253,7 @@ public sealed class AiContextualRecommendationService
         AiConsentResult deliveryConsentResult;
         try
         {
-            deliveryConsentResult = await _consentService.CheckPendingAsync(pendingConsent, cancellationToken);
+            deliveryConsentResult = await _consentService.CheckCompletedResultAsync(pendingConsent, content, cancellationToken);
         }
         catch (OperationCanceledException)
         {
@@ -260,7 +274,7 @@ public sealed class AiContextualRecommendationService
 
         cancellationToken.ThrowIfCancellationRequested();
 
-        if (deliveryConsentResult.Outcome != AiConsentOutcome.ContinuationVerified)
+        if (deliveryConsentResult.Outcome != AiConsentOutcome.DisclosureVerified)
         {
             if (deliveryConsentResult.Outcome is AiConsentOutcome.Revoked or AiConsentOutcome.Withdrawn or AiConsentOutcome.Expired)
             {
@@ -270,7 +284,7 @@ public sealed class AiContextualRecommendationService
             return AiContextualRecommendationDeliveryResult.Suppressed(AiContextualSuppressionReason.ConsentNotVerified);
         }
 
-        if (deliveryConsentResult.Snapshot is null || deliveryConsentResult.Snapshot.State != AiConsentState.Started)
+        if (deliveryConsentResult.Snapshot is null || deliveryConsentResult.Snapshot.State != AiConsentState.Completed)
         {
             if (deliveryConsentResult.Snapshot?.State is AiConsentState.Revoked or AiConsentState.Expired or AiConsentState.Declined)
             {
@@ -281,7 +295,6 @@ public sealed class AiContextualRecommendationService
         }
 
         if (deliveryConsentResult.Snapshot.AttemptId != pendingConsent.AttemptId ||
-            deliveryConsentResult.Snapshot.Revision != pendingConsent.ConsentRevision ||
             deliveryConsentResult.Snapshot.Reference != pendingConsent.Reference)
         {
             return AiContextualRecommendationDeliveryResult.Suppressed(AiContextualSuppressionReason.ConsentStateInvalid);

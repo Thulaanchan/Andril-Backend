@@ -36,6 +36,23 @@ public sealed class AccountRepository(AccountsDbContext db) : IAccountRepository
                 ON CONFLICT (supabase_user_id) DO NOTHING
                 """, cancellationToken);
             var account = await db.Accounts.AsNoTracking().SingleAsync(x => x.SupabaseUserId == subject, cancellationToken);
+            await db.Database.ExecuteSqlInterpolatedAsync($"""
+                SELECT set_config('andril.subject', {subject.ToString()}, true),
+                       set_config('andril.account', {account.Id.ToString()}, true)
+                """, cancellationToken);
+            var canInitOwnerState = await db.Database.SqlQuery<bool>($"""
+                SELECT current_user = 'andril_accounts_runtime'
+                   AND to_regclass('andril_identity.account_owner_states') IS NOT NULL
+                   AND has_table_privilege(current_user, 'andril_identity.account_owner_states', 'INSERT') AS "Value"
+                """).SingleAsync(cancellationToken);
+            if (canInitOwnerState)
+            {
+                await db.Database.ExecuteSqlInterpolatedAsync($"""
+                    INSERT INTO andril_identity.account_owner_states (account_id, state, revision, changed_at_utc)
+                    VALUES ({account.Id}, 'Active', 1, {now})
+                    ON CONFLICT (account_id) DO NOTHING
+                    """, cancellationToken);
+            }
             await transaction.CommitAsync(cancellationToken);
             return account;
         }

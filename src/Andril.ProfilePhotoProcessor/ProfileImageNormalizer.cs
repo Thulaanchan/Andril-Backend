@@ -22,8 +22,13 @@ public sealed class ProfileImageNormalizer : IProfileImageInspector
         ColorProfileHandling = ColorProfileHandling.Preserve
     };
 
-    // This standalone increment has no production isolation or activation approval.
-    public bool IsApprovedAndConfigured => false;
+    // Standalone increment defaults to false; controlled QA composition can supply approved activation under P48.
+    public bool IsApprovedAndConfigured { get; }
+
+    public ProfileImageNormalizer(bool isApproved = false)
+    {
+        IsApprovedAndConfigured = isApproved;
+    }
 
     public async Task<SafeProfileImage> InspectAsync(byte[] bytes, CancellationToken cancellationToken)
     {

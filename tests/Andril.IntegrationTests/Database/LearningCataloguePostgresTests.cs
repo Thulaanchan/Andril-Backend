@@ -15,11 +15,35 @@ using Microsoft.EntityFrameworkCore.Infrastructure;
 using Npgsql;
 using Xunit;
 using Basis=Andril.IntegrationTests.Database.LearningPrivateCvRuntimePostgresTests.Fixture;
+using SocialHttpFixture=Andril.IntegrationTests.Database.SocialQuestionnaireHttpPostgresTests;
+using Andril.API.Authorization.Admin;
+using Andril.Common.Accounts.Onboarding;
+using Andril.Shared.Authentication;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.TestHost;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace Andril.IntegrationTests.Database;
 
 public sealed class LearningCataloguePostgresTests
 {
+    private sealed class SyntheticAdminGrant:IAdminPermissionReader
+    {
+        public Task<bool> HasPermissionAsync(string verifiedSubject,string permission,string? moduleScope,CancellationToken cancellationToken=default)=>
+            Task.FromResult(permission=="synthetic.catalogue.publish"&&moduleScope=="learning");
+    }
+    private static async Task<WebApplication> AdminHost(Fixture f,SharedGroupsDatabase.Actor actor,bool publicationAllowed)
+    {
+        var builder=WebApplication.CreateBuilder(new WebApplicationOptions{EnvironmentName="Testing"});builder.WebHost.UseTestServer();
+        builder.Configuration.AddInMemoryCollection(new Dictionary<string,string?>{{"Learning:CatalogueAdministration:Enabled","true"},{"Learning:CatalogueAdministration:Permission","synthetic.catalogue.publish"}});
+        builder.Services.AddSingleton<ICurrentUser>(actor);builder.Services.AddSingleton<IOnboardingIdentity>(actor);builder.Services.AddSingleton<IAdminPermissionReader,SyntheticAdminGrant>();
+        builder.Services.AddSingleton<ILearningCatalogueCurationAuthority>(new SyntheticAuthority(publicationAllowed));builder.Services.AddSingleton(f.Publisher(publicationAllowed));
+        builder.Services.AddAuthentication("synthetic-admin").AddScheme<AuthenticationSchemeOptions,SocialHttpFixture.FixtureAuthentication>("synthetic-admin",_=>{});
+        builder.Services.AddVerifiedLearningCatalogueAdministration(builder.Configuration);var app=builder.Build();app.UseAuthentication();app.UseAuthorization();app.MapVerifiedLearningCatalogueAdministration();await app.StartAsync();return app;
+    }
     private sealed class SyntheticAuthority(bool permitted=true):ILearningCatalogueCurationAuthority
     {
         public Task<LearningCatalogueOutcome> WithAuthorizedPublicationAsync(Guid operationId,LearningCataloguePublication publication,
@@ -234,5 +258,26 @@ public sealed class LearningCataloguePostgresTests
         using var stale=await http.PutAsJsonAsync(ControlledLearningSetupEndpoints.Root+"/selections",new{expectedRevision=before.Revision,teachingSkills=Array.Empty<Guid>(),learningSkills=Array.Empty<Guid>()});Assert.Equal(HttpStatusCode.Conflict,stale.StatusCode);
         await using var db=f.Groups.Database.OpenAccounts();await using var tx=await db.Database.BeginTransactionAsync();await Basis.Bind(db,actor);await db.Database.ExecuteSqlInterpolatedAsync($"SELECT set_config('role',{f.WriterRole},true)");
         Assert.False(await db.Database.SqlQueryRaw<bool>("SELECT has_table_privilege(current_user,'andril_learning.skill_catalogue_head','UPDATE') OR has_table_privilege(current_user,'andril_learning.learning_profile_revisions','UPDATE') OR has_table_privilege(current_user,'andril_learning.learning_mutation_receipts','DELETE') AS \"Value\"").SingleAsync());
+    }
+    [LocalPostgresFact]
+    public async Task CataloguePublicationHttpCommitsExactReviewedSnapshotAndRejectsStaleAndDuplicateOperations()
+    {
+        await using var f=await Fixture.Create();var actor=await f.Groups.SeedAsync("learning");await using var app=await AdminHost(f,actor,true);using var http=app.GetTestClient();http.DefaultRequestHeaders.Authorization=new("Bearer","confirmed-"+actor.Subject);
+        var p=Publication();var request=new LearningCataloguePublishRequest(p.Revision,null,p.ApprovalReference,p.Categories.Select(x=>new LearningCatalogueCategoryInput(x.Id,x.Name)).ToArray(),p.Skills.Select(x=>new LearningCatalogueSkillInput(x.Id,x.CategoryId,x.Name,x.Approved,x.Status)).ToArray());
+        var operation=Guid.NewGuid();http.DefaultRequestHeaders.Add("Idempotency-Key",operation.ToString());using(var response=await http.PostAsJsonAsync(LearningCatalogueAdministrationExtensions.Route,request))Assert.Equal(HttpStatusCode.NoContent,response.StatusCode);
+        await using var db=f.Groups.Database.OpenAccounts();var stored=await f.Reader(db,actor).ReadPublicationAsync();Assert.Equal(p.Revision,stored.Publication!.Revision);Assert.Equal(p.Skills.OrderBy(x=>x.Id),stored.Publication.Skills);
+        using(var response=await http.PostAsJsonAsync(LearningCatalogueAdministrationExtensions.Route,request))Assert.Equal(HttpStatusCode.Conflict,response.StatusCode);
+        http.DefaultRequestHeaders.Remove("Idempotency-Key");http.DefaultRequestHeaders.Add("Idempotency-Key",Guid.NewGuid().ToString());
+        using(var response=await http.PostAsJsonAsync(LearningCatalogueAdministrationExtensions.Route,request with {Revision=Guid.NewGuid()}))Assert.Equal(HttpStatusCode.Conflict,response.StatusCode);
+        Assert.Equal(p.Revision,(await f.Reader(db,actor).ReadPublicationAsync()).Publication!.Revision);
+    }
+    [LocalPostgresFact]
+    public async Task CataloguePublicationHttpCannotUseAdminPreflightAsProductApprovalOrWriteAuthority()
+    {
+        await using var f=await Fixture.Create();var actor=await f.Groups.SeedAsync("learning");await using var app=await AdminHost(f,actor,false);using var http=app.GetTestClient();http.DefaultRequestHeaders.Authorization=new("Bearer","confirmed-"+actor.Subject);http.DefaultRequestHeaders.Add("Idempotency-Key",Guid.NewGuid().ToString());var p=Publication();
+        var request=new LearningCataloguePublishRequest(p.Revision,null,"CLIENT_CANNOT_APPROVE_PRODUCT",p.Categories.Select(x=>new LearningCatalogueCategoryInput(x.Id,x.Name)).ToArray(),p.Skills.Select(x=>new LearningCatalogueSkillInput(x.Id,x.CategoryId,x.Name,x.Approved,x.Status)).ToArray());
+        using var response=await http.PostAsJsonAsync(LearningCatalogueAdministrationExtensions.Route,request);Assert.Equal(HttpStatusCode.Forbidden,response.StatusCode);
+        await using var db=f.Groups.Database.OpenAccounts();Assert.Equal(LearningCatalogueOutcome.Unavailable,(await f.Reader(db,actor).ReadPublicationAsync()).Outcome);
+        await using var owner=new LearningCatalogueDbContext(f.Options);Assert.Equal(0,await owner.Database.SqlQueryRaw<long>("SELECT count(*) AS \"Value\" FROM andril_learning.skill_catalogue_publications").SingleAsync());
     }
 }

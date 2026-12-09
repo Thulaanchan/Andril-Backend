@@ -6,6 +6,7 @@ using System.Security.Claims;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using Andril.API.Authentication;
+using Andril.Common.Accounts.Profiles;
 using Andril.Persistence.DbContexts;
 using Andril.Social.Personality;
 using Microsoft.AspNetCore.Authentication;
@@ -230,6 +231,60 @@ public sealed class SocialQuestionnaireHttpPostgresTests
     }
 
     [LocalPostgresFact]
+    public async Task StartupVerifiesMigrationHistoryUnderSwitchedRuntimeRoleWhileKeepingAccountsIsolated()
+    {
+        await using var store = await SocialLifecycleDatabase.CreateAsync();
+        var restrictedUser = "social_acct_" + Guid.NewGuid().ToString("N");
+        var restrictedPass = Guid.NewGuid().ToString("N");
+        var dbName = new NpgsqlConnectionStringBuilder(store.Database.ConnectionString).Database;
+        var maintCsb = new NpgsqlConnectionStringBuilder(Environment.GetEnvironmentVariable("ANDRIL_M2_TEST_POSTGRES"))
+        {
+            Database = dbName,
+            IncludeErrorDetail = false,
+            Pooling = false
+        };
+        await using (var maintenance = new NpgsqlConnection(maintCsb.ConnectionString))
+        {
+            await maintenance.OpenAsync();
+            using var ids = new NpgsqlCommandBuilder();
+            var qLogin = ids.QuoteIdentifier(restrictedUser);
+            var qPass = restrictedPass.Replace("'", "''", StringComparison.Ordinal);
+            var qRole = ids.QuoteIdentifier(store.Role);
+            await using var cmd = new NpgsqlCommand($"""
+                CREATE ROLE {qLogin} LOGIN PASSWORD '{qPass}' NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS;
+                GRANT {qRole} TO {qLogin} WITH INHERIT FALSE, SET TRUE;
+                GRANT USAGE ON SCHEMA andril_identity TO {qLogin};
+                GRANT SELECT ON ALL TABLES IN SCHEMA andril_identity TO {qLogin};
+                REVOKE ALL ON SCHEMA andril_social FROM {qLogin};
+                REVOKE ALL ON TABLE andril_social."__EFMigrationsHistory_Social" FROM {qLogin};
+                GRANT USAGE ON SCHEMA andril_social TO {qRole};
+                GRANT SELECT ON TABLE andril_social."__EFMigrationsHistory_Social" TO {qRole};
+                """, maintenance);
+            await cmd.ExecuteNonQueryAsync();
+        }
+
+        var restrictedCsb = new NpgsqlConnectionStringBuilder(store.Database.ConnectionString)
+        {
+            Username = restrictedUser,
+            Password = restrictedPass,
+            Pooling = false
+        };
+
+        await using (var direct = new NpgsqlConnection(restrictedCsb.ConnectionString))
+        {
+            await direct.OpenAsync();
+            await using var check = new NpgsqlCommand("""SELECT count(*) FROM andril_social."__EFMigrationsHistory_Social" """, direct);
+            var denied = await Assert.ThrowsAsync<PostgresException>(() => check.ExecuteScalarAsync());
+            Assert.Equal("42501", denied.SqlState);
+        }
+
+        var owner = await SeedAsync(store);
+        using var host = new Host(store, connectionOverride: restrictedCsb.ConnectionString, profileOverride: owner);
+        using var client = Client(host, owner);
+        await JsonStatusAsync(await client.GetAsync(Active), HttpStatusCode.OK);
+    }
+
+    [LocalPostgresFact]
     public async Task DevelopmentOpenApiListsOnlyTheSupportedQuestionnaireOperations()
     {
         await using var store = await SocialLifecycleDatabase.CreateAsync();
@@ -307,7 +362,12 @@ public sealed class SocialQuestionnaireHttpPostgresTests
         return actor;
     }
 
-    private sealed class Host(SocialLifecycleDatabase store, bool enabled = true, PauseWrite? pause = null)
+    private sealed class Host(
+        SocialLifecycleDatabase store,
+        bool enabled = true,
+        PauseWrite? pause = null,
+        string? connectionOverride = null,
+        SocialLifecycleDatabase.Actor? profileOverride = null)
         : WebApplicationFactory<Program>
     {
         protected override IHost CreateHost(IHostBuilder builder)
@@ -316,7 +376,7 @@ public sealed class SocialQuestionnaireHttpPostgresTests
             {
                 ["SocialQuestionnaire:EnablePersistence"] = enabled.ToString(),
                 ["SocialQuestionnaire:RuntimeRole"] = store.Role,
-                ["ConnectionStrings:AndrilAccounts"] = store.Database.ConnectionString
+                ["ConnectionStrings:AndrilAccounts"] = connectionOverride ?? store.Database.ConnectionString
             };
             foreach (var (name, version) in new[] { ("Terms", Terms), ("Privacy", Privacy), ("CommunityGuidelines", "fixture-community-v1") })
             {
@@ -342,9 +402,22 @@ public sealed class SocialQuestionnaireHttpPostgresTests
                 services.RemoveAll<ISupabaseUserVerifier>();
                 services.AddSingleton<ISupabaseUserVerifier, FixtureConfirmation>();
                 services.AddSingleton<IStartupFilter, Loopback>();
+                if (profileOverride is not null)
+                {
+                    services.RemoveAll<IPrivateProfileService>();
+                    services.AddSingleton<IPrivateProfileService>(new FixtureProfileService(profileOverride));
+                }
                 if (pause is not null) services.ConfigureDbContext<SocialDbContext>(options => options.AddInterceptors(pause));
             });
         }
+    }
+
+    private sealed class FixtureProfileService(SocialLifecycleDatabase.Actor owner) : IPrivateProfileService
+    {
+        private readonly PrivateProfileDto _dto = new(owner.Profile, "social", DateTimeOffset.UtcNow);
+        public Task<PrivateProfileDto> GetAsync(string module, CancellationToken cancellationToken = default) => Task.FromResult(_dto);
+        public Task<PrivateProfileDto> CreateAsync(string module, CancellationToken cancellationToken = default) => Task.FromResult(_dto);
+        public Task<T> WithAuthorizedProfileAsync<T>(string module, Func<PrivateProfileDto, Task<T>> action, CancellationToken cancellationToken) => action(_dto);
     }
 
     internal sealed class FixtureAuthentication(IOptionsMonitor<AuthenticationSchemeOptions> options, ILoggerFactory logger, UrlEncoder encoder)

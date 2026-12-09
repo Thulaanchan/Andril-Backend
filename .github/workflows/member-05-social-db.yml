@@ -2,7 +2,7 @@ name: ANDRIL Member-05 Social PostgreSQL
 
 on:
   push:
-    branches: [Member-5]
+    branches: [Develop]
   pull_request:
     branches: [Develop]
 
@@ -11,11 +11,18 @@ permissions:
 
 jobs:
   social-questionnaire-postgres:
-    if: github.event_name == 'push' || (github.event.pull_request.head.repo.full_name == github.repository && (github.event.pull_request.head.ref == 'Member-5' || github.event.pull_request.head.ref == 'Member-1'))
+    if: github.event_name == 'push' || (github.event.pull_request.head.repo.full_name == github.repository && (github.event.pull_request.head.ref == 'Member-5' || github.event.pull_request.head.ref == 'm5/c02-contextual-evidence-fail-closed' || github.event.pull_request.head.ref == 'm5/c02-first-consent-reference' || github.event.pull_request.head.ref == 'm5/c02-restricted-consent-deployment' || github.event.pull_request.head.ref == 'm5/c02-lifecycle-recovery' || github.event.pull_request.head.ref == 'm5/c02-interrupted-acquisition' || github.event.pull_request.head.ref == 'm5/c02-dispatch-authorization-fence' || github.event.pull_request.head.ref == 'm5/c02-attempt-metadata' || github.event.pull_request.head.ref == 'm5/c02-canonical-attempt-withdrawal' || github.event.pull_request.head.ref == 'm5/c02-session-event-invalidation' || github.event.pull_request.head.ref == 'm5/c02-withdrawal-contract' || github.event.pull_request.head.ref == 'm5/c02-attempt-revalidation' || github.event.pull_request.head.ref == 'm5/c02-mock-late-response' || github.event.pull_request.head.ref == 'Member-1'))
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+      - name: Cache NuGet packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.nuget/packages
+          key: nuget-m5-${{ runner.os }}-${{ hashFiles('**/*.csproj') }}
+          restore-keys: |
+            nuget-m5-${{ runner.os }}-
       - uses: actions/setup-dotnet@v4
         with:
           global-json-file: global.json
@@ -42,4 +49,6 @@ jobs:
           binding="$(docker port "$container" 5432/tcp)"
           [[ "$binding" =~ ^127\.0\.0\.1:[0-9]+$ ]]
           export ANDRIL_M2_TEST_POSTGRES="Host=127.0.0.1;Port=${binding##*:};Database=postgres;Username=postgres;Password=$password;Pooling=false;Include Error Detail=false"
+          # Provision the restricted Accounts role in this disposable CI container.
+          docker exec "$container" psql -X -U postgres -d postgres -v ON_ERROR_STOP=1 -c 'CREATE ROLE andril_accounts_runtime LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS;' >/dev/null
           pwsh -NoProfile -File scripts/ci/run-member-05-social-db.ps1 -ResultsDirectory "$RUNNER_TEMP/member-05-social-db"

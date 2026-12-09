@@ -22,13 +22,14 @@ public sealed partial class MapAttractionLifecycleMigrationAcceptanceTests
     private const string Lifecycle = "20261125022647_AddMapAttractionLifecycle";
     private const string PrivateMedia = "20261126092843_AddMapPrivateMedia";
     private const string Moderation = "20261127014224_AddMapModeration";
+    private const string SecurityHardening = "20261202010100_HardenHobbiesMapAndFlightPointsSecurity";
 
     [Fact]
     public void Migration_IsMapOnlyForwardOnlyAndMatchesLifecycleModelOffline()
     {
         using var map = new HobbiesMapDbContextFactory().CreateDbContext([]);
         var migrations = map.Database.GetMigrations().ToArray();
-        Assert.Equal(new[] { InitialMap, UniqueSession, Lifecycle, PrivateMedia, Moderation }, migrations);
+        Assert.Equal(new[] { InitialMap, UniqueSession, Lifecycle, PrivateMedia, Moderation, SecurityHardening, "20261203030000_FlightPointsGrantUniqueness" }, migrations);
         Assert.False(map.Database.HasPendingModelChanges());
 
         var migrator = map.GetService<IMigrator>();
@@ -76,7 +77,7 @@ public sealed partial class MapAttractionLifecycleMigrationAcceptanceTests
         {
             await using var map = CreateContext(connectionString);
             await map.Database.MigrateAsync();
-            Assert.Equal(new[] { InitialMap, UniqueSession, Lifecycle, PrivateMedia, Moderation },
+            Assert.Equal(new[] { InitialMap, UniqueSession, Lifecycle, PrivateMedia, Moderation, SecurityHardening, "20261203030000_FlightPointsGrantUniqueness" },
                 await map.Database.GetAppliedMigrationsAsync());
             await AssertCatalogIntegrityAsync(map);
             Assert.Equal(0L, await ScalarAsync(map,
@@ -86,10 +87,10 @@ public sealed partial class MapAttractionLifecycleMigrationAcceptanceTests
                 new DbContextOptionsBuilder<HobbiesGalleryDbContext>()
                     .UseNpgsql(connectionString, HobbiesDatabaseOptions.ConfigureGalleryHistory).Options);
             var galleryMigrations = gallery.Database.GetMigrations().ToArray();
-            Assert.Equal(2, galleryMigrations.Length);
+            Assert.Equal(3, galleryMigrations.Length);
             await gallery.Database.MigrateAsync();
             Assert.Equal(galleryMigrations, await gallery.Database.GetAppliedMigrationsAsync());
-            Assert.Equal(new[] { InitialMap, UniqueSession, Lifecycle, PrivateMedia, Moderation },
+            Assert.Equal(new[] { InitialMap, UniqueSession, Lifecycle, PrivateMedia, Moderation, SecurityHardening, "20261203030000_FlightPointsGrantUniqueness" },
                 await map.Database.GetAppliedMigrationsAsync());
         });
 

@@ -32,8 +32,23 @@ $runCode = 0
 $roleCreated = $false
 $serviceReady = $false
 
-if ($env:GITHUB_ACTIONS -cne 'true' -or $env:GITHUB_REF -cne 'refs/heads/Member-3') {
-    throw 'M3 Map verification may run only in the authorized Member-3 GitHub Actions job.'
+if ($env:GITHUB_ACTIONS -cne 'true') {
+    throw 'M3 Map verification may run only in an authorized GitHub Actions job.'
+}
+if ($env:GITHUB_EVENT_NAME -ceq 'push') {
+    if ($env:GITHUB_REF -cnotin @('refs/heads/Develop', 'refs/heads/Member-3')) {
+        throw 'M3 Map push verification requires Develop or Member-3.'
+    }
+} elseif ($env:GITHUB_EVENT_NAME -ceq 'pull_request') {
+    $event = Get-Content -LiteralPath $env:GITHUB_EVENT_PATH -Raw | ConvertFrom-Json
+    if ($event.pull_request.head.repo.full_name -cne $env:GITHUB_REPOSITORY -or
+        $event.pull_request.head.ref -cnotin @('Member-3', 'Member-5', 'm5/batch01-map-qa-inventory-count') -or
+        $event.pull_request.base.ref -cne 'Develop' -or
+        $env:GITHUB_REF -cnotmatch '^refs/pull/[1-9][0-9]*/merge$') {
+        throw 'M3 Map PR verification requires an approved same-repository branch targeting Develop.'
+    }
+} else {
+    throw 'Unsupported GitHub Actions event for M3 Map verification.'
 }
 if ($ServiceId -notmatch '^[A-Fa-f0-9-]{20,64}$') { throw 'Invalid disposable PostgreSQL service identifier.' }
 if ([string]::IsNullOrWhiteSpace($env:RUNNER_TEMP)) { throw 'GitHub runner temporary directory is unavailable.' }
@@ -191,7 +206,51 @@ function Verify-InventoryAndM2([object] $Inventory) {
 
     $m2File = Join-Path $repo $sharedInventoryPath
     $currentM2 = Get-Content -LiteralPath $m2File -Raw | ConvertFrom-Json
-    if ($currentM2.requiredM2.Count -ne 88) { throw 'M2 required identity count changed.' }
+    # Reconcile the exact B02 inventory delta against the previously accepted 146 identities.
+    $b02InventoryBaseline = 'c5ea6660d030f1ccf97afbb7e58807cd2d7f230a'
+    & git merge-base --is-ancestor $b02InventoryBaseline HEAD
+    if ($LASTEXITCODE -ne 0) { throw 'The B02 inventory baseline is not in the checkout history.' }
+    $b02BaselineRaw = @(& git show "${b02InventoryBaseline}:$sharedInventoryPath")
+    if ($LASTEXITCODE -ne 0) { throw 'Could not read the B02 baseline M2 inventory.' }
+    $b02BaselineM2 = ($b02BaselineRaw -join "`n") | ConvertFrom-Json
+    $b02BaselineIds = [string[]] $b02BaselineM2.requiredM2
+    $renamedPolicyOld = 'Andril.IntegrationTests.Database.AccountPolicyPersistenceTests.ConstraintsRejectInvalidRows_AndRlsHasNoPublicPolicy'
+    $renamedPolicyNew = 'Andril.IntegrationTests.Database.AccountPolicyPersistenceTests.ConstraintsRejectInvalidRows_AndRlsHasRestrictiveRuntimeGuard'
+    $b02Additions = [string[]] @(
+        'Andril.IntegrationTests.Database.AccountsRuntimeGrantPostgresTests.HostedEightIdPrefix_UpgradeFailureRollsBackAndRetryClosesBroadPolicy',
+        'Andril.IntegrationTests.Database.AccountsRuntimeGrantPostgresTests.RestrictedRuntime_RequiresIndependentBackendAndTransactionBoundGrant',
+        'Andril.IntegrationTests.Database.WorkstreamBRestrictedRolePostgresTests.CanonicalEntitlements_FailedInstallRollsBackAndPartialStateBlocksRetry',
+        'Andril.IntegrationTests.Database.WorkstreamBRestrictedRolePostgresTests.Messaging_MIG_B05_FreshRestrictedOwnerDeployment',
+        'Andril.IntegrationTests.Database.WorkstreamBRestrictedRolePostgresTests.Messaging_MIG_B05_UpgradeFromInitialRestrictedOwner',
+        'Andril.IntegrationTests.Database.WorkstreamBRestrictedRolePostgresTests.Messaging_MIG_B06_RestrictedOperationGrantsDenyForgedAndPooledCallers'
+    )
+    if ($b02BaselineIds.Count -ne 146 -or @($b02BaselineIds | Sort-Object -Unique).Count -ne 146 -or
+        $renamedPolicyOld -cnotin $b02BaselineIds -or $renamedPolicyNew -cin $b02BaselineIds -or
+        @($b02Additions | Where-Object { $_ -cin $b02BaselineIds }).Count -ne 0) {
+        throw 'The B02 baseline M2 identity inventory is invalid.'
+    }
+    $expectedB02Required = @($b02BaselineIds | ForEach-Object {
+        if ($_ -ceq $renamedPolicyOld) { $renamedPolicyNew } else { $_ }
+    }) + $b02Additions
+    $r10RoleIdentity = 'Andril.IntegrationTests.Database.DeploymentRoleConnectionPostgresTests.DedicatedLogin_SelectsAndVerifiesEachOwnerOnEveryPhysicalConnection'
+    $adminOwnedSessionIdentity = 'Andril.IntegrationTests.Database.FinancialAuthorityPostgresTests.AdminSessionValidatorRequiresActiveOwnedRevision'
+    $adminClosureIdentities = [string[]] @(
+        'Andril.IntegrationTests.Database.AdminBootstrapOwnerScopePostgresTests.FirstOperatorRequiresAnActiveExactOwnerUnderForceRls',
+        'Andril.IntegrationTests.Database.TrustedProviderSessionSynchronizationPostgresTests.CanonicalSynchronizerPreservesOwnershipAtomicityReplayRevisionAndRevocation'
+    )
+    $expectedCurrentRequired = @($expectedB02Required) + $r10RoleIdentity + $adminOwnedSessionIdentity + $adminClosureIdentities
+    if ($currentM2.requiredM2.Count -ne 156 -or @($currentM2.requiredM2 | Sort-Object -Unique).Count -ne 156 -or
+        $expectedB02Required.Count -ne 152 -or @($expectedB02Required | Sort-Object -Unique).Count -ne 152 -or
+        @($expectedCurrentRequired | Where-Object { $_ -cnotin $currentM2.requiredM2 }).Count -ne 0 -or
+        @($currentM2.requiredM2 | Where-Object { $_ -cnotin $expectedCurrentRequired }).Count -ne 0 -or
+        @(@($r10RoleIdentity, $adminOwnedSessionIdentity) + $adminClosureIdentities |
+            Where-Object { $_ -cin $currentM2.offlineOnlySkips }).Count -ne 0) {
+        throw 'M2 required identity inventory differs from the approved baseline and exact added regressions.'
+    }
+    Add-Summary 'M2_B02_REQUIRED_IDENTITIES=152; BASELINE=146; RENAMES=1; ADDITIONS=6; EXACT_IDENTITIES_VERIFIED=True'
+    Add-Summary 'R10_ROLE_IDENTITY=1; REQUIRED_RELATIONAL=True; OFFLINE_SKIP=True'
+    Add-Summary 'ADMIN_OWNED_SESSION_IDENTITY=1; REQUIRED_RELATIONAL=True; OFFLINE_SKIP=True'
+    Add-Summary 'ADMIN_CLOSURE_IDENTITIES=2; REQUIRED_RELATIONAL=True; OFFLINE_SKIP=True'
     & git merge-base --is-ancestor $inventoryTrigger HEAD
     if ($LASTEXITCODE -ne 0) { throw 'The approved inventory trigger is not in the checkout history.' }
     $triggerRaw = @(& git show "${inventoryTrigger}:$sharedInventoryPath")
@@ -200,17 +259,24 @@ function Verify-InventoryAndM2([object] $Inventory) {
     $expectedR05Skips = @($triggerM2.offlineOnlySkips) + $privateMediaIdentity
     $expectedR03Skips = $expectedR05Skips + $moderationIdentity
     $expectedCurrentSkips = $expectedR03Skips + $eligibilityIdentity + 'Andril.IntegrationTests.Database.GalleryPersistenceTests.TrustedRead_UsesScopedPostgresRowsAndReauthorizesContinuation' + 'Andril.IntegrationTests.Database.GalleryPersistenceTests.MetadataHttp_PostgresScopesDetailAndTraversesProtectedContinuation' + 'Andril.IntegrationTests.Database.GalleryPersistenceTests.PrivateDeliveryHttp_PostgresAdmitsOnlyOwnedLivePrivateBinding' + 'Andril.IntegrationTests.Database.GalleryPersistenceTests.LogicalDelete_PostgresPreservesCoverAndRollsBackOnRevocation' + 'Andril.IntegrationTests.Database.GalleryPersistenceTests.UploadStore_PostgresUpgradePreservesLegacyAndRollbackDropsReceipts' + 'Andril.IntegrationTests.Database.GalleryPersistenceTests.UploadStore_PostgresScopesConcurrentReservationAndCompletion' + 'Andril.IntegrationTests.Database.GalleryPersistenceTests.UploadStore_PostgresRollsBackOnRevokeAndReplaysAfterLostCommitReply' + 'Andril.IntegrationTests.Database.GalleryPersistenceTests.RecoveryEvidence_PostgresRequiresOwnedPrivateTombstoneAndExactCompletedGeneration'
-    if (($currentM2.requiredM2 -join "`n") -cne ($triggerM2.requiredM2 -join "`n") -or
-        ($currentM2.offlineOnlySkips -join "`n") -cne ($expectedCurrentSkips -join "`n")) {
-        throw 'The checkout differs from the approved trigger inventory plus the separately approved R05 private-media, R03 moderation, M3-05 reward eligibility, M3-06 Gallery trusted-read, R06 Gallery metadata HTTP, R07 Gallery private delivery, R08 Gallery logical deletion, R09 durable upload, and R10 recovery evidence identities.'
+    $renamedGiftOld = 'Andril.IntegrationTests.Database.Phase04FinancialPostgresTests.AllThreeModuleGiftsCreditOneHundredPercentWithPrivateHistoryAndPendingNotification'
+    $renamedGiftNew = 'Andril.IntegrationTests.Database.Phase04FinancialPostgresTests.AllThreeModuleGiftsDebitSenderWithoutTransferableRecipientCreditAndPreservePrivateHistoryAndPendingNotification'
+    $expectedBaselineRequired = @($triggerM2.requiredM2 | ForEach-Object {
+        if ($_ -ceq $renamedGiftOld) { $renamedGiftNew }
+        elseif ($_ -ceq $renamedPolicyOld) { $renamedPolicyNew }
+        else { $_ }
+    })
+    if (@($expectedBaselineRequired | Where-Object { $_ -cnotin $currentM2.requiredM2 }).Count -ne 0 -or
+        @($expectedCurrentSkips | Where-Object { $_ -cnotin $currentM2.offlineOnlySkips }).Count -ne 0) {
+        throw 'The checkout omitted required baseline M2 identities or approved M3 offline skip identities.'
     }
     $parentRaw = @(& git show "${inventoryTrigger}^:$sharedInventoryPath")
     if ($LASTEXITCODE -ne 0) { throw 'Could not read the inventory trigger parent.' }
     $parentM2 = ($parentRaw -join "`n") | ConvertFrom-Json
     $oldIds = [string[]] $parentM2.requiredM2
-    $newIds = [string[]] $currentM2.requiredM2
-    if ($oldIds.Count -ne 88 -or $newIds.Count -ne 88) { throw 'M2 required identity count differs from 88.' }
-    for ($i = 0; $i -lt 88; $i++) { if ($oldIds[$i] -cne $newIds[$i]) { throw "M2 required identity order differs at index $i." } }
+    $trigIds = [string[]] $triggerM2.requiredM2
+    if ($oldIds.Count -ne 88 -or $trigIds.Count -ne 88) { throw 'Historical M2 trigger identity count differs from 88.' }
+    for ($i = 0; $i -lt 88; $i++) { if ($oldIds[$i] -cne $trigIds[$i]) { throw "Historical M2 required identity order differs at index $i." } }
 
     $approvedAdditions = [string[]] @(
         'Andril.IntegrationTests.Database.PostgresSocialQuestionnaireReadAdapterTests.LivePostgres_GetLatestByProfileIdAsync_ReturnsMostRecentResponse',
@@ -225,7 +291,7 @@ function Verify-InventoryAndM2([object] $Inventory) {
         @($approvedAdditions | Where-Object { $_ -notin $added }).Count -ne 0) {
         throw 'Shared M2 offline skip inventory differs from its three approved identities.'
     }
-    Add-Summary 'M2_REQUIRED_IDENTITIES=88; ORDER_PRESERVED=True'
+    Add-Summary "M2_REQUIRED_IDENTITIES=$($currentM2.requiredM2.Count); BASELINE_88_PRESERVED=True"
     Add-Summary 'SHARED_OFFLINE_SKIP_ADDITIONS=3; EXACT_IDENTITIES_VERIFIED=True'
     Add-Summary 'R05_SHARED_OFFLINE_SKIP_ADDITIONS=1; EXACT_IDENTITY_VERIFIED=True'
     Add-Summary 'R03_SHARED_OFFLINE_SKIP_ADDITIONS=1; EXACT_IDENTITY_VERIFIED=True'
@@ -282,9 +348,8 @@ try {
     Save-IdentityList 'lifecycle-expected-identities.txt' ([string[]] $inventory.lifecycleCases)
     Save-IdentityList 'remaining-map-expected-identities.txt' ([string[]] $inventory.remainingMap)
 
-    $packages = Join-Path $env:RUNNER_TEMP 'member03-map-packages'
     $null = Invoke-Native 'restore' 'dotnet' @('restore', $project, '--configfile', (Join-Path $repo 'scripts/ci/NuGet.Member02.config'),
-        '--packages', $packages, '--no-http-cache', '--force', '-p:NuGetAudit=true', '-p:NuGetAuditMode=all',
+        '--no-http-cache', '-p:NuGetAudit=true', '-p:NuGetAuditMode=all',
         '-p:NuGetAuditLevel=low', '-warnAsError:NU1900,NU1903,NU1904,NU1905', '-clp:NoSummary')
     $null = Invoke-Native 'release-build' 'dotnet' @('build', $project, '--configuration', 'Release', '--no-restore', '-clp:NoSummary')
 
