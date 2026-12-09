@@ -26,7 +26,8 @@ internal sealed class LiveFinancialAuthority(
     ISupabaseUserVerifier users,
     IProviderCurrentSessionReader provider,
     IVirtualGiftCatalog? giftCatalog = null,
-    IPolicyCatalogProvider? policyCatalog = null) : IPhase04FinancialAuthority
+    IPolicyCatalogProvider? policyCatalog = null,
+    IPhase04GiftRecipientAuthorization? giftRecipientAuthorization = null) : IPhase04FinancialAuthority
 {
     private readonly IVirtualGiftCatalog gifts = giftCatalog ?? new ConfiguredVirtualGiftCatalog();
     private WalletAuthorityRequest? bound;
@@ -105,6 +106,15 @@ internal sealed class LiveFinancialAuthority(
         // Prohibit self-transfer and cross-profile self-settlement
         if (senderAccount == recipientAccount || senderProfile == request.RecipientProfile)
             throw new FinancialContractException("permission");
+
+        if (request.Kind == SettlementKind.Gift)
+        {
+            if (giftRecipientAuthorization is null)
+                throw new FinancialContractException("gift_recipient_contract");
+            if (!await giftRecipientAuthorization.IsAuthorizedRecipientAsync(
+                    subject, senderProfile, request.RecipientProfile, request.Module, connection, transaction, token))
+                throw new FinancialContractException("permission");
+        }
 
         // 4. Verify Recipient Account active lifecycle state
         await using (var cmd = connection.CreateCommand())
