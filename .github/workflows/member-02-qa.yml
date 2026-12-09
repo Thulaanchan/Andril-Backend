@@ -17,7 +17,9 @@ defaults:
 
 jobs:
   offline:
-    if: github.event_name == 'workflow_dispatch' || github.event_name == 'push' || (github.event.pull_request.head.repo.full_name == github.repository && (github.event.pull_request.head.ref == 'Member-1' || github.event.pull_request.head.ref == 'Member-2' || github.event.pull_request.head.ref == 'Member-5' || github.event.pull_request.head.ref == 'm5/c02-contextual-evidence-fail-closed' || github.event.pull_request.head.ref == 'm5/c02-first-consent-reference' || github.event.pull_request.head.ref == 'm5/c02-restricted-consent-deployment' || github.event.pull_request.head.ref == 'm5/c02-lifecycle-recovery' || github.event.pull_request.head.ref == 'm5/c02-interrupted-acquisition' || github.event.pull_request.head.ref == 'm5/c02-dispatch-authorization-fence' || github.event.pull_request.head.ref == 'm5/c02-attempt-metadata' || github.event.pull_request.head.ref == 'm5/c02-canonical-attempt-withdrawal' || github.event.pull_request.head.ref == 'm5/c02-session-event-invalidation' || github.event.pull_request.head.ref == 'm5/c02-withdrawal-contract' || github.event.pull_request.head.ref == 'm5/c02-attempt-revalidation' || github.event.pull_request.head.ref == 'm5/c02-mock-late-response' || github.event.pull_request.head.ref == 'm5/batch01-map-qa-inventory-count' || github.event.pull_request.head.ref == 'codex/m6-admin-owned-session-revocation' || github.event.pull_request.head.ref == 'codex/team-runtime-acceptance-tooling' || github.event.pull_request.head.ref == 'codex/andril-m2-admin-closure'))
+    if: >-
+      ((github.event_name == 'workflow_dispatch' || github.event_name == 'push') && (github.ref == 'refs/heads/Develop' || github.ref == 'refs/heads/Member-2')) ||
+      (github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'Develop' && github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON('["Member-1","Member-2","Member-4","Member-5","m5/c02-contextual-evidence-fail-closed","m5/c02-first-consent-reference","m5/c02-restricted-consent-deployment","m5/c02-lifecycle-recovery","m5/c02-interrupted-acquisition","m5/c02-dispatch-authorization-fence","m5/c02-attempt-metadata","m5/c02-canonical-attempt-withdrawal","m5/c02-session-event-invalidation","m5/c02-withdrawal-contract","m5/c02-attempt-revalidation","m5/c02-mock-late-response","m5/batch01-map-qa-inventory-count","codex/m6-admin-owned-session-revocation","codex/team-runtime-acceptance-tooling","codex/andril-m2-admin-closure"]'), github.event.pull_request.head.ref))
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     env:
@@ -87,7 +89,9 @@ jobs:
           retention-days: 7
 
   postgres:
-    if: github.event_name == 'workflow_dispatch' || github.event_name == 'push' || (github.event.pull_request.head.repo.full_name == github.repository && (github.event.pull_request.head.ref == 'Member-1' || github.event.pull_request.head.ref == 'Member-2' || github.event.pull_request.head.ref == 'Member-5' || github.event.pull_request.head.ref == 'm5/c02-contextual-evidence-fail-closed' || github.event.pull_request.head.ref == 'm5/c02-first-consent-reference' || github.event.pull_request.head.ref == 'm5/c02-restricted-consent-deployment' || github.event.pull_request.head.ref == 'm5/c02-lifecycle-recovery' || github.event.pull_request.head.ref == 'm5/c02-interrupted-acquisition' || github.event.pull_request.head.ref == 'm5/c02-dispatch-authorization-fence' || github.event.pull_request.head.ref == 'm5/c02-attempt-metadata' || github.event.pull_request.head.ref == 'm5/c02-canonical-attempt-withdrawal' || github.event.pull_request.head.ref == 'm5/c02-session-event-invalidation' || github.event.pull_request.head.ref == 'm5/c02-withdrawal-contract' || github.event.pull_request.head.ref == 'm5/c02-attempt-revalidation' || github.event.pull_request.head.ref == 'm5/c02-mock-late-response' || github.event.pull_request.head.ref == 'm5/batch01-map-qa-inventory-count' || github.event.pull_request.head.ref == 'codex/m6-admin-owned-session-revocation' || github.event.pull_request.head.ref == 'codex/team-runtime-acceptance-tooling' || github.event.pull_request.head.ref == 'codex/andril-m2-admin-closure'))
+    if: >-
+      ((github.event_name == 'workflow_dispatch' || github.event_name == 'push') && (github.ref == 'refs/heads/Develop' || github.ref == 'refs/heads/Member-2')) ||
+      (github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'Develop' && github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON('["Member-1","Member-2","Member-4","Member-5","m5/c02-contextual-evidence-fail-closed","m5/c02-first-consent-reference","m5/c02-restricted-consent-deployment","m5/c02-lifecycle-recovery","m5/c02-interrupted-acquisition","m5/c02-dispatch-authorization-fence","m5/c02-attempt-metadata","m5/c02-canonical-attempt-withdrawal","m5/c02-session-event-invalidation","m5/c02-withdrawal-contract","m5/c02-attempt-revalidation","m5/c02-mock-late-response","m5/batch01-map-qa-inventory-count","codex/m6-admin-owned-session-revocation","codex/team-runtime-acceptance-tooling","codex/andril-m2-admin-closure"]'), github.event.pull_request.head.ref))
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     env:
@@ -152,7 +156,9 @@ jobs:
           retention-days: 7
 
   secrets:
-    if: github.event_name == 'workflow_dispatch' || github.event_name == 'push' || (github.event.pull_request.head.repo.full_name == github.repository && (github.event.pull_request.head.ref == 'Member-1' || github.event.pull_request.head.ref == 'Member-2' || github.event.pull_request.head.ref == 'Member-5' || github.event.pull_request.head.ref == 'm5/c02-contextual-evidence-fail-closed' || github.event.pull_request.head.ref == 'm5/c02-first-consent-reference' || github.event.pull_request.head.ref == 'm5/c02-restricted-consent-deployment' || github.event.pull_request.head.ref == 'm5/c02-lifecycle-recovery' || github.event.pull_request.head.ref == 'm5/c02-interrupted-acquisition' || github.event.pull_request.head.ref == 'm5/c02-dispatch-authorization-fence' || github.event.pull_request.head.ref == 'm5/c02-attempt-metadata' || github.event.pull_request.head.ref == 'm5/c02-canonical-attempt-withdrawal' || github.event.pull_request.head.ref == 'm5/c02-session-event-invalidation' || github.event.pull_request.head.ref == 'm5/c02-withdrawal-contract' || github.event.pull_request.head.ref == 'm5/c02-attempt-revalidation' || github.event.pull_request.head.ref == 'm5/c02-mock-late-response' || github.event.pull_request.head.ref == 'm5/batch01-map-qa-inventory-count' || github.event.pull_request.head.ref == 'codex/m6-admin-owned-session-revocation' || github.event.pull_request.head.ref == 'codex/team-runtime-acceptance-tooling' || github.event.pull_request.head.ref == 'codex/andril-m2-admin-closure'))
+    if: >-
+      ((github.event_name == 'workflow_dispatch' || github.event_name == 'push') && (github.ref == 'refs/heads/Develop' || github.ref == 'refs/heads/Member-2')) ||
+      (github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'Develop' && github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON('["Member-1","Member-2","Member-4","Member-5","m5/c02-contextual-evidence-fail-closed","m5/c02-first-consent-reference","m5/c02-restricted-consent-deployment","m5/c02-lifecycle-recovery","m5/c02-interrupted-acquisition","m5/c02-dispatch-authorization-fence","m5/c02-attempt-metadata","m5/c02-canonical-attempt-withdrawal","m5/c02-session-event-invalidation","m5/c02-withdrawal-contract","m5/c02-attempt-revalidation","m5/c02-mock-late-response","m5/batch01-map-qa-inventory-count","codex/m6-admin-owned-session-revocation","codex/team-runtime-acceptance-tooling","codex/andril-m2-admin-closure"]'), github.event.pull_request.head.ref))
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:
@@ -199,7 +205,37 @@ jobs:
     steps:
       - name: Summarize and enforce all required jobs
         run: |
-          $allowed = $env:GITHUB_REF -cin @('refs/heads/Develop', 'refs/heads/Member-2') -or ($env:GITHUB_EVENT_NAME -ceq 'pull_request' -and $env:GITHUB_REF -cmatch '^refs/pull/[1-9][0-9]*/merge$')
+          $authorizedPullRequestHeads = @(
+            'Member-1'
+            'Member-2'
+            'Member-4'
+            'Member-5'
+            'm5/c02-contextual-evidence-fail-closed'
+            'm5/c02-first-consent-reference'
+            'm5/c02-restricted-consent-deployment'
+            'm5/c02-lifecycle-recovery'
+            'm5/c02-interrupted-acquisition'
+            'm5/c02-dispatch-authorization-fence'
+            'm5/c02-attempt-metadata'
+            'm5/c02-canonical-attempt-withdrawal'
+            'm5/c02-session-event-invalidation'
+            'm5/c02-withdrawal-contract'
+            'm5/c02-attempt-revalidation'
+            'm5/c02-mock-late-response'
+            'm5/batch01-map-qa-inventory-count'
+            'codex/m6-admin-owned-session-revocation'
+            'codex/team-runtime-acceptance-tooling'
+            'codex/andril-m2-admin-closure'
+          )
+          $branchRefAllowed = $env:GITHUB_REF -cin @('refs/heads/Develop', 'refs/heads/Member-2')
+          $pullRequestAllowed = $false
+          if ($env:GITHUB_EVENT_NAME -ceq 'pull_request') {
+            $pullRequestEvent = Get-Content -Raw -LiteralPath $env:GITHUB_EVENT_PATH | ConvertFrom-Json
+            $pullRequestAllowed = $pullRequestEvent.pull_request.base.ref -ceq 'Develop' -and
+              $pullRequestEvent.pull_request.head.repo.full_name -ceq $env:GITHUB_REPOSITORY -and
+              $pullRequestEvent.pull_request.head.ref -cin $authorizedPullRequestHeads
+          }
+          $allowed = ($env:GITHUB_EVENT_NAME -cin @('push', 'workflow_dispatch') -and $branchRefAllowed) -or $pullRequestAllowed
           $results = @($env:OFFLINE_RESULT, $env:POSTGRES_RESULT, $env:SECRETS_RESULT)
           $success = $allowed -and ($results.Where({ $_ -cne 'success' }).Count -eq 0)
           $verdict = if ($success) { 'Passed' } else { 'Failed' }
