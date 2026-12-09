@@ -186,6 +186,8 @@
     "Andril.IntegrationTests.Database.CvPdfPostgresTests.ExportUsesLatestPersistedTemplateAndRevokedConsentNotCallerHeldSnapshots",
     "Andril.IntegrationTests.Database.CvPdfPostgresTests.ForeignAccountAndForgedCrossModuleEvidenceCannotExport",
     "Andril.IntegrationTests.Database.CvPdfPostgresTests.InactiveUnavailableAndUnauthenticatedOwnersCannotReleasePdf",
+    "Andril.IntegrationTests.Database.IncomingCallsPostgresTests.IncomingCallMigration_RollsBackAndReappliesOnPostgres",
+    "Andril.IntegrationTests.Database.IncomingCallsPostgresTests.IncomingCalls_AreRecipientScopedPagedAndRecheckedAfterStateChanges",
     "Andril.IntegrationTests.Database.CvRepositoryPostgresTests.AllSevenStructuredSectionsSaveAndReopenWithExactSectionAndEntryIdentities",
     "Andril.IntegrationTests.Database.CvRepositoryPostgresTests.CallerHeldEditsAreNotAutosavedAndReopeningUsesCommittedState",
     "Andril.IntegrationTests.Database.CvRepositoryPostgresTests.CancellationAndInjectedPersistenceFailureRollBackActualSavesAndNewDocuments",
