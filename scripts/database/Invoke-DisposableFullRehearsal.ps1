@@ -21,6 +21,8 @@ $passfile = Join-Path $env:TEMP "andril-full-$suffix.pgpass"
 $createdRole = $false
 $createdDb = $false
 $createdMessagingRoles = $false
+$createdAccountsMigrator = $false
+$createdDeploymentRoles = $false
 $backupDir = $null
 $restoreDb = $null
 $admin = [Npgsql.NpgsqlConnection]::new($adminText)
@@ -42,17 +44,73 @@ try {
     $rule = [Security.AccessControl.FileSystemAccessRule]::new($identity,[Security.AccessControl.FileSystemRights]::FullControl,[Security.AccessControl.AccessControlType]::Allow)
     $acl.AddAccessRule($rule)
     Set-Acl -LiteralPath $passfile -AclObject $acl
+    # Match the repository's deployment-role integration fixture: a non-login
+    # Accounts owner owns the identity schema before the canonical deployment
+    # provisioning script creates the application owner and deployment login.
+    $roleCheck = [Npgsql.NpgsqlCommand]::new("SELECT count(*) FROM pg_roles WHERE rolname IN ('andril_accounts_migrator','andril_application_owner','andril_deployment_migrator','andril_chat_runtime','andril_chat_grant_issuer')",$admin)
+    if ([long]$roleCheck.ExecuteScalar() -ne 0) { throw 'A canonical rehearsal role already exists; refusing to alter shared role state.' }
+    $roleCheck.Dispose()
+    $accountsOwner = [Npgsql.NpgsqlCommand]::new('CREATE ROLE andril_accounts_migrator NOLOGIN',$admin)
+    [void]$accountsOwner.ExecuteNonQuery(); $accountsOwner.Dispose(); $createdAccountsMigrator = $true
+    $verifyAccountsOwner = [Npgsql.NpgsqlCommand]::new("SELECT NOT rolcanlogin AND NOT rolsuper AND NOT rolcreatedb AND NOT rolcreaterole AND NOT rolreplication AND NOT rolbypassrls FROM pg_roles WHERE rolname='andril_accounts_migrator'",$admin)
+    if ($verifyAccountsOwner.ExecuteScalar() -ne $true) { throw 'Accounts migrator role attributes differ from the restricted rehearsal fixture.' }
+    $verifyAccountsOwner.Dispose()
+    $targetSettings = [Npgsql.NpgsqlConnectionStringBuilder]::new($adminText)
+    $targetSettings.Database = $dbName
+    $target = [Npgsql.NpgsqlConnection]::new($targetSettings.ConnectionString)
+    try {
+        $target.Open()
+        $identitySchema = [Npgsql.NpgsqlCommand]::new('CREATE SCHEMA andril_identity AUTHORIZATION andril_accounts_migrator',$target)
+        [void]$identitySchema.ExecuteNonQuery(); $identitySchema.Dispose()
+    } finally { $target.Dispose(); $targetSettings.Clear() }
+
+    if ($InteractiveProvisioning) {
+        if ([Console]::IsInputRedirected) { throw 'Interactive provisioning requires a private console for password entry.' }
+        $psql = Join-Path $PostgresBin 'psql.exe'
+        $savedPassfile = $env:PGPASSFILE
+        $savedSslMode = $env:PGSSLMODE
+        try {
+            $env:PGPASSFILE = $adminSettings.Passfile
+            $env:PGSSLMODE = 'disable'
+            & $psql -X --no-password --set=ON_ERROR_STOP=1 --host 127.0.0.1 --port 55437 `
+                --username andril_rehearsal --dbname $dbName `
+                --variable "expected_database=$dbName" `
+                --file (Join-Path $PSScriptRoot 'provision-deployment-identity.psql')
+            if ($LASTEXITCODE -ne 0) { throw 'Canonical deployment identity provisioning failed.' }
+            $createdDeploymentRoles = $true
+            & $psql -X --no-password --set=ON_ERROR_STOP=1 --host 127.0.0.1 --port 55437 `
+                --username andril_rehearsal --dbname $dbName `
+                --command '\password andril_deployment_migrator'
+            if ($LASTEXITCODE -ne 0) { throw 'Deployment migrator password setup failed.' }
+        } finally {
+            if ($null -eq $savedPassfile) { Remove-Item Env:PGPASSFILE -ErrorAction SilentlyContinue }
+            else { $env:PGPASSFILE = $savedPassfile }
+            if ($null -eq $savedSslMode) { Remove-Item Env:PGSSLMODE -ErrorAction SilentlyContinue }
+            else { $env:PGSSLMODE = $savedSslMode }
+        }
+        $deploymentSecure = Read-Host 'Re-enter andril_deployment_migrator password to verify its restricted login' -AsSecureString
+        $pointer = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($deploymentSecure)
+        try { $deploymentPassword = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($pointer) }
+        finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($pointer); $deploymentSecure.Dispose() }
+        $escapedDeploymentPassword = $deploymentPassword.Replace('\','\\').Replace(':','\:')
+        [IO.File]::AppendAllText($passfile,"127.0.0.1:55437:${dbName}:andril_deployment_migrator:${escapedDeploymentPassword}`n",[Text.UTF8Encoding]::new($false))
+        $escapedDeploymentPassword = $null
+        $deploymentPassword = $null
+    } else {
+        throw 'Canonical deployment provisioning requires the supported interactive psql workflow.'
+    }
+
+    $runner = Join-Path $root 'tools/Andril.DatabaseMigrator/Andril.DatabaseMigrator.csproj'
+    $sql = Join-Path $PSScriptRoot 'install-canonical-entitlements.sql'
+    $passes = if ($RecoveryDrill) { 1 } else { 2 }
     $env:ANDRIL_MIGRATOR_PASSFILE = $passfile
     try {
-        $runner = Join-Path $root 'tools/Andril.DatabaseMigrator/Andril.DatabaseMigrator.csproj'
-        $sql = Join-Path $PSScriptRoot 'install-canonical-entitlements.sql'
-        $passes = if ($InteractiveProvisioning -or $RecoveryDrill) { 1 } else { 2 }
         1..$passes | ForEach-Object {
-            $dbName | & dotnet run --project $runner --no-build -- --rehearse-local 55437 $dbName $roleName $sql
-            if ($LASTEXITCODE -ne 0) { throw "Runner pass $_ failed." }
+            $dbName | & dotnet run --project $runner --no-build -- --rehearse-local 55437 $dbName andril_deployment_migrator $sql
+            if ($LASTEXITCODE -ne 0) { throw "Canonical runner pass $_ failed." }
         }
     } finally { Remove-Item Env:ANDRIL_MIGRATOR_PASSFILE -ErrorAction SilentlyContinue }
-    Write-Output "Disposable restricted-owner runner passes: $passes."
+    Write-Output "Canonical restricted-owner runner passes: $passes."
 
     $roleCheck = [Npgsql.NpgsqlCommand]::new("SELECT count(*) FROM pg_roles WHERE rolname IN ('andril_chat_runtime','andril_chat_grant_issuer')",$admin)
     if ([long]$roleCheck.ExecuteScalar() -ne 0) { throw 'Exact Messaging role names already exist; refusing to alter them.' }
@@ -83,7 +141,7 @@ SELECT
  AND (SELECT relrowsecurity AND NOT relforcerowsecurity FROM pg_class
    WHERE oid='andril_economy.premium_entitlements'::regclass)
 '@,$target)
-        [void]$catalog.Parameters.AddWithValue($roleName)
+        [void]$catalog.Parameters.AddWithValue('andril_application_owner')
         if ($catalog.ExecuteScalar() -ne $true) { throw 'Schema, constraint, index, ownership or RLS catalog verification failed.' }
         $catalog.Dispose()
         Write-Output 'Application schemas, tables, constraints, indexes, ownership and RLS verified.'
@@ -98,6 +156,7 @@ SELECT
                 $env:PGSSLMODE = 'disable'
                 & $psql -X --no-password --set=ON_ERROR_STOP=1 --host 127.0.0.1 --port 55437 `
                     --username andril_rehearsal --dbname $dbName `
+                    --variable "expected_database=$dbName" `
                     --variable "accounts_runtime_role=$accountsRole" `
                     --file (Join-Path $PSScriptRoot 'provision-messaging-roles.psql')
                 if ($LASTEXITCODE -ne 0) { throw 'Interactive psql provisioning failed.' }
@@ -300,6 +359,20 @@ SELECT set_config('andril.chat_grant',@token,true),
         if ($createdMessagingRoles) {
             $dropMessaging = [Npgsql.NpgsqlCommand]::new("DROP ROLE IF EXISTS andril_chat_grant_issuer; DROP ROLE IF EXISTS andril_chat_runtime; DROP ROLE IF EXISTS `"$accountsRole`"",$admin)
             [void]$dropMessaging.ExecuteNonQuery(); $dropMessaging.Dispose()
+        }
+        if ($createdDeploymentRoles) {
+            $dropCanonicalRoles = [Npgsql.NpgsqlCommand]::new(@'
+REVOKE andril_application_owner FROM andril_rehearsal;
+REVOKE andril_accounts_migrator FROM andril_application_owner;
+REVOKE andril_accounts_migrator, andril_application_owner FROM andril_deployment_migrator;
+DROP ROLE IF EXISTS andril_deployment_migrator;
+DROP ROLE IF EXISTS andril_application_owner;
+'@,$admin)
+            [void]$dropCanonicalRoles.ExecuteNonQuery(); $dropCanonicalRoles.Dispose()
+        }
+        if ($createdAccountsMigrator) {
+            $dropAccountsOwner = [Npgsql.NpgsqlCommand]::new('DROP ROLE IF EXISTS andril_accounts_migrator',$admin)
+            [void]$dropAccountsOwner.ExecuteNonQuery(); $dropAccountsOwner.Dispose()
         }
         if ($createdRole) {
             $dropRole = [Npgsql.NpgsqlCommand]::new("DROP ROLE IF EXISTS `"$roleName`"",$admin)
