@@ -269,6 +269,55 @@ public partial class AiSafetyFlagRevisionAndAudit : Migration
         migrationBuilder.Sql("""
             DROP FUNCTION IF EXISTS andril_moderation.get_ai_safety_flag(uuid,uuid,text);
             DROP FUNCTION IF EXISTS andril_moderation.list_ai_safety_flags(uuid,text,integer);
+            -- Restore the pre-AD15 implementation before removing the v2 function it otherwise depends on.
+            CREATE OR REPLACE FUNCTION andril_moderation.decide_ai_safety_flag(
+                in_flag_id uuid,
+                in_reviewer_account_id uuid,
+                in_module text,
+                in_decision_id uuid,
+                in_decision_status text,
+                in_decided_at timestamptz)
+                RETURNS TABLE(outcome text, flag_id uuid, decision_status text)
+                LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $
+            DECLARE
+                v_authorized boolean;
+            BEGIN
+                IF in_flag_id IS NULL OR in_reviewer_account_id IS NULL OR in_decision_id IS NULL
+                   OR in_module NOT IN ('learning', 'hobbies', 'social')
+                   OR in_decision_status NOT IN ('Cleared', 'ContentRemoved', 'AccountRestricted', 'Escalated')
+                   OR in_decided_at IS NULL OR NOT isfinite(in_decided_at) THEN
+                    RETURN QUERY SELECT 'InvalidRequest'::text, in_flag_id, NULL::text;
+                    RETURN;
+                END IF;
+
+                SELECT ar.is_authorized INTO v_authorized
+                  FROM andril_moderation.authorize_reviewer(in_reviewer_account_id, in_module, in_flag_id, 4) ar
+                 LIMIT 1;
+
+                IF NOT coalesce(v_authorized, false) THEN
+                    RETURN QUERY SELECT 'ReviewerUnauthorized'::text, in_flag_id, NULL::text;
+                    RETURN;
+                END IF;
+
+                UPDATE andril_moderation.ai_safety_flags f
+                   SET decision_status = in_decision_status,
+                       reviewer_account_id = in_reviewer_account_id,
+                       decision_id = in_decision_id,
+                       decided_at_utc = in_decided_at
+                 WHERE f.flag_id = in_flag_id
+                   AND f.module = in_module
+                   AND f.decision_status = 'PendingHumanReview';
+
+                IF NOT FOUND THEN
+                    RETURN QUERY SELECT 'Conflict'::text, in_flag_id, NULL::text;
+                    RETURN;
+                END IF;
+
+                RETURN QUERY SELECT 'Decided'::text, in_flag_id, in_decision_status;
+            END;
+            $;
+            REVOKE ALL ON FUNCTION andril_moderation.decide_ai_safety_flag(uuid,uuid,text,uuid,text,timestamptz) FROM PUBLIC;
+
             DROP FUNCTION IF EXISTS andril_moderation.decide_ai_safety_flag_v2(uuid,uuid,text,uuid,text,bigint,timestamptz);
             DROP TABLE IF EXISTS andril_moderation.ai_safety_flag_audit;
             ALTER TABLE andril_moderation.ai_safety_flags DROP COLUMN IF EXISTS revision;
