@@ -116,9 +116,22 @@ internal sealed class LiveKitDevelopmentAdapter : ICallMediaProvider, ICallWebho
             }
             catch (JsonException) { }
             // A proxy/misconfigured-route 404 is not evidence that the room or participant is absent.
-            throw new InvalidOperationException("LiveKit operation unavailable.");
+            throw new InvalidOperationException($"LiveKit operation unavailable (HTTP {(int)response.StatusCode}).");
         }
-        if (!response.IsSuccessStatusCode) throw new InvalidOperationException("LiveKit operation unavailable.");
+        if (!response.IsSuccessStatusCode)
+        {
+            string? providerCode = null;
+            try
+            {
+                var error = await response.Content.ReadFromJsonAsync<JsonElement>(cancellationToken: token);
+                if (error.ValueKind == JsonValueKind.Object && error.TryGetProperty("code", out var code) &&
+                    code.ValueKind == JsonValueKind.String && Regex.IsMatch(code.GetString() ?? "", "\\A[a-z_]{1,48}\\z"))
+                    providerCode = code.GetString();
+            }
+            catch (JsonException) { }
+            var suffix = providerCode is null ? "" : $", code {providerCode}";
+            throw new InvalidOperationException($"LiveKit operation unavailable (HTTP {(int)response.StatusCode}{suffix}).");
+        }
         return await response.Content.ReadFromJsonAsync<JsonElement>(cancellationToken: token);
     }
     private string Token(string? identity, Dictionary<string, object> grant, DateTimeOffset now, DateTimeOffset expires)
