@@ -5842,6 +5842,42 @@
       "remainingEvidence": "Execute or review exact authenticated HTTP positive and scoped negative assertions, including contract/persistence checks; record exact CI evidence. Hosted acceptance separate."
     },
     {
+      "id": "M4-023",
+      "owner": "M4-Communication",
+      "method": "GET",
+      "route": "/api/v1/communication/calls/incoming",
+      "contract": "andril-api.v1.yaml",
+      "access": "user-bearer",
+      "composition": "PASS",
+      "anonymousBoundary": "PASS",
+      "authenticatedPositive": "PENDING",
+      "authenticatedNegative": "PENDING",
+      "providerOrPublicFunctional": "NOT_APPLICABLE",
+      "hostedRuntime": "PENDING",
+      "functionalAcceptance": "PENDING",
+      "candidateTests": [
+        "IncomingCallsPostgresTests"
+      ],
+      "anonymousBoundaryEvidence": {
+        "commit": "090cbfcc93850fa2c96d728ffea3298ab663a4cb",
+        "run": "https://github.com/Thulaanchan/Andril-Backend/actions/runs/47396820871",
+        "test": "TeamRuntimeInventoryTests.TeamIntegration_RejectsAnonymousRequestsAtEveryBearerOperation_AndChecksPublicReads",
+        "scope": "401 and Bearer challenge from selected canonical route in isolated host"
+      },
+      "evidenceReview": {
+        "state": "DIRECT_HTTP_REVIEW_REQUIRED",
+        "scope": "PostgreSQL behavior is covered by candidate tests; authenticated HTTP positive and scoped negative behavior has not been recorded for this exact operation.",
+        "testClasses": [
+          "IncomingCallsPostgresTests"
+        ],
+        "requiredManifest": "M5 runtime",
+        "candidateRequiredTests": [
+          "Andril.IntegrationTests.Database.IncomingCallsPostgresTests.IncomingCalls_AreRecipientScopedPagedAndRecheckedAfterStateChanges"
+        ]
+      },
+      "remainingEvidence": "Execute or review exact authenticated HTTP positive and scoped negative assertions, including cursor identity, recipient/profile isolation, terminal-state recheck, and cache headers; record exact CI evidence. Hosted acceptance separate."
+    },
+    {
       "id": "M5-001",
       "owner": "M5-Social-Groups",
       "method": "POST",
@@ -7970,9 +8006,9 @@
     "run5": "https://github.com/Thulaanchan/Andril-Backend/actions/runs/47399860647",
     "run2": "https://github.com/Thulaanchan/Andril-Backend/actions/runs/47399860596",
     "runMain": "https://github.com/Thulaanchan/Andril-Backend/actions/runs/47399860693",
-    "operations": 212,
+    "operations": 213,
     "sourceReviewedHttp": 93,
-    "remainingDirectHttpReview": 119,
+    "remainingDirectHttpReview": 120,
     "byOwner": {
       "M1-Learning": {
         "total": 45,
@@ -7993,10 +8029,10 @@
         "requiresDirectReview": 10
       },
       "M4-Communication": {
-        "total": 22,
+        "total": 23,
         "reviewedHttp": 0,
         "positive": 0,
-        "requiresDirectReview": 22
+        "requiresDirectReview": 23
       },
       "M5-Social-Groups": {
         "total": 43,
