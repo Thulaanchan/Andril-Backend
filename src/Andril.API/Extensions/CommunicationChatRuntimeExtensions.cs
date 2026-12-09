@@ -59,6 +59,8 @@ public static class CommunicationChatRuntimeExtensions
         services.TryAddScoped<VerifiedChatWebhookEvidence>();
         services.TryAddScoped<IChatOperationGrantIssuer, PostgresChatOperationGrantIssuer>();
         services.TryAddScoped<PostgresMessagingStore>();
+        services.AddDataProtection();
+        services.TryAddSingleton<IncomingCallCursorCodec>();
         services.AddCommunicationAuthorizationAdapter();
 
         if (realtimeEnabled)
@@ -442,6 +444,28 @@ public static class CommunicationChatRuntimeExtensions
             .WithMetadata(new ConfirmedIdentityRequired())
             .WithTags("Communication Calling");
 
+        calls.MapGet("/incoming", async (
+            string module, string? cursor, int? limit,
+            HttpContext httpContext, ICurrentUser currentUser, IOnboardingIdentity onboardingIdentity,
+            IChatAccessAuthorizer authorizer, PostgresMessagingStore store,
+            IncomingCallCursorCodec cursors, CancellationToken cancellationToken) =>
+        {
+            httpContext.Response.Headers.CacheControl = "private, no-store";
+            if (!IsConfirmedCaller(httpContext, currentUser, onboardingIdentity, out var subject))
+                return Results.Unauthorized();
+            if (!TryParseChatModule(module, out var parsedModule) || limit is < 1 or > 100)
+                return Results.BadRequest(new { error = "invalid_incoming_call_query" });
+            var actor = await authorizer.AuthorizeModuleAsync(parsedModule, cancellationToken);
+            if (actor is null || actor.VerifiedSubjectId != subject || actor.Module != parsedModule)
+                return Results.Forbid();
+            if (!cursors.TryDecode(cursor, subject, parsedModule, actor.ModuleProfileId, out var after))
+                return Results.BadRequest(new { error = "invalid_incoming_call_query" });
+            var page = await store.DiscoverIncomingCallsAsync(subject, parsedModule,
+                actor.ModuleProfileId, after, limit ?? 25, cancellationToken);
+            return Results.Ok(new IncomingCallsHttpResponse(page.Items, page.NextPosition is { } next
+                ? cursors.Encode(subject, parsedModule, actor.ModuleProfileId, next) : null));
+        });
+
         calls.MapPost("/", async (
             InitiateCallHttpRequest request,
             HttpContext httpContext,
@@ -801,6 +825,8 @@ public static class CommunicationChatRuntimeExtensions
     public sealed record CallTransitionHttpRequest(
         string Module,
         long ExpectedVersion);
+
+    public sealed record IncomingCallsHttpResponse(IReadOnlyList<IncomingCallItem> Items, string? NextCursor);
 
     private sealed record ChatRuntimeOptions(bool ChatEnabled, bool RealtimeEnabled, bool CallingEnabled);
 }

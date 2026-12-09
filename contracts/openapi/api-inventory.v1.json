@@ -2,14 +2,14 @@
     "schemaVersion":  "1.1",
     "verifiedAtUtc":  "2026-12-03T09:15:00Z",
     "summary":  {
-                    "activeApplicationHttpOperations":  192,
+                    "activeApplicationHttpOperations":  193,
                     "administrativeHttpOperations":  17,
                     "providerWebhooks":  2,
                     "healthReadinessOperations":  2,
                     "policyBlockedLearningAiOperations":  8,
-                    "totalDocumentedOperations":  222,
-                    "uniqueActiveRuntimeHttpOperations":  213,
-                    "uniqueAllHttpOperationsIncludingPolicyBlocked":  221,
+                    "totalDocumentedOperations":  223,
+                    "uniqueActiveRuntimeHttpOperations":  214,
+                    "uniqueAllHttpOperationsIncludingPolicyBlocked":  222,
                     "signalRHubs":  1
                 },
     "applicationHttpApis":  [
@@ -53,6 +53,12 @@
                                     "contract":  "andril-api.v1.yaml",
                                     "method":  "GET",
                                     "route":  "/api/v1/communication/chat/conversations/{conversationId}/messages/{messageId}/receipts",
+                                    "module":  "M4-Communication"
+                                },
+                                {
+                                    "contract":  "andril-api.v1.yaml",
+                                    "method":  "GET",
+                                    "route":  "/api/v1/communication/calls/incoming",
                                     "module":  "M4-Communication"
                                 },
                                 {
