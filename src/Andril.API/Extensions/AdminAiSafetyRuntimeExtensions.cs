@@ -168,7 +168,7 @@ public static class AdminAiSafetyRuntimeExtensions
                 request.DecisionId == Guid.Empty ||
                 !AdminModuleScope.IsValid(request.ModuleScope) ||
                 string.IsNullOrWhiteSpace(resolvedStatus) ||
-                (request.ExpectedRevision is not null && request.ExpectedRevision < 1))
+                request.ExpectedRevision is null or < 1)
             {
                 return Results.BadRequest(new { error = "invalid_ai_safety_decision_request" });
             }
