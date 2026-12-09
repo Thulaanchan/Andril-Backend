@@ -146,7 +146,7 @@ public sealed class WorkstreamFOpenApiAndReadinessTests
         {
             ["andril-api.v1.yaml"] = 178,
             ["social-questionnaire.v1.yaml"] = 3,
-            ["social-matching.v1.yaml"] = 19,
+            ["social-matching.v1.yaml"] = 21,
             ["shared-groups.v1.yaml"] = 15,
             ["social-received-likes.v1.yaml"] = 2
         };
