@@ -299,7 +299,8 @@ public sealed partial class SocialMatchingHttpPostgresTests
         [
             (Explore, "get"), (Interest, "post"), (Relationships + "/{targetProfileId}/status", "get"),
             (Relationships + "/{targetProfileId}/revoke", "post"), (Relationships + "/{targetProfileId}", "delete"),
-            (Preferences, "put"), (Location, "put"), (Location, "delete"),
+            (Preferences, "put"), (Preferences, "get"), (Preferences, "patch"),
+            (Preferences + "/languages", "patch"), (Location, "put"), (Location, "delete"),
             (Social + "/safety/blocks/{targetProfileId}", "put"), (Social + "/safety/blocks/{targetProfileId}", "delete"),
             (Social + "/safety/restrictions/{targetProfileId}", "put")
         ];
@@ -307,7 +308,7 @@ public sealed partial class SocialMatchingHttpPostgresTests
             Assert.True(paths.GetProperty(path).GetProperty(method).GetProperty("responses").TryGetProperty("503", out _));
         var documented = paths.EnumerateObject()
             .Where(path => operations.Any(operation => operation.Path == path.Name))
-            .Sum(path => path.Value.EnumerateObject().Count(member => member.Name is "get" or "post" or "put" or "delete"));
+            .Sum(path => path.Value.EnumerateObject().Count(member => member.Name is "get" or "post" or "put" or "patch" or "delete"));
         Assert.Equal(operations.Length, documented);
     }
 
