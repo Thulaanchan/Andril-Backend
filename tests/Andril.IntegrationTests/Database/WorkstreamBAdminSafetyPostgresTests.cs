@@ -4,6 +4,8 @@ using Andril.AI.Interfaces;
 using Andril.Persistence.DbContexts;
 using Andril.Persistence.Repositories.Moderation;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Migrations;
 using Npgsql;
 using Xunit;
 
@@ -234,6 +236,19 @@ public sealed class WorkstreamBAdminSafetyPostgresTests
             auditCmd.Parameters.AddWithValue("f", flagId);
             auditCmd.Parameters.AddWithValue("d", decisionId);
             Assert.Equal(1L, (long)(await auditCmd.ExecuteScalarAsync())!);
+        }
+
+        // Exercise AD15 rollback and re-application against this disposable PostgreSQL database.
+        await using (var rollback = new SocialRuntimeDbContext(socialRuntimeOptions))
+        {
+            var migrator = rollback.GetService<IMigrator>();
+            const string v2 = "andril_moderation.decide_ai_safety_flag_v2(uuid,uuid,text,uuid,text,bigint,timestamptz)";
+            const string legacy = "andril_moderation.decide_ai_safety_flag(uuid,uuid,text,uuid,text,timestamptz)";
+            await migrator.MigrateAsync("20261206100000_SocialMockResultAuthority");
+            Assert.False(await rollback.Database.SqlQuery<bool>($"SELECT to_regprocedure({v2}) IS NOT NULL AS \"Value\"").SingleAsync());
+            Assert.True(await rollback.Database.SqlQuery<bool>($"SELECT to_regprocedure({legacy}) IS NOT NULL AS \"Value\"").SingleAsync());
+            await rollback.Database.MigrateAsync();
+            Assert.True(await rollback.Database.SqlQuery<bool>($"SELECT to_regprocedure({v2}) IS NOT NULL AS \"Value\"").SingleAsync());
         }
     }
 }
