@@ -13,34 +13,6 @@ namespace Andril.IntegrationTests.Database;
 
 public sealed class WorkstreamBAdminSafetyPostgresTests
 {
-    [LocalPostgresFact]
-    public async Task Ad15Migration_UpDownUp_RestoresLegacyDecisionFunction()
-    {
-        await using var store = await SocialLifecycleDatabase.CreateAsync();
-        var connection = store.Database.ConnectionString;
-        await using (var accounts = new AccountsDbContext(new DbContextOptionsBuilder<AccountsDbContext>()
-            .UseNpgsql(connection, p => p.MigrationsHistoryTable("__EFMigrationsHistory", "andril_identity")).Options))
-            await accounts.Database.MigrateAsync();
-        await using (var economy = new EconomyDbContext(new DbContextOptionsBuilder<EconomyDbContext>()
-            .UseNpgsql(connection, p => p.MigrationsHistoryTable("__EFMigrationsHistory_Economy", "andril_economy")).Options))
-            await economy.Database.MigrateAsync();
-        await using (var authority = new FinancialAuthorityDbContext(new DbContextOptionsBuilder<FinancialAuthorityDbContext>()
-            .UseNpgsql(connection, p => p.MigrationsHistoryTable(FinancialAuthorityDbContext.History, FinancialAuthorityDbContext.Schema)).Options))
-            await authority.Database.MigrateAsync();
-        await using var runtime = new SocialRuntimeDbContext(new DbContextOptionsBuilder<SocialRuntimeDbContext>()
-            .UseNpgsql(connection).Options);
-        var migrator = runtime.GetService<IMigrator>();
-        await runtime.Database.MigrateAsync();
-        const string v2 = "andril_moderation.decide_ai_safety_flag_v2(uuid,uuid,text,uuid,text,bigint,timestamptz)";
-        const string legacy = "andril_moderation.decide_ai_safety_flag(uuid,uuid,text,uuid,text,timestamptz)";
-        Assert.True(await runtime.Database.SqlQuery<bool>($"SELECT to_regprocedure({v2}) IS NOT NULL AS \"Value\"").SingleAsync());
-        await migrator.MigrateAsync("20261206100000_SocialMockResultAuthority");
-        Assert.False(await runtime.Database.SqlQuery<bool>($"SELECT to_regprocedure({v2}) IS NOT NULL AS \"Value\"").SingleAsync());
-        Assert.True(await runtime.Database.SqlQuery<bool>($"SELECT to_regprocedure({legacy}) IS NOT NULL AS \"Value\"").SingleAsync());
-        await runtime.Database.MigrateAsync();
-        Assert.True(await runtime.Database.SqlQuery<bool>($"SELECT to_regprocedure({v2}) IS NOT NULL AS \"Value\"").SingleAsync());
-    }
-
     [Fact]
     public void WorkstreamBDbContexts_HaveNoPendingModelChanges()
     {
@@ -264,6 +236,19 @@ public sealed class WorkstreamBAdminSafetyPostgresTests
             auditCmd.Parameters.AddWithValue("f", flagId);
             auditCmd.Parameters.AddWithValue("d", decisionId);
             Assert.Equal(1L, (long)(await auditCmd.ExecuteScalarAsync())!);
+        }
+
+        // Exercise AD15 rollback and re-application against this disposable PostgreSQL database.
+        await using (var rollback = new SocialRuntimeDbContext(socialRuntimeOptions))
+        {
+            var migrator = rollback.GetService<IMigrator>();
+            const string v2 = "andril_moderation.decide_ai_safety_flag_v2(uuid,uuid,text,uuid,text,bigint,timestamptz)";
+            const string legacy = "andril_moderation.decide_ai_safety_flag(uuid,uuid,text,uuid,text,timestamptz)";
+            await migrator.MigrateAsync("20261206100000_SocialMockResultAuthority");
+            Assert.False(await rollback.Database.SqlQuery<bool>($"SELECT to_regprocedure({v2}) IS NOT NULL AS \"Value\"").SingleAsync());
+            Assert.True(await rollback.Database.SqlQuery<bool>($"SELECT to_regprocedure({legacy}) IS NOT NULL AS \"Value\"").SingleAsync());
+            await rollback.Database.MigrateAsync();
+            Assert.True(await rollback.Database.SqlQuery<bool>($"SELECT to_regprocedure({v2}) IS NOT NULL AS \"Value\"").SingleAsync());
         }
     }
 }
