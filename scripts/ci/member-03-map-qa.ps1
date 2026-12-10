@@ -42,7 +42,7 @@ if ($env:GITHUB_EVENT_NAME -ceq 'push') {
 } elseif ($env:GITHUB_EVENT_NAME -ceq 'pull_request') {
     $event = Get-Content -LiteralPath $env:GITHUB_EVENT_PATH -Raw | ConvertFrom-Json
     if ($event.pull_request.head.repo.full_name -cne $env:GITHUB_REPOSITORY -or
-        $event.pull_request.head.ref -cnotin @('Member-3', 'Member-5', 'm5/batch01-map-qa-inventory-count', 'codex/m3-map-moderation-config-fix') -or
+        $event.pull_request.head.ref -cnotin @('Member-3', 'Member-5', 'm5/batch01-map-qa-inventory-count', 'codex/m3-map-moderation-config-fix', 'codex/m3-flight-points-reconciliation') -or
         $event.pull_request.base.ref -cne 'Develop' -or
         $env:GITHUB_REF -cnotmatch '^refs/pull/[1-9][0-9]*/merge$') {
         throw 'M3 Map PR verification requires an approved same-repository branch targeting Develop.'

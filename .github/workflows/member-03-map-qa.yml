@@ -20,7 +20,7 @@ defaults:
 
 jobs:
   map-postgres:
-    if: github.event_name == 'push' || (github.event.pull_request.head.repo.full_name == github.repository && (github.event.pull_request.head.ref == 'Member-3' || github.event.pull_request.head.ref == 'Member-5' || github.event.pull_request.head.ref == 'm5/batch01-map-qa-inventory-count' || github.event.pull_request.head.ref == 'codex/m3-map-moderation-config-fix'))
+    if: github.event_name == 'push' || (github.event.pull_request.head.repo.full_name == github.repository && (github.event.pull_request.head.ref == 'Member-3' || github.event.pull_request.head.ref == 'Member-5' || github.event.pull_request.head.ref == 'm5/batch01-map-qa-inventory-count' || github.event.pull_request.head.ref == 'codex/m3-map-moderation-config-fix' || github.event.pull_request.head.ref == 'codex/m3-flight-points-reconciliation'))
     runs-on: ubuntu-24.04
     timeout-minutes: 50
     services:
