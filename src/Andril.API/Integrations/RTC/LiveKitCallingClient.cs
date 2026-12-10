@@ -73,7 +73,8 @@ public sealed class LiveKitCallingClient(
             "CreateRoom",
             JsonSerializer.Serialize(new { name = roomName, empty_timeout = 300, max_participants = 2 }),
             new { roomCreate = true, roomAdmin = true },
-            cancellationToken);
+            cancellationToken,
+            treatConflictAsSuccess: true);
     }
 
     public async Task<bool> CloseRoomAsync(string roomName, CancellationToken cancellationToken = default)
@@ -85,7 +86,36 @@ public sealed class LiveKitCallingClient(
             "DeleteRoom",
             JsonSerializer.Serialize(new { room = roomName }),
             new { roomCreate = true, roomAdmin = true },
-            cancellationToken);
+            cancellationToken,
+            treatNotFoundAsSuccess: true);
+    }
+
+    public async Task<bool> CreateOrGetStreamingRoomAsync(
+        string roomName, int participantLimit, CancellationToken cancellationToken = default)
+    {
+        if (participantLimit < 2 ||
+            !roomName.StartsWith("andril-stream-", StringComparison.Ordinal) ||
+            roomName.Length > 128)
+            return false;
+        cancellationToken.ThrowIfCancellationRequested();
+        var options = RequireConfiguredOptions();
+        return await PostTwirpAsync(options, "CreateRoom",
+            JsonSerializer.Serialize(new { name = roomName, empty_timeout = 300, max_participants = participantLimit }),
+            new { roomCreate = true, roomAdmin = true }, cancellationToken,
+            treatConflictAsSuccess: true);
+    }
+
+    public async Task<bool> RemoveStreamingParticipantAsync(
+        string roomName, string identity, CancellationToken cancellationToken = default)
+    {
+        if (!roomName.StartsWith("andril-stream-", StringComparison.Ordinal) ||
+            string.IsNullOrWhiteSpace(identity) || identity.Length > 128)
+            return false;
+        cancellationToken.ThrowIfCancellationRequested();
+        var options = RequireConfiguredOptions();
+        return await PostTwirpAsync(options, "RemoveParticipant",
+            JsonSerializer.Serialize(new { room = roomName, identity }),
+            new { roomAdmin = true }, cancellationToken, treatNotFoundAsSuccess: true);
     }
 
     public LiveKitRoomCredential IssueParticipantToken(string roomName, string identity, string callType)
@@ -196,7 +226,9 @@ public sealed class LiveKitCallingClient(
         string method,
         string jsonPayload,
         object videoGrant,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool treatNotFoundAsSuccess = false,
+        bool treatConflictAsSuccess = false)
     {
         var now = _clock.GetUtcNow().ToUniversalTime();
         var serverJwt = MintJwt(options.ApiKey, options.ApiSecret, null, now, now.AddSeconds(30), videoGrant);
@@ -209,7 +241,9 @@ public sealed class LiveKitCallingClient(
             req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", serverJwt);
             req.Content = new StringContent(jsonPayload, Encoding.UTF8, "application/json");
             using var response = await client.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
-            return response.IsSuccessStatusCode;
+            return response.IsSuccessStatusCode
+                || (treatNotFoundAsSuccess && response.StatusCode == System.Net.HttpStatusCode.NotFound)
+                || (treatConflictAsSuccess && response.StatusCode == System.Net.HttpStatusCode.Conflict);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {

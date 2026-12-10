@@ -87,3 +87,14 @@ public interface ILearningActivitiesRepository
     Task<LearningActivityResult> ListAsync(LearningActivityKind kind, Guid? after = null, int limit = 50, CancellationToken cancellationToken = default);
     Task<LearningActivityResult> ChangeAsync(LearningActivityKind kind, Guid id, ChangeLearningActivityRequest request, CancellationToken cancellationToken = default);
 }
+
+/// <summary>
+/// Resolves an accepted Learning connection for a private communication operation.
+/// Implementations must revalidate the caller, both profiles, current Learning standing,
+/// privacy and blocking in the same fenced transaction. Accepted status alone is insufficient.
+/// </summary>
+public interface ILearningConnectionAccessReader
+{
+    Task<Guid?> ResolveAcceptedPeerProfileAsync(Guid connectionId, Guid actorProfileId,
+        CancellationToken cancellationToken = default);
+}

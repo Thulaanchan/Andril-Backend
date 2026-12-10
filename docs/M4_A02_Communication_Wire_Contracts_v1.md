@@ -146,8 +146,10 @@ Unavailable=0, Success=1, Denied=2, InvalidRequest=3, Conflict=4. Scope creation
 list items, details, history and submission require independent current
 permissions. Content requires nonblank text and preserves Unicode; no approved
 text limit is invented. MoodTone is nullable: every non-null value in Learning
-or Hobbies is invalid; non-null Social values also remain unavailable pending
-approved vocabulary. No mood is inferred from text.
+or Hobbies is invalid. Social values require an exact match in the explicitly
+configured `Communication:Chat:SocialMoodTones` vocabulary and an enabled row
+in `andril_chat.social_mood_tone_vocabulary`; both sources default empty and no
+value is seeded. No mood is inferred from text.
 
 Scoped request replay and committed sequence order exist in the development
 repositories. Request IDs and cursors are not authentication. Cursor ownership,
@@ -336,7 +338,7 @@ and the approved LiveKit provider selection cannot substitute for these grants.
 
 A breaking field/enum/error/authorization/availability change requires a reviewed
 contract revision and updated acceptance evidence; this document alone grants no
-production compatibility promise. Existing D7–D13, MoodTone null-only restrictions,
+production compatibility promise. Existing D7–D13 and MoodTone module/vocabulary restrictions,
 Notification D15-A06 and default production gates remain unchanged.
 
 ## 8. A02 verification record

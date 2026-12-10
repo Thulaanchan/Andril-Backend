@@ -62,6 +62,6 @@ public partial class SocialMockResultAuthority : Migration
 
     protected override void Down(MigrationBuilder migrationBuilder) => migrationBuilder.Sql("""
         DROP FUNCTION andril_social_ai.complete_self_mock_result(
-            uuid,uuid,uuid,uuid,uuid,uuid,uuid,uuid,uuid,bytea);
+            uuid,uuid,uuid,uuid,uuid,uuid,uuid,uuid,bytea);
         """);
 }

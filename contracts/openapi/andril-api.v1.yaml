@@ -658,8 +658,8 @@ paths:
         '403': { description: Active module authorization denied. }
     post:
       operationId: createChatConversation
-      summary: Create or retrieve a Social direct match conversation
-      description: Requires Communication:Chat:Enabled, confirmed identity, active Social match, and exact direct peer binding.
+      summary: Create or retrieve an authorized direct conversation
+      description: Requires Communication:Chat:Enabled, confirmed identity, and an active Social match or accepted Hobbies connection with exact direct peer binding.
       requestBody:
         required: true
         content:
@@ -675,7 +675,7 @@ paths:
         '200': { description: Conversation created or retrieved. }
         '400': { description: Invalid request. }
         '401': { $ref: '#/components/responses/Unauthorized' }
-        '403': { description: Match or peer authorization denied. }
+        '403': { description: Relationship or peer authorization denied. }
   /api/v1/communication/chat/conversations/group:
     post:
       operationId: syncGroupChatConversation
@@ -708,7 +708,7 @@ paths:
         - { name: beforeUtc, in: query, required: false, schema: { type: string, format: date-time } }
         - { name: limit, in: query, required: false, schema: { type: integer, minimum: 1, maximum: 100 } }
       responses:
-        '200': { description: Authorized conversation message history. }
+        '200': { description: Authorized conversation message history, including the nullable configured Social moodTone value. }
         '400': { description: Invalid query. }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { description: Conversation authorization denied. }
@@ -726,10 +726,10 @@ paths:
                 module: { type: string, enum: [learning, hobbies, social] }
                 messageId: { type: string, format: uuid }
                 text: { type: string, minLength: 1 }
-                moodTone: { type: string, nullable: true }
+                moodTone: { type: string, nullable: true, description: Exact value from Communication:Chat:SocialMoodTones; absent or unapproved values are rejected. }
       responses:
         '201': { description: Message persisted or idempotently replayed. }
-        '400': { description: Invalid message or unapproved MoodTone. }
+        '400': { description: Invalid message or MoodTone not explicitly enabled in the Social vocabulary configuration. }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { description: Conversation authorization denied. }
   /api/v1/communication/chat/conversations/{conversationId}/messages/{messageId}/receipts:
@@ -764,6 +764,75 @@ paths:
         '400': { description: Invalid module or UUID. }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { description: Current conversation authority denied. }
+  /api/v1/communication/chat/conversations/{conversationId}/attachments:
+    parameters:
+      - { name: conversationId, in: path, required: true, schema: { type: string, format: uuid } }
+      - { name: module, in: query, required: true, schema: { type: string, enum: [learning, hobbies, social] } }
+    post:
+      operationId: uploadPrivateChatAttachment
+      summary: Upload, validate, scan and quarantine a private conversation attachment
+      description: >-
+        Requires current conversation membership and an enabled attachment policy, private storage,
+        configured malware scanner, upload lifetime and retention policy. Idempotency-Key must be
+        a UUID. Only clean scanner verdicts become retrievable; rejected or unavailable scans remain
+        inaccessible. Content is served by the authenticated API and no public storage URL is returned.
+      parameters:
+        - { name: Idempotency-Key, in: header, required: true, schema: { type: string, format: uuid } }
+        - { name: X-File-Name, in: header, required: true, schema: { type: string, minLength: 1, maxLength: 255 } }
+      requestBody:
+        required: true
+        content:
+          image/jpeg:
+            schema: { type: string, format: binary }
+          image/png:
+            schema: { type: string, format: binary }
+          image/gif:
+            schema: { type: string, format: binary }
+          image/webp:
+            schema: { type: string, format: binary }
+          application/pdf:
+            schema: { type: string, format: binary }
+      responses:
+        '201': { description: Attachment passed validation and malware scanning. }
+        '400': { description: Invalid upload request or content signature. }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: Current conversation authority denied. }
+        '409': { description: Idempotency key conflicts with a different upload. }
+        '413': { description: Configured attachment size exceeded. }
+        '415': { description: Media type is not enabled by policy. }
+        '422': { description: Malware scan rejected the attachment. }
+        '503': { description: Storage, scanner, or retention policy is unavailable. }
+  /api/v1/communication/chat/conversations/{conversationId}/attachments/{attachmentId}:
+    parameters:
+      - { name: conversationId, in: path, required: true, schema: { type: string, format: uuid } }
+      - { name: attachmentId, in: path, required: true, schema: { type: string, format: uuid } }
+      - { name: module, in: query, required: true, schema: { type: string, enum: [learning, hobbies, social] } }
+    get:
+      operationId: getPrivateChatAttachment
+      summary: Retrieve a clean attachment through current conversation authorization
+      description: Streams bytes directly from private storage with no public URL, no-store caching and nosniff.
+      responses:
+        '200': { description: Private attachment bytes. }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: Current conversation authority denied. }
+        '404': { description: Attachment is missing, expired, unscanned or inaccessible. }
+        '503': { description: Private storage or scanner boundary unavailable. }
+  /api/v1/communication/chat/conversations/{conversationId}/messages/{messageId}/attachments/{attachmentId}:
+    parameters:
+      - { name: conversationId, in: path, required: true, schema: { type: string, format: uuid } }
+      - { name: messageId, in: path, required: true, schema: { type: string, format: uuid } }
+      - { name: attachmentId, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      operationId: associatePrivateChatAttachment
+      summary: Associate a clean attachment owned by the sender with their message
+      parameters:
+        - { name: module, in: query, required: true, schema: { type: string, enum: [learning, hobbies, social] } }
+      responses:
+        '204': { description: Attachment association recorded idempotently. }
+        '400': { description: Invalid conversation, message or attachment. }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: Current conversation authority denied. }
+        '409': { description: Message or clean attachment association denied. }
   /api/v1/communication/calls:
     post:
       operationId: initiateCall
@@ -893,6 +962,114 @@ paths:
         '200': { description: Webhook verified and recorded. }
         '401': { description: Invalid LiveKit webhook signature or SHA-256 digest. }
         '503': { description: LiveKit calling provider unavailable. }
+  /api/v1/communication/streams:
+    post:
+      operationId: createLiveStream
+      summary: Create an authorized host stream in an existing conversation
+      description: >-
+        Disabled unless Live Streaming policy and LiveKit provider configuration are present.
+        Participant limits and expiry are server configured. Creation is idempotent per host and
+        idempotency key; module and conversation authorization is rechecked by the backend.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [module, conversationId, idempotencyKey]
+              properties:
+                module: { type: string, enum: [learning, hobbies, social] }
+                conversationId: { type: string, format: uuid }
+                idempotencyKey: { type: string, format: uuid }
+      responses:
+        '201': { description: Pending stream session created. }
+        '400': { description: Invalid request. }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: Conversation authorization denied. }
+        '409': { description: Idempotency key conflict. }
+        '503': { description: Streaming policy or LiveKit provider unavailable. }
+  /api/v1/communication/streams/webhooks/livekit:
+    post:
+      operationId: ingestLiveKitStreamWebhook
+      summary: Verify and idempotently record signed LiveKit stream events
+      description: Accepts only verified webhook events for stream-prefixed rooms; no client identity is accepted.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/webhook+json:
+            schema: { type: string, format: binary }
+      responses:
+        '200': { description: Webhook verified and recorded or previously seen. }
+        '400': { description: Empty or malformed webhook payload. }
+        '401': { description: Invalid LiveKit signature or body digest. }
+        '404': { description: Verified event does not refer to a stream room. }
+        '413': { description: Webhook payload exceeds the accepted size. }
+        '503': { description: LiveKit provider configuration unavailable. }
+  /api/v1/communication/streams/{streamId}:
+    parameters:
+      - { name: streamId, in: path, required: true, schema: { type: string, format: uuid } }
+      - { name: module, in: query, required: true, schema: { type: string, enum: [learning, hobbies, social] } }
+      - { name: conversationId, in: query, required: true, schema: { type: string, format: uuid } }
+    get:
+      operationId: getLiveStream
+      summary: Read authorized stream state without exposing provider secrets
+      responses:
+        '200': { description: Current stream session state. }
+        '400': { description: Invalid stream target. }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: Conversation authorization denied. }
+        '404': { description: Stream not found or inaccessible. }
+  /api/v1/communication/streams/{streamId}/start:
+    parameters:
+      - { name: streamId, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      operationId: startLiveStream
+      summary: Start a pending stream as its authorized host
+      responses:
+        '200': { description: Stream started. }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: Host authorization denied. }
+        '409': { description: State or version conflict. }
+        '503': { description: LiveKit provider unavailable. }
+  /api/v1/communication/streams/{streamId}/join:
+    parameters:
+      - { name: streamId, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      operationId: joinLiveStream
+      summary: Join a live stream with a short-lived host or viewer credential
+      description: Host credentials permit publishing; viewer credentials permit subscription only.
+      responses:
+        '200': { description: Short-lived room credential and participant role. }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: Current conversation authorization denied. }
+        '409': { description: Stream is not joinable or participant capacity is reached. }
+        '503': { description: LiveKit streaming provider unavailable. }
+  /api/v1/communication/streams/{streamId}/leave:
+    parameters:
+      - { name: streamId, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      operationId: leaveLiveStream
+      summary: Leave and revoke the current participant from a stream room
+      responses:
+        '204': { description: Participant left and provider removal completed. }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: Current conversation authorization denied. }
+        '409': { description: Participant could not leave. }
+        '503': { description: Provider participant cleanup failed. }
+  /api/v1/communication/streams/{streamId}/end:
+    parameters:
+      - { name: streamId, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      operationId: endLiveStream
+      summary: End a stream as its authorized host and revoke all participants
+      responses:
+        '200': { description: Stream ended and room cleanup completed. }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: Host authorization denied. }
+        '409': { description: State or version conflict. }
+        '503': { description: LiveKit room cleanup failed. }
   /api/v1/account/profiles/{module}/photos/{photoId}:
     parameters:
       - { name: module, in: path, required: true, schema: { type: string, enum: [learning, hobbies, social] } }
@@ -2282,7 +2459,7 @@ paths:
             enum: [learning, hobbies, social]
       responses:
         '200':
-          description: Gift debited cleanly without minting recipient coins.
+          description: Gift debited atomically without minting recipient coins; deliveryState is pending until a trusted delivery adapter records success, and legacy gifts require reconciliation.
         '409':
           description: Insufficient balance or idempotency conflict.
         '503':
@@ -2579,6 +2756,22 @@ paths:
       responses:
         '200':
           description: Decision recorded cleanly.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [caseId, moduleScope, state, caseRevision, decisionKind, decidedAtUtc]
+                properties:
+                  caseId: { type: string, format: uuid }
+                  moduleScope: { type: string, enum: [learning, hobbies, social] }
+                  state: { type: string, enum: [Decided] }
+                  caseRevision: { type: integer, format: int64 }
+                  decisionKind: { type: string, enum: [NoViolation, ContentRemoved, AccountRestricted, Escalated] }
+                  decidedAtUtc: { type: string, format: date-time }
+        '403':
+          description: Missing MFA or reviewer authorization.
+        '409':
+          description: Moderation case revision or state conflict.
   /api/v1/admin/learning/catalogue/publications:
     post:
       summary: Publish approved Learning catalogue revision (requires M6 permission, MFA, and Product approval)
@@ -3116,7 +3309,7 @@ paths:
             enum: [learning, hobbies, social]
       responses:
         '200':
-          description: Transactions returned cleanly.
+          description: Transactions returned cleanly; gift rows include a deliveryState (pending, delivering, delivered, retryable_failure, or reconciliation_required).
   /api/v1/economy/purchases/{id}:
     get:
       summary: Read economy purchase status
@@ -3494,9 +3687,39 @@ paths:
     post:
       summary: Submit Social abuse report
       operationId: socialSafetyReportCreate
+      description: >-
+        Available only when SocialMatching:EnableAbuseReporting and restricted Social
+        persistence are enabled. Requires an authenticated, confirmed account with
+        its own Social profile. The module scope is fixed to social by the server.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reportId, reportedResourceId, reportedResourceType]
+              properties:
+                reportId: { type: string, format: uuid }
+                reportedResourceId: { type: string, format: uuid }
+                reportedResourceType: { type: string, minLength: 1 }
       responses:
-        '200':
-          description: Report submitted cleanly.
+        '201':
+          description: Social-scoped report receipt created.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [reportId, moduleScope, reportedResourceId, reportedResourceType, submittedAtUtc]
+                properties:
+                  reportId: { type: string, format: uuid }
+                  moduleScope: { type: string, enum: [social] }
+                  reportedResourceId: { type: string, format: uuid }
+                  reportedResourceType: { type: string }
+                  submittedAtUtc: { type: string, format: date-time }
+        '400': { description: Invalid report identity or resource. }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: Social profile or report authority denied. }
+        '409': { description: Report rejected by the authoritative submission service. }
   /api/v1/social/safety/reports/{reportId}:
     get:
       summary: Read submitted Social abuse report receipt

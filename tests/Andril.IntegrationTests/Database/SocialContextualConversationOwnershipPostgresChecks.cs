@@ -38,20 +38,13 @@ internal static class SocialContextualConversationOwnershipPostgresChecks
             Assert.True(mockIdx > 0, "SocialMockResultAuthority migration must exist.");
             var migrator = runtime.GetService<IMigrator>();
             Assert.True(await runtime.Database.SqlQuery<bool>($"SELECT to_regprocedure({signature}) IS NOT NULL AS \"Value\"").SingleAsync());
-            // Published Down targets nine UUIDs, while Up creates eight.
-            // In this disposable test only, reproduce the exact rollback error,
-            // then emulate the corrected cleanup before re-applying canonical Up.
-            var rollback = await Assert.ThrowsAsync<Npgsql.PostgresException>(
-                () => migrator.MigrateAsync(migrations[mockIdx - 1]));
-            Assert.Equal("42883", rollback.SqlState);
-            Assert.Equal(1, await runtime.Database.SqlQueryRaw<int>("SELECT count(*) AS \"Value\" FROM andril_social.\"__EFMigrationsHistory_SocialRuntime\" WHERE \"MigrationId\" = '20261206100000_SocialMockResultAuthority'").SingleAsync());
-            Assert.True(await runtime.Database.SqlQuery<bool>($"SELECT to_regprocedure({signature}) IS NOT NULL AS \"Value\"").SingleAsync());
-            // Never run recovery surgery against a hosted or persistent database.
-            // The failed EF migration is transactional; its history remains applied.
-            await runtime.Database.ExecuteSqlRawAsync($"DROP FUNCTION {signature}");
-            await runtime.Database.ExecuteSqlRawAsync("DELETE FROM andril_social.\"__EFMigrationsHistory_SocialRuntime\" WHERE \"MigrationId\" = '20261206100000_SocialMockResultAuthority'");
+            // Exercise canonical rollback without manual schema or migration-history edits.
+            await migrator.MigrateAsync(migrations[mockIdx - 1]);
+            Assert.Equal(0, await runtime.Database.SqlQueryRaw<int>("SELECT count(*) AS \"Value\" FROM andril_social.\"__EFMigrationsHistory_SocialRuntime\" WHERE \"MigrationId\" = '20261206100000_SocialMockResultAuthority'").SingleAsync());
+            Assert.False(await runtime.Database.SqlQuery<bool>($"SELECT to_regprocedure({signature}) IS NOT NULL AS \"Value\"").SingleAsync());
             await migrator.MigrateAsync();
             Assert.True(await runtime.Database.SqlQuery<bool>($"SELECT to_regprocedure({signature}) IS NOT NULL AS \"Value\"").SingleAsync());
+            Assert.Equal(1, await runtime.Database.SqlQueryRaw<int>("SELECT count(*) AS \"Value\" FROM andril_social.\"__EFMigrationsHistory_SocialRuntime\" WHERE \"MigrationId\" = '20261206100000_SocialMockResultAuthority'").SingleAsync());
         }
 
         var profileA = Guid.NewGuid();

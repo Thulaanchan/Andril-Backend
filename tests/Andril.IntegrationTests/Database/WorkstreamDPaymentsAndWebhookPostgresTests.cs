@@ -46,7 +46,7 @@ public sealed class WorkstreamDPaymentsAndWebhookPostgresTests
         using var economyDb = new EconomyDbContext(economyOptions);
         Assert.False(economyDb.Database.HasPendingModelChanges());
         Assert.Equal(
-            new[] { "20261126160000_InitialEconomy", "20261129010000_Phase04FinancialJournals", "20261202010300_HardenEconomyAndPremiumSecurity" },
+            new[] { "20261126160000_InitialEconomy", "20261129010000_Phase04FinancialJournals", "20261202010300_HardenEconomyAndPremiumSecurity", "20261209060000_GiftDeliveryOutbox" },
             economyDb.Database.GetMigrations().ToArray());
     }
 
