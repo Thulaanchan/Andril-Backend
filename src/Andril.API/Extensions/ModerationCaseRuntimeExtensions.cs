@@ -364,10 +364,20 @@ public static class ModerationCaseRuntimeExtensions
                 request.ExpectedEvidenceRevision,
                 cancellationToken);
 
+            if (result.Succeeded &&
+                (!await HasRequiredReviewerMfaAsync(httpContext.RequestServices, subject, cancellationToken) ||
+                 VerifiedUserSubject.GetId(httpContext.User) != subject ||
+                 !currentUser.IsAuthenticated ||
+                 currentUser.UserId != subject))
+            {
+                return Results.Forbid();
+            }
+
             return result.Succeeded && result.Value is not null
                 ? Results.Ok(new
                 {
                     caseId = result.Value.Case.CaseId,
+                    moduleScope = result.Value.Case.ModuleScope,
                     state = result.Value.State.ToString(),
                     caseRevision = result.Value.CaseRevision,
                     decisionKind = result.Value.DecisionKind?.ToString(),
