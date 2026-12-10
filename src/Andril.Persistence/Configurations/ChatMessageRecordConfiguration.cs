@@ -16,9 +16,7 @@ internal sealed class ChatMessageRecordConfiguration : IEntityTypeConfiguration<
         builder.ToTable("messages", "andril_chat", table =>
         {
             table.HasCheckConstraint("ck_chat_message_module", "module IN ('learning', 'hobbies', 'social')");
-            // Current domain behavior rejects ALL non-null tones. A later approved
-            // vocabulary change must retain Learning/Hobbies rejection explicitly.
-            table.HasCheckConstraint("ck_chat_message_mood_tone_pending", "mood_tone IS NULL");
+            table.HasCheckConstraint("ck_chat_message_mood_tone_social", "mood_tone IS NULL OR module = 'social'");
         });
         builder.HasKey(record => record.MessageId).HasName("pk_chat_messages");
 

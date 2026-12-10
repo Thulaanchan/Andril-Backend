@@ -91,12 +91,16 @@ public sealed class Phase04FinancialPostgresTests
             var request = f.Request(module, SettlementKind.Gift);
             var results = await Task.WhenAll(Enumerable.Range(0, 12).Select(_ => f.With(s => s.SettleAsync(request))));
             Assert.Single(results.Select(r => r.Id).Distinct());
+            Assert.All(results, r => Assert.Equal("Pending", r.DeliveryState?.ToString()));
             var sent = Assert.Single(await f.With(s => s.ReadModuleHistoryAsync(f.A, module)));
             var received = Assert.Single(await f.With(s => s.ReadModuleHistoryAsync(f.B, module)));
             Assert.True(sent.Sent); Assert.False(received.Sent); Assert.Equal(f.ProfileFor(module, false), sent.RecipientProfile); Assert.Equal(module, sent.Module);
+            Assert.Equal("pending", sent.DeliveryState);
+            Assert.Equal("pending", received.DeliveryState);
         }
         Assert.Equal(970, await f.Balance(f.A)); Assert.Equal(0, await f.Balance(f.B));
         Assert.Equal(3, await f.Count("coin_settlements")); Assert.Equal(3, await f.Count("gift_transactions"));
+        Assert.Equal(3, await f.Count("gift_delivery_outbox"));
         await using var db = f.Open();
         Assert.Equal(0, await db.CoinTransactions.CountAsync(r => r.Type == CoinTransactionType.VirtualGiftReceivedCredit));
         Assert.Equal(-30, await db.CoinTransactions.Where(r => r.Type == CoinTransactionType.VirtualGiftSentDebit).SumAsync(r => r.Amount));
@@ -353,7 +357,7 @@ public sealed class Phase04FinancialPostgresTests
         internal async Task<long> Balance(Guid account) { await using var db = Open(); return (await new PostgresCoinWalletRepository(db).GetByAccountIdAsync(account))?.Balance ?? 0; }
         internal async Task<long> Count(string table)
         {
-            string query = table switch { "coin_settlements" => "SELECT count(*) FROM andril_economy.coin_settlements", "gift_transactions" => "SELECT count(*) FROM andril_economy.gift_transactions", "payment_events" => "SELECT count(*) FROM andril_economy.payment_events", "financial_reconciliation" => "SELECT count(*) FROM andril_economy.financial_reconciliation", _ => throw new InvalidOperationException() };
+            string query = table switch { "coin_settlements" => "SELECT count(*) FROM andril_economy.coin_settlements", "gift_transactions" => "SELECT count(*) FROM andril_economy.gift_transactions", "gift_delivery_outbox" => "SELECT count(*) FROM andril_economy.gift_delivery_outbox", "payment_events" => "SELECT count(*) FROM andril_economy.payment_events", "financial_reconciliation" => "SELECT count(*) FROM andril_economy.financial_reconciliation", _ => throw new InvalidOperationException() };
             await using var db = Open(); await using var tx = await db.Database.BeginTransactionAsync(); var sql = new FinanceSql(db); await sql.LockAccounts([A, B], default); return await sql.Scalar<long>(query, default);
         }
         internal Task<PurchaseReceipt> Buy(string product) => With(s => s.CreatePurchaseAsync(A, Guid.NewGuid(), product, Catalogue, Adapter));

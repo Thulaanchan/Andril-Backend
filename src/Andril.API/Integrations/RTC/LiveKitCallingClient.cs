@@ -1,9 +1,11 @@
+using System.IdentityModel.Tokens.Jwt;
 using System.Net.Http.Headers;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.IdentityModel.Tokens;
 
 namespace Andril.API.Integrations.RTC;
 
@@ -71,7 +73,8 @@ public sealed class LiveKitCallingClient(
             "CreateRoom",
             JsonSerializer.Serialize(new { name = roomName, empty_timeout = 300, max_participants = 2 }),
             new { roomCreate = true, roomAdmin = true },
-            cancellationToken);
+            cancellationToken,
+            treatConflictAsSuccess: true);
     }
 
     public async Task<bool> CloseRoomAsync(string roomName, CancellationToken cancellationToken = default)
@@ -83,7 +86,36 @@ public sealed class LiveKitCallingClient(
             "DeleteRoom",
             JsonSerializer.Serialize(new { room = roomName }),
             new { roomCreate = true, roomAdmin = true },
-            cancellationToken);
+            cancellationToken,
+            treatNotFoundAsSuccess: true);
+    }
+
+    public async Task<bool> CreateOrGetStreamingRoomAsync(
+        string roomName, int participantLimit, CancellationToken cancellationToken = default)
+    {
+        if (participantLimit < 2 ||
+            !roomName.StartsWith("andril-stream-", StringComparison.Ordinal) ||
+            roomName.Length > 128)
+            return false;
+        cancellationToken.ThrowIfCancellationRequested();
+        var options = RequireConfiguredOptions();
+        return await PostTwirpAsync(options, "CreateRoom",
+            JsonSerializer.Serialize(new { name = roomName, empty_timeout = 300, max_participants = participantLimit }),
+            new { roomCreate = true, roomAdmin = true }, cancellationToken,
+            treatConflictAsSuccess: true);
+    }
+
+    public async Task<bool> RemoveStreamingParticipantAsync(
+        string roomName, string identity, CancellationToken cancellationToken = default)
+    {
+        if (!roomName.StartsWith("andril-stream-", StringComparison.Ordinal) ||
+            string.IsNullOrWhiteSpace(identity) || identity.Length > 128)
+            return false;
+        cancellationToken.ThrowIfCancellationRequested();
+        var options = RequireConfiguredOptions();
+        return await PostTwirpAsync(options, "RemoveParticipant",
+            JsonSerializer.Serialize(new { room = roomName, identity }),
+            new { roomAdmin = true }, cancellationToken, treatNotFoundAsSuccess: true);
     }
 
     public LiveKitRoomCredential IssueParticipantToken(string roomName, string identity, string callType)
@@ -129,60 +161,43 @@ public sealed class LiveKitCallingClient(
             ? authorizationHeader["Bearer ".Length..].Trim()
             : authorizationHeader.Trim();
 
-        var parts = token.Split('.');
-        if (parts.Length != 3)
-            return null;
-
-        byte[] signatureBytes;
         try
         {
-            signatureBytes = Base64UrlDecode(parts[2]);
-        }
-        catch (FormatException)
-        {
-            return null;
-        }
-
-        using var hmac = new HMACSHA256(Encoding.UTF8.GetBytes(options.ApiSecret));
-        var expectedSig = hmac.ComputeHash(Encoding.UTF8.GetBytes($"{parts[0]}.{parts[1]}"));
-        if (!CryptographicOperations.FixedTimeEquals(expectedSig, signatureBytes))
-            return null;
-
-        JsonDocument claimsDoc;
-        try
-        {
-            claimsDoc = JsonDocument.Parse(Base64UrlDecode(parts[1]));
-        }
-        catch (Exception)
-        {
-            return null;
-        }
-
-        using (claimsDoc)
-        {
-            var root = claimsDoc.RootElement;
-            var iss = root.TryGetProperty("iss", out var issEl) ? issEl.GetString() : null;
-            if (!string.Equals(iss, options.ApiKey, StringComparison.Ordinal))
+            var handler = new JwtSecurityTokenHandler { MapInboundClaims = false };
+            var validation = new TokenValidationParameters
+            {
+                RequireSignedTokens = true,
+                ValidateIssuerSigningKey = true,
+                IssuerSigningKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(options.ApiSecret)),
+                ValidateIssuer = true,
+                ValidIssuer = options.ApiKey,
+                ValidateAudience = false,
+                RequireExpirationTime = true,
+                ValidateLifetime = true,
+                ClockSkew = TimeSpan.FromSeconds(30),
+                ValidAlgorithms = [SecurityAlgorithms.HmacSha256]
+            };
+            var principal = handler.ValidateToken(token, validation, out var validatedToken);
+            if (validatedToken is not JwtSecurityToken jwt ||
+                jwt.ValidTo <= jwt.ValidFrom ||
+                principal.FindFirst("sha256")?.Value is not { } claimedSha)
                 return null;
 
-            var nowUnix = _clock.GetUtcNow().ToUnixTimeSeconds();
-            if (root.TryGetProperty("exp", out var expEl) && expEl.TryGetInt64(out var expUnix) && expUnix < nowUnix - 30)
-                return null;
-
-            if (!root.TryGetProperty("sha256", out var shaEl) || shaEl.GetString() is not { } claimedSha)
-                return null;
-
-            var actualShaBase64 = Convert.ToBase64String(SHA256.HashData(rawBody));
-            if (!CryptographicOperations.FixedTimeEquals(
-                    Encoding.UTF8.GetBytes(actualShaBase64),
-                    Encoding.UTF8.GetBytes(claimedSha.Trim())))
+            byte[] claimedDigest;
+            try
+            {
+                claimedDigest = Convert.FromBase64String(claimedSha);
+            }
+            catch (FormatException)
             {
                 return null;
             }
-        }
 
-        try
-        {
+            var actualDigest = SHA256.HashData(rawBody);
+            if (claimedDigest.Length != actualDigest.Length ||
+                !CryptographicOperations.FixedTimeEquals(actualDigest, claimedDigest))
+                return null;
+
             using var bodyDoc = JsonDocument.Parse(rawBody.ToArray());
             var root = bodyDoc.RootElement;
             var evt = root.TryGetProperty("event", out var evtEl) ? evtEl.GetString() : null;
@@ -200,7 +215,7 @@ public sealed class LiveKitCallingClient(
             var fingerprint = Convert.ToHexStringLower(SHA256.HashData(rawBody));
             return new VerifiedLiveKitWebhookEvent(evtId.Trim(), evt.Trim(), roomName.Trim(), participantIdentity, fingerprint);
         }
-        catch (Exception)
+        catch (Exception ex) when (ex is SecurityTokenException or ArgumentException or FormatException or InvalidOperationException or JsonException)
         {
             return null;
         }
@@ -211,7 +226,9 @@ public sealed class LiveKitCallingClient(
         string method,
         string jsonPayload,
         object videoGrant,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool treatNotFoundAsSuccess = false,
+        bool treatConflictAsSuccess = false)
     {
         var now = _clock.GetUtcNow().ToUniversalTime();
         var serverJwt = MintJwt(options.ApiKey, options.ApiSecret, null, now, now.AddSeconds(30), videoGrant);
@@ -224,7 +241,9 @@ public sealed class LiveKitCallingClient(
             req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", serverJwt);
             req.Content = new StringContent(jsonPayload, Encoding.UTF8, "application/json");
             using var response = await client.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
-            return response.IsSuccessStatusCode;
+            return response.IsSuccessStatusCode
+                || (treatNotFoundAsSuccess && response.StatusCode == System.Net.HttpStatusCode.NotFound)
+                || (treatConflictAsSuccess && response.StatusCode == System.Net.HttpStatusCode.Conflict);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -289,16 +308,4 @@ public sealed class LiveKitCallingClient(
 
     private static string Base64UrlEncode(byte[] bytes) =>
         Convert.ToBase64String(bytes).TrimEnd('=').Replace('+', '-').Replace('/', '_');
-
-    private static byte[] Base64UrlDecode(string value)
-    {
-        var padded = value.Replace('-', '+').Replace('_', '/');
-        padded = (padded.Length % 4) switch
-        {
-            2 => padded + "==",
-            3 => padded + "=",
-            _ => padded
-        };
-        return Convert.FromBase64String(padded);
-    }
 }

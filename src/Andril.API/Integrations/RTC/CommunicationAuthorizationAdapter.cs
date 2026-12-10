@@ -6,10 +6,15 @@ using System.Threading;
 using System.Threading.Tasks;
 using Andril.Common.Accounts.Eligibility;
 using Andril.Common.Accounts.Profiles;
+using Andril.API.Authorization.Hobbies;
+using Andril.API.Extensions;
 using Andril.Communication.Calls.Development;
 using Andril.Communication.Interfaces;
 using Andril.Groups.Entities;
 using Andril.Groups.Policies;
+using Andril.Hobbies.Connections;
+using Andril.Hobbies.Interfaces;
+using Andril.Learning.Activities;
 using Andril.Persistence.DbContexts;
 using Andril.Persistence.Repositories.Economy.Authority;
 using Andril.Shared.Authentication;
@@ -47,6 +52,9 @@ public sealed class CommunicationAuthorizationAdapter : IChatAccessAuthorizer
     private readonly DevelopmentCallRepository? _callRepository;
     private readonly ICallDevelopmentAuthority? _callAuthority;
     private readonly IServerExecutionAuthority? _serverAuthority;
+    private readonly IDbContextFactory<HobbiesCommunityDbContext>? _hobbiesDbFactory;
+    private readonly IGalleryActorContext? _hobbiesActorContext;
+    private readonly ILearningConnectionAccessReader? _learningConnectionAccessReader;
 
     public CommunicationAuthorizationAdapter(
         ICurrentUser currentUser,
@@ -72,7 +80,10 @@ public sealed class CommunicationAuthorizationAdapter : IChatAccessAuthorizer
         IHttpContextAccessor? httpContextAccessor,
         DevelopmentCallRepository? callRepository = null,
         ICallDevelopmentAuthority? callAuthority = null,
-        IServerExecutionAuthority? serverAuthority = null)
+        IServerExecutionAuthority? serverAuthority = null,
+        IDbContextFactory<HobbiesCommunityDbContext>? hobbiesDbFactory = null,
+        IGalleryActorContext? hobbiesActorContext = null,
+        ILearningConnectionAccessReader? learningConnectionAccessReader = null)
     {
         _currentUser = currentUser ?? throw new ArgumentNullException(nameof(currentUser));
         _profileService = profileService ?? throw new ArgumentNullException(nameof(profileService));
@@ -86,6 +97,9 @@ public sealed class CommunicationAuthorizationAdapter : IChatAccessAuthorizer
         _callRepository = callRepository;
         _callAuthority = callAuthority;
         _serverAuthority = serverAuthority;
+        _hobbiesDbFactory = hobbiesDbFactory;
+        _hobbiesActorContext = hobbiesActorContext;
+        _learningConnectionAccessReader = learningConnectionAccessReader;
     }
 
     /// <inheritdoc />
@@ -320,51 +334,65 @@ public sealed class CommunicationAuthorizationAdapter : IChatAccessAuthorizer
             else
             {
                 // Learning (Classroom) / Hobbies (Club) group communication check
-                if (_groupsDbOptions is null)
-                {
-                    return null;
-                }
-
                 var kind = module == ChatModule.Learning ? GroupKind.Classroom : GroupKind.Club;
-                await using var groupsDb = new GroupsDbContext(_groupsDbOptions);
-                var groupInfo = await groupsDb.Database.SqlQuery<GroupStateRow>($"""
-                    SELECT is_active AS "IsActive", is_open AS "IsOpen"
-                    FROM andril_groups.groups
-                    WHERE id = {conversationId} AND module = {moduleName} AND kind = {(int)kind}
-                    """).FirstOrDefaultAsync(cancellationToken);
-
-                if (groupInfo is null || !groupInfo.IsActive)
+                GroupStateRow? groupInfo = null;
+                await using var groupsDb = _groupsDbOptions is null ? null : new GroupsDbContext(_groupsDbOptions);
+                if (_groupsDbOptions is not null)
                 {
-                    return null;
+                    groupInfo = await groupsDb!.Database.SqlQuery<GroupStateRow>($"""
+                        SELECT is_active AS "IsActive", is_open AS "IsOpen"
+                        FROM andril_groups.groups
+                        WHERE id = {conversationId} AND module = {moduleName} AND kind = {(int)kind}
+                        """).FirstOrDefaultAsync(cancellationToken);
                 }
 
-                var isMember = await groupsDb.Database.SqlQuery<bool>($"""
-                    SELECT EXISTS(
-                        SELECT 1 FROM andril_groups.memberships
-                        WHERE group_id = {conversationId} AND module = {moduleName}
-                          AND profile_id = {profile.ProfileId} AND departed_at_utc IS NULL
-                    ) AS "Value"
-                    """).SingleAsync(cancellationToken);
-
-                if (!isMember)
+                if (groupInfo is null)
                 {
-                    return null;
+                    Guid? directPeer = module switch
+                    {
+                        ChatModule.Hobbies => await ReadAcceptedHobbiesPeerAsync(
+                            conversationId, profile.ProfileId, subjectId, cancellationToken),
+                        ChatModule.Learning when _learningConnectionAccessReader is not null =>
+                            await _learningConnectionAccessReader.ResolveAcceptedPeerProfileAsync(
+                                conversationId, profile.ProfileId, cancellationToken),
+                        _ => null
+                    };
+                    if (directPeer is not { } peerProfile || peerProfile == Guid.Empty || peerProfile == profile.ProfileId)
+                        return null;
+
+                    directPeerProfileId = peerProfile;
                 }
-
-                var scope = new GroupModuleScope(moduleName, kind);
-
-                var groupResult = GroupParticipationAuthorizationPolicy.EvaluateParticipation(
-                    scope,
-                    conversationId,
-                    moduleName,
-                    profile.ProfileId,
-                    callerAge: callerAge,
-                    isGroupOpen: groupInfo.IsOpen);
-
-                if (groupResult.Status != GroupParticipationAuthorizationStatus.Authorized &&
-                    groupResult.Status != GroupParticipationAuthorizationStatus.ClosedGroup)
+                else
                 {
-                    return null;
+                    if (!groupInfo.IsActive || groupsDb is null)
+                        return null;
+
+                    var isMember = await groupsDb.Database.SqlQuery<bool>($"""
+                        SELECT EXISTS(
+                            SELECT 1 FROM andril_groups.memberships
+                            WHERE group_id = {conversationId} AND module = {moduleName}
+                              AND profile_id = {profile.ProfileId} AND departed_at_utc IS NULL
+                        ) AS "Value"
+                        """).SingleAsync(cancellationToken);
+
+                    if (!isMember)
+                        return null;
+
+                    var scope = new GroupModuleScope(moduleName, kind);
+
+                    var groupResult = GroupParticipationAuthorizationPolicy.EvaluateParticipation(
+                        scope,
+                        conversationId,
+                        moduleName,
+                        profile.ProfileId,
+                        callerAge: callerAge,
+                        isGroupOpen: groupInfo.IsOpen);
+
+                    if (groupResult.Status != GroupParticipationAuthorizationStatus.Authorized &&
+                        groupResult.Status != GroupParticipationAuthorizationStatus.ClosedGroup)
+                    {
+                        return null;
+                    }
                 }
             }
 
@@ -389,6 +417,49 @@ public sealed class CommunicationAuthorizationAdapter : IChatAccessAuthorizer
             cancellationToken.ThrowIfCancellationRequested();
             return null;
         }
+    }
+
+    private async Task<Guid?> ReadAcceptedHobbiesPeerAsync(
+        Guid connectionId,
+        Guid actorProfileId,
+        Guid subjectId,
+        CancellationToken cancellationToken)
+    {
+        var httpContext = _httpContextAccessor?.HttpContext;
+        if (_hobbiesDbFactory is null || _hobbiesActorContext is null || httpContext is null ||
+            !_currentUser.IsAuthenticated || _currentUser.UserId != subjectId)
+            return null;
+
+        var actor = await HobbiesRuntimeSqlSessionHelper.ResolveAndBindActorAsync(
+            httpContext, _hobbiesActorContext, cancellationToken);
+        if (actor is not { IsActive: true, Module: "Hobbies" } || actor.ModuleProfileId != actorProfileId)
+            return null;
+
+        await using var db = await _hobbiesDbFactory.CreateDbContextAsync(cancellationToken);
+        if (db.Database.CurrentTransaction is not null ||
+            db.Database.GetDbConnection().State != System.Data.ConnectionState.Closed)
+            return null;
+
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+        var relationship = await db.HobbyConnections.AsNoTracking()
+            .Where(x => x.Id == connectionId && x.Status == HobbiesConnectionStatus.Accepted &&
+                        (x.RequesterProfileId == actorProfileId || x.RecipientProfileId == actorProfileId))
+            .Select(x => new { x.RequesterProfileId, x.RecipientProfileId })
+            .SingleOrDefaultAsync(cancellationToken);
+        if (relationship is null)
+            return null;
+
+        var peerProfileId = relationship.RequesterProfileId == actorProfileId
+            ? relationship.RecipientProfileId
+            : relationship.RequesterProfileId;
+        var blocked = await db.Database.SqlQuery<bool>($"""
+            SELECT andril_hobbies.hobby_pair_blocked({actorProfileId}, {peerProfileId}) AS "Value"
+            """).SingleAsync(cancellationToken);
+        if (blocked)
+            return null;
+
+        await transaction.RollbackAsync(cancellationToken);
+        return peerProfileId;
     }
 
     private async Task<(bool IsValid, int? Age)> ReadAccountStandingForModuleAsync(
@@ -1221,6 +1292,9 @@ public static class CommunicationAuthorizationServiceCollectionExtensions
             var callRepository = provider.GetService<DevelopmentCallRepository>();
             var callAuthority = provider.GetService<ICallDevelopmentAuthority>();
             var serverAuthority = provider.GetService<IServerExecutionAuthority>();
+            var hobbiesDbFactory = provider.GetService<IDbContextFactory<HobbiesCommunityDbContext>>();
+            var hobbiesActorContext = provider.GetService<IGalleryActorContext>();
+            var learningConnectionAccessReader = provider.GetService<ILearningConnectionAccessReader>();
 
             return new CommunicationAuthorizationAdapter(
                 currentUser,
@@ -1234,7 +1308,10 @@ public static class CommunicationAuthorizationServiceCollectionExtensions
                 httpContextAccessor,
                 callRepository,
                 callAuthority,
-                serverAuthority);
+                serverAuthority,
+                hobbiesDbFactory,
+                hobbiesActorContext,
+                learningConnectionAccessReader);
         });
         return services;
     }

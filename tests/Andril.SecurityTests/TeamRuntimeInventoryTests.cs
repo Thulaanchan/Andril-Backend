@@ -1,4 +1,8 @@
 using System.Net;
+using System.Security.Claims;
+using Andril.API.Authorization.Admin;
+using Andril.API.Extensions;
+using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using System.Text.Json;
@@ -63,6 +67,146 @@ public sealed class TeamRuntimeInventoryTests
             Assert.Contains("NOT AN APPROVED PRODUCTION POLICY",
                 await new StreamReader(response.Response.Body).ReadToEndAsync(), StringComparison.Ordinal);
         }
+    }
+
+    private const string MapModerationSection = "Hobbies:Map:Moderation";
+    private const string MapModerationPermission = "hobbies.map.moderation";
+
+    [Fact]
+    public void MapModeration_TeamTemplateUsesTheExplicitCanonicalPermission()
+    {
+        var root = FindRepositoryRoot();
+        var template = new ConfigurationBuilder()
+            .AddJsonFile(Path.Combine(root, "src", "Andril.API", "appsettings.TeamIntegration.json"))
+            .Build();
+        Assert.True(template.GetValue<bool>($"{MapModerationSection}:Enabled"));
+        Assert.Equal(MapModerationPermission, template[$"{MapModerationSection}:RequiredPermission"]);
+        Assert.Null(template[$"{MapModerationSection}:Permission"]);
+
+        using var factory = CreateTeamFactory(root);
+        AssertMapModerationPolicies(factory.Services.GetRequiredService<EndpointDataSource>().Endpoints,
+            MapModerationPermission);
+    }
+
+    [Theory]
+    [InlineData("  moderation.case.read  ", null, "moderation.case.read")]
+    [InlineData(null, null, MapModerationPermission)]
+    [InlineData(null, "hobbies.map.moderate", MapModerationPermission)]
+    [InlineData(MapModerationPermission, "moderation.case.read", MapModerationPermission)]
+    public async Task MapModeration_UsesOnlyRequiredPermissionOrTheCanonicalFallback(
+        string? configuredPermission, string? legacyPermission, string expectedPermission)
+    {
+        await using var app = CreateMapModerationTestApp(configuredPermission, legacyPermission);
+        AssertMapModerationPolicies(MapTestEndpoints(app), expectedPermission);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("   ")]
+    public void MapModeration_RejectsBlankRequiredPermissionWhenEnabled(string configuredPermission)
+    {
+        var error = Assert.Throws<InvalidOperationException>(() =>
+            new ServiceCollection().AddVerifiedHobbiesMap(
+                MapTestConfiguration(configuredPermission, legacyPermission: null, moderationEnabled: true)));
+
+        Assert.Contains("non-empty RequiredPermission", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task MapModeration_DisabledModerationDoesNotMapReviewerEndpoints()
+    {
+        await using var app = CreateMapModerationTestApp(configuredPermission: "", moderationEnabled: false);
+        var endpoints = MapTestEndpoints(app);
+        Assert.Contains(endpoints, endpoint =>
+            endpoint.RoutePattern.RawText == "/api/v1/hobbies/map/attractions");
+        Assert.Empty(MapModerationEndpoints(endpoints));
+    }
+
+    [Theory]
+    [InlineData("moderation.case.read", AdminModuleScope.Hobbies, false)]
+    [InlineData(MapModerationPermission, AdminModuleScope.Social, false)]
+    [InlineData(null, null, false)]
+    [InlineData(MapModerationPermission, AdminModuleScope.Hobbies, true)]
+    public async Task MapModeration_RealEndpointPoliciesCheckExactPermissionAndModule(
+        string? grantedPermission, string? grantedModule, bool expectedSuccess)
+    {
+        var subject = Guid.NewGuid().ToString("D");
+        var grant = new MapReviewerPermissionFixture(subject, grantedPermission, grantedModule);
+        await using var app = CreateMapModerationTestApp(MapModerationPermission, permissionReader: grant);
+        var policies = AssertMapModerationPolicies(MapTestEndpoints(app), MapModerationPermission);
+        var reviewer = new ClaimsPrincipal(new ClaimsIdentity(
+            [new("sub", subject), new("role", "authenticated"), new("is_anonymous", "false")], "TestAuth"));
+
+        using var scope = app.Services.CreateScope();
+        var authorization = scope.ServiceProvider.GetRequiredService<IAuthorizationService>();
+        foreach (var policy in policies)
+        {
+            var result = await authorization.AuthorizeAsync(reviewer, resource: null, policy);
+            Assert.Equal(expectedSuccess, result.Succeeded);
+        }
+    }
+
+    private static IConfiguration MapTestConfiguration(
+        string? configuredPermission, string? legacyPermission, bool moderationEnabled)
+    {
+        var settings = new Dictionary<string, string?>
+        {
+            ["Hobbies:Map:Enabled"] = "true",
+            ["Hobbies:Map:RuntimeRole"] = "andril_map_route_fixture",
+            ["ConnectionStrings:HobbiesMap"] = "Host=127.0.0.1;Port=65534;Database=andril_route_fixture;Username=fixture_user",
+            [$"{MapModerationSection}:Enabled"] = moderationEnabled ? "true" : "false"
+        };
+        if (configuredPermission is not null)
+            settings[$"{MapModerationSection}:RequiredPermission"] = configuredPermission;
+        if (legacyPermission is not null)
+            settings[$"{MapModerationSection}:Permission"] = legacyPermission;
+        return new ConfigurationBuilder().AddInMemoryCollection(settings).Build();
+    }
+
+    private static WebApplication CreateMapModerationTestApp(
+        string? configuredPermission, string? legacyPermission = null, bool moderationEnabled = true,
+        IAdminPermissionReader? permissionReader = null)
+    {
+        var builder = WebApplication.CreateBuilder();
+        builder.WebHost.UseTestServer();
+        builder.Services.AddAuthorization();
+        builder.Services.AddSingleton(permissionReader ?? new DenyAllAdminPermissionReader());
+        builder.Services.AddScoped<IAuthorizationHandler, AdminModulePermissionHandler>();
+        builder.Services.AddVerifiedHobbiesMap(MapTestConfiguration(configuredPermission, legacyPermission, moderationEnabled));
+        var app = builder.Build();
+        app.MapVerifiedHobbiesMap();
+        return app;
+    }
+
+    private static RouteEndpoint[] MapTestEndpoints(WebApplication app) =>
+        ((IEndpointRouteBuilder)app).DataSources.SelectMany(source => source.Endpoints).OfType<RouteEndpoint>().ToArray();
+
+    private static RouteEndpoint[] MapModerationEndpoints(IEnumerable<Endpoint> endpoints) =>
+        endpoints.OfType<RouteEndpoint>().Where(endpoint =>
+            endpoint.RoutePattern.RawText?.StartsWith("/api/v1/hobbies/map/moderation/", StringComparison.Ordinal) == true)
+            .ToArray();
+
+    private static AuthorizationPolicy[] AssertMapModerationPolicies(
+        IEnumerable<Endpoint> endpoints, string expectedPermission)
+    {
+        var moderationEndpoints = MapModerationEndpoints(endpoints);
+        Assert.Equal(3, moderationEndpoints.Length);
+        return moderationEndpoints.Select(endpoint =>
+        {
+            var policy = Assert.Single(endpoint.Metadata.GetOrderedMetadata<AuthorizationPolicy>());
+            var requirement = Assert.Single(policy.Requirements.OfType<AdminModulePermissionRequirement>());
+            Assert.Equal(expectedPermission, requirement.Permission);
+            Assert.Equal(AdminModuleScope.Hobbies, requirement.ModuleScope);
+            return policy;
+        }).ToArray();
+    }
+
+    private sealed class MapReviewerPermissionFixture(string subject, string? allowedPermission, string? allowedModule)
+        : IAdminPermissionReader
+    {
+        public Task<bool> HasPermissionAsync(string verifiedSubject, string permission, string? moduleScope,
+            CancellationToken cancellationToken = default) =>
+            Task.FromResult(verifiedSubject == subject && permission == allowedPermission && moduleScope == allowedModule);
     }
 
     private static WebApplicationFactory<Program> CreateTeamFactory(string root)
