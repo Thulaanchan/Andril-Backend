@@ -202,8 +202,8 @@ public sealed class ModerationCaseAuthorizationSecurityTests
             new StoredReportRepository(CreateReport("learning"))));
         builder.Services.Replace(ServiceDescriptor.Scoped<IModerationCaseReviewerAuthority>(_ =>
             new AllowReviewerAuthority()));
-        builder.Services.Replace(ServiceDescriptor.Scoped<IModerationCaseRepository>(_ =>
-            new DecisionCapableCaseRepository(CreateCase("learning"), account.Id)));
+        var caseRepo = new DecisionCapableCaseRepository(CreateCase("learning"), account.Id);
+        builder.Services.Replace(ServiceDescriptor.Scoped<IModerationCaseRepository>(_ => caseRepo));
         builder.Services.Replace(ServiceDescriptor.Scoped<IModerationCaseEvidenceReader>(_ =>
             new StubEvidenceReader()));
         builder.Services.Replace(ServiceDescriptor.Scoped<IModerationCaseAuditWriter>(_ =>
@@ -230,6 +230,7 @@ public sealed class ModerationCaseAuthorizationSecurityTests
                 expectedEvidenceRevision = 1L
             });
         Assert.Equal(HttpStatusCode.OK, validResponse.StatusCode);
+        Assert.Equal(1, caseRepo.TryRecordDecisionCalls);
         using var receipt = JsonDocument.Parse(await validResponse.Content.ReadAsStringAsync());
         Assert.Equal(CaseId.ToString("D"), receipt.RootElement.GetProperty("caseId").GetString());
         Assert.Equal("learning", receipt.RootElement.GetProperty("moduleScope").GetString());
@@ -251,6 +252,7 @@ public sealed class ModerationCaseAuthorizationSecurityTests
                 expectedEvidenceRevision = 1L
             });
         Assert.Equal(HttpStatusCode.Forbidden, revokedResponse.StatusCode);
+        Assert.Equal(1, caseRepo.TryRecordDecisionCalls);
     }
 
     private sealed class ModerationSecurityHostFactory : WebApplicationFactory<Program>
@@ -386,6 +388,7 @@ public sealed class ModerationCaseAuthorizationSecurityTests
 
     private sealed class DecisionCapableCaseRepository(ModerationCase moderationCase, Guid assignedReviewerAccountId) : IModerationCaseRepository
     {
+        public int TryRecordDecisionCalls { get; private set; }
         private readonly ModerationCaseRecord _record = new(
             moderationCase,
             ModerationCaseLifecycleState.Assigned,
@@ -422,8 +425,10 @@ public sealed class ModerationCaseAuthorizationSecurityTests
             long expectedAssignmentRevision,
             long expectedEvidenceRevision,
             DateTimeOffset decidedAtUtc,
-            CancellationToken cancellationToken = default) =>
-            Task.FromResult(new ModerationCaseOperationResult<ModerationCaseRecord>(
+            CancellationToken cancellationToken = default)
+        {
+            TryRecordDecisionCalls++;
+            return Task.FromResult(new ModerationCaseOperationResult<ModerationCaseRecord>(
                 ModerationCaseOutcome.Success,
                 new ModerationCaseRecord(
                     moderationCase,
@@ -436,6 +441,7 @@ public sealed class ModerationCaseAuthorizationSecurityTests
                     decisionKind: decisionKind,
                     decisionActorAccountId: reviewerAccountId,
                     decidedAtUtc: decidedAtUtc)));
+        }
     }
 
     private sealed class DecisionStubCurrentUser(Guid subject) : ICurrentUser

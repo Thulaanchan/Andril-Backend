@@ -40,7 +40,8 @@ public sealed class ModerationCaseCoordinationService
         Guid actorAccountId,
         ModerationReport sourceReport,
         ModerationCase moderationCase,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        Func<CancellationToken, Task<bool>>? verifyCurrentSessionBeforeCommit = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
 
@@ -66,6 +67,12 @@ public sealed class ModerationCaseCoordinationService
 
         var auth = await AuthorizeAsync(actorAccountId, moderationCase, ModerationCaseAction.AssignReviewer, cancellationToken);
         if (auth is null)
+        {
+            return new(ModerationCaseOutcome.ReviewerUnauthorized);
+        }
+
+        if (verifyCurrentSessionBeforeCommit is not null &&
+            !await verifyCurrentSessionBeforeCommit(cancellationToken))
         {
             return new(ModerationCaseOutcome.ReviewerUnauthorized);
         }
@@ -97,7 +104,8 @@ public sealed class ModerationCaseCoordinationService
         Guid assigneeReviewerAccountId,
         long expectedCaseRevision,
         long expectedAssignmentRevision,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        Func<CancellationToken, Task<bool>>? verifyCurrentSessionBeforeCommit = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
 
@@ -131,6 +139,12 @@ public sealed class ModerationCaseCoordinationService
 
         var assigneeAuth = await AuthorizeAsync(assigneeReviewerAccountId, current.Case, ModerationCaseAction.InspectMetadata, cancellationToken);
         if (assigneeAuth is null)
+        {
+            return new(ModerationCaseOutcome.ReviewerUnauthorized);
+        }
+
+        if (verifyCurrentSessionBeforeCommit is not null &&
+            !await verifyCurrentSessionBeforeCommit(cancellationToken))
         {
             return new(ModerationCaseOutcome.ReviewerUnauthorized);
         }
@@ -253,7 +267,8 @@ public sealed class ModerationCaseCoordinationService
         long expectedCaseRevision,
         long expectedAssignmentRevision,
         long expectedEvidenceRevision,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        Func<CancellationToken, Task<bool>>? verifyCurrentSessionBeforeCommit = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
 
@@ -290,6 +305,12 @@ public sealed class ModerationCaseCoordinationService
 
         var auth = await AuthorizeAsync(actorAccountId, current.Case, ModerationCaseAction.RecordDecision, cancellationToken);
         if (auth is null)
+        {
+            return new(ModerationCaseOutcome.ReviewerUnauthorized);
+        }
+
+        if (verifyCurrentSessionBeforeCommit is not null &&
+            !await verifyCurrentSessionBeforeCommit(cancellationToken))
         {
             return new(ModerationCaseOutcome.ReviewerUnauthorized);
         }

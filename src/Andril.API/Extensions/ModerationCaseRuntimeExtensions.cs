@@ -154,7 +154,12 @@ public static class ModerationCaseRuntimeExtensions
                 return Results.Forbid();
 
             var modCase = new ModerationCase(request.CaseId, sourceReport.ReportId, request.ModuleScope, clock.GetUtcNow());
-            var result = await coordination.OpenBoundCaseAsync(account.Id, sourceReport, modCase, cancellationToken);
+            var result = await coordination.OpenBoundCaseAsync(
+                account.Id,
+                sourceReport,
+                modCase,
+                cancellationToken,
+                ct => HasCurrentReviewerSessionAndMfaAsync(httpContext, currentUser, onboardingIdentity, subject, ct));
             return result.Succeeded && result.Value is not null
                 ? Results.Ok(MapCaseSummary(result.Value))
                 : result.Outcome == ModerationCaseOutcome.Conflict
@@ -246,7 +251,8 @@ public static class ModerationCaseRuntimeExtensions
                 request.AssigneeReviewerAccountId,
                 request.ExpectedCaseRevision,
                 request.ExpectedAssignmentRevision,
-                cancellationToken);
+                cancellationToken,
+                ct => HasCurrentReviewerSessionAndMfaAsync(httpContext, currentUser, onboardingIdentity, subject, ct));
 
             if (result.Succeeded &&
                 !await HasRequiredReviewerMfaAsync(httpContext.RequestServices, subject, cancellationToken))
@@ -362,13 +368,11 @@ public static class ModerationCaseRuntimeExtensions
                 request.ExpectedCaseRevision,
                 request.ExpectedAssignmentRevision,
                 request.ExpectedEvidenceRevision,
-                cancellationToken);
+                cancellationToken,
+                ct => HasCurrentReviewerSessionAndMfaAsync(httpContext, currentUser, onboardingIdentity, subject, ct));
 
             if (result.Succeeded &&
-                (!await HasRequiredReviewerMfaAsync(httpContext.RequestServices, subject, cancellationToken) ||
-                 VerifiedUserSubject.GetId(httpContext.User) != subject ||
-                 !currentUser.IsAuthenticated ||
-                 currentUser.UserId != subject))
+                !await HasCurrentReviewerSessionAndMfaAsync(httpContext, currentUser, onboardingIdentity, subject, cancellationToken))
             {
                 return Results.Forbid();
             }
@@ -398,6 +402,20 @@ public static class ModerationCaseRuntimeExtensions
     {
         var mfa = services.GetService<IAdminCurrentMfaEvidenceReader>();
         return mfa is not null && await mfa.HasCurrentMfaAsync(subject, cancellationToken);
+    }
+
+    private static async Task<bool> HasCurrentReviewerSessionAndMfaAsync(
+        HttpContext httpContext,
+        ICurrentUser currentUser,
+        IOnboardingIdentity onboardingIdentity,
+        Guid subject,
+        CancellationToken cancellationToken)
+    {
+        return VerifiedUserSubject.GetId(httpContext.User) == subject &&
+            currentUser.IsAuthenticated &&
+            currentUser.UserId == subject &&
+            onboardingIdentity.IsConfirmedFor(subject) &&
+            await HasRequiredReviewerMfaAsync(httpContext.RequestServices, subject, cancellationToken);
     }
 
     private static object MapCaseSummary(ModerationCaseRecord record) => new
