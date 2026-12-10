@@ -1,14 +1,28 @@
 using System;
 using System.Collections.Generic;
+using System.Net;
+using System.Net.Http;
+using System.Net.Http.Headers;
+using System.Net.Http.Json;
+using System.Security.Claims;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using Andril.API.Authentication;
 using Andril.API.Authorization.Admin;
 using Andril.API.Extensions;
+using Andril.Common.Accounts;
+using Andril.Common.Accounts.Onboarding;
 using Andril.Common.Moderation;
+using Andril.Shared.Authentication;
+using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Xunit;
 
 namespace Andril.SecurityTests.Moderation;
@@ -152,6 +166,95 @@ public sealed class ModerationCaseAuthorizationSecurityTests
         Assert.Null(scope.ServiceProvider.GetService<ModerationCaseCoordinationService>());
     }
 
+    [Fact]
+    public async Task DecisionEndpoint_IncludesModuleScopeInReceipt_AndFailsClosedOnMidFlightMfaRevocation()
+    {
+        var subject = Guid.NewGuid();
+        var accountRepo = new DecisionStubAccountRepo(subject);
+        var account = (await accountRepo.FindBySubjectAsync(subject))!;
+        var mfaCalls = 0;
+        var revokeMidFlight = false;
+
+        var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = "Development" });
+        builder.WebHost.UseTestServer();
+        builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["ConnectionStrings:AndrilAccounts"] = "Host=127.0.0.1;Port=5432;Database=unused;Username=nobody;Password=nobody",
+            ["Moderation:Cases:Enabled"] = "true"
+        });
+        builder.Services.AddProblemDetails();
+        builder.Services.AddHttpContextAccessor();
+        builder.Services.AddAuthentication("Test")
+            .AddScheme<AuthenticationSchemeOptions, DecisionTestAuthHandler>("Test", _ => { });
+        builder.Services.AddAuthorization();
+        builder.Services.AddModerationCaseAuthority();
+        builder.Services.AddVerifiedModerationCaseRuntime(builder.Configuration);
+        builder.Services.Replace(ServiceDescriptor.Scoped<ICurrentUser>(_ => new DecisionStubCurrentUser(subject)));
+        builder.Services.Replace(ServiceDescriptor.Scoped<IOnboardingIdentity>(_ => new DecisionStubOnboardingIdentity(subject)));
+        builder.Services.Replace(ServiceDescriptor.Scoped<IAccountRepository>(_ => accountRepo));
+        builder.Services.Replace(ServiceDescriptor.Scoped<IAdminCurrentMfaEvidenceReader>(_ =>
+            new DelegateDecisionMfaReader(() =>
+            {
+                mfaCalls++;
+                return !(revokeMidFlight && mfaCalls % 2 == 0);
+            })));
+        builder.Services.Replace(ServiceDescriptor.Scoped<IModerationReportRepository>(_ =>
+            new StoredReportRepository(CreateReport("learning"))));
+        builder.Services.Replace(ServiceDescriptor.Scoped<IModerationCaseReviewerAuthority>(_ =>
+            new AllowReviewerAuthority()));
+        var caseRepo = new DecisionCapableCaseRepository(CreateCase("learning"), account.Id);
+        builder.Services.Replace(ServiceDescriptor.Scoped<IModerationCaseRepository>(_ => caseRepo));
+        builder.Services.Replace(ServiceDescriptor.Scoped<IModerationCaseEvidenceReader>(_ =>
+            new StubEvidenceReader()));
+        builder.Services.Replace(ServiceDescriptor.Scoped<IModerationCaseAuditWriter>(_ =>
+            new StubAuditWriter()));
+
+        await using var app = builder.Build();
+        app.UseAuthentication();
+        app.UseAuthorization();
+        app.MapVerifiedModerationCaseRuntime();
+        await app.StartAsync();
+
+        var client = app.GetTestClient();
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Test", subject.ToString("D"));
+
+        var validResponse = await client.PostAsJsonAsync(
+            $"/api/v1/moderation/cases/{CaseId:D}/decisions",
+            new
+            {
+                moduleScope = "learning",
+                decisionId = Guid.NewGuid(),
+                decisionKind = ModerationCaseDecisionKind.NoViolation,
+                expectedCaseRevision = 1L,
+                expectedAssignmentRevision = 1L,
+                expectedEvidenceRevision = 1L
+            });
+        Assert.Equal(HttpStatusCode.OK, validResponse.StatusCode);
+        Assert.Equal(1, caseRepo.TryRecordDecisionCalls);
+        using var receipt = JsonDocument.Parse(await validResponse.Content.ReadAsStringAsync());
+        Assert.Equal(CaseId.ToString("D"), receipt.RootElement.GetProperty("caseId").GetString());
+        Assert.Equal("learning", receipt.RootElement.GetProperty("moduleScope").GetString());
+        Assert.Equal("Decided", receipt.RootElement.GetProperty("state").GetString());
+        Assert.Equal(2L, receipt.RootElement.GetProperty("caseRevision").GetInt64());
+        Assert.Equal("NoViolation", receipt.RootElement.GetProperty("decisionKind").GetString());
+
+        revokeMidFlight = true;
+        mfaCalls = 0;
+        var revokedResponse = await client.PostAsJsonAsync(
+            $"/api/v1/moderation/cases/{CaseId:D}/decisions",
+            new
+            {
+                moduleScope = "learning",
+                decisionId = Guid.NewGuid(),
+                decisionKind = ModerationCaseDecisionKind.NoViolation,
+                expectedCaseRevision = 1L,
+                expectedAssignmentRevision = 1L,
+                expectedEvidenceRevision = 1L
+            });
+        Assert.Equal(HttpStatusCode.Forbidden, revokedResponse.StatusCode);
+        Assert.Equal(1, caseRepo.TryRecordDecisionCalls);
+    }
+
     private sealed class ModerationSecurityHostFactory : WebApplicationFactory<Program>
     {
         public ModerationSecurityHostFactory()
@@ -265,6 +368,133 @@ public sealed class ModerationCaseAuthorizationSecurityTests
         {
             Entries.Add(entry);
             return Task.FromResult(true);
+        }
+    }
+
+    private sealed class AllowReviewerAuthority : IModerationCaseReviewerAuthority
+    {
+        public Task<ModerationCaseReviewerAuthorization> AuthorizeReviewerAsync(
+            Guid actorAccountId,
+            ModerationCase moderationCase,
+            ModerationCaseAction action,
+            CancellationToken cancellationToken = default) =>
+            Task.FromResult(new ModerationCaseReviewerAuthorization(
+                true,
+                actorAccountId,
+                Guid.NewGuid(),
+                moderationCase.ModuleScope,
+                moderationCase.CaseId));
+    }
+
+    private sealed class DecisionCapableCaseRepository(ModerationCase moderationCase, Guid assignedReviewerAccountId) : IModerationCaseRepository
+    {
+        public int TryRecordDecisionCalls { get; private set; }
+        private readonly ModerationCaseRecord _record = new(
+            moderationCase,
+            ModerationCaseLifecycleState.Assigned,
+            1,
+            1,
+            1,
+            assignedReviewerAccountId: assignedReviewerAccountId);
+
+        public Task<ModerationCaseOperationResult<ModerationCaseRecord>> OpenBoundCaseAsync(
+            ModerationReport sourceReport,
+            ModerationCase requestedCase,
+            CancellationToken cancellationToken = default) =>
+            Task.FromResult(new ModerationCaseOperationResult<ModerationCaseRecord>(ModerationCaseOutcome.Success, _record));
+
+        public Task<ModerationCaseRecord?> GetCaseAsync(Guid caseId, string moduleScope, CancellationToken cancellationToken = default) =>
+            Task.FromResult(_record.Case.CaseId == caseId && _record.Case.ModuleScope == moduleScope ? _record : null);
+
+        public Task<ModerationCaseOperationResult<ModerationCaseRecord>> TryAssignReviewerAsync(
+            Guid caseId,
+            string moduleScope,
+            Guid reviewerAccountId,
+            long expectedCaseRevision,
+            long expectedAssignmentRevision,
+            CancellationToken cancellationToken = default) =>
+            Task.FromResult(new ModerationCaseOperationResult<ModerationCaseRecord>(ModerationCaseOutcome.Conflict));
+
+        public Task<ModerationCaseOperationResult<ModerationCaseRecord>> TryRecordDecisionAsync(
+            Guid caseId,
+            string moduleScope,
+            Guid decisionId,
+            ModerationCaseDecisionKind decisionKind,
+            Guid reviewerAccountId,
+            long expectedCaseRevision,
+            long expectedAssignmentRevision,
+            long expectedEvidenceRevision,
+            DateTimeOffset decidedAtUtc,
+            CancellationToken cancellationToken = default)
+        {
+            TryRecordDecisionCalls++;
+            return Task.FromResult(new ModerationCaseOperationResult<ModerationCaseRecord>(
+                ModerationCaseOutcome.Success,
+                new ModerationCaseRecord(
+                    moderationCase,
+                    ModerationCaseLifecycleState.Decided,
+                    expectedCaseRevision + 1,
+                    expectedAssignmentRevision,
+                    expectedEvidenceRevision,
+                    assignedReviewerAccountId: reviewerAccountId,
+                    decisionId: decisionId,
+                    decisionKind: decisionKind,
+                    decisionActorAccountId: reviewerAccountId,
+                    decidedAtUtc: decidedAtUtc)));
+        }
+    }
+
+    private sealed class DecisionStubCurrentUser(Guid subject) : ICurrentUser
+    {
+        public bool IsAuthenticated => true;
+        public Guid? UserId => subject;
+        public string? Email => "reviewer@andril.example";
+        public string? Role => "authenticated";
+    }
+
+    private sealed class DecisionStubOnboardingIdentity(Guid subject) : IOnboardingIdentity
+    {
+        public bool IsConfirmedFor(Guid target) => target == subject;
+    }
+
+    private sealed class DecisionStubAccountRepo(Guid subject) : IAccountRepository
+    {
+        private readonly Account _account = Account.Create(subject, DateTimeOffset.UtcNow);
+        public Task<Account?> FindBySubjectAsync(Guid s, CancellationToken cancellationToken = default) =>
+            Task.FromResult<Account?>(s == subject ? _account : null);
+        public Task<Account?> FindByIdAsync(Guid id, CancellationToken cancellationToken = default) => Task.FromResult<Account?>(null);
+        public Task<Account> GetOrCreateAsync(Guid s, DateTimeOffset now, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+    }
+
+    private sealed class DelegateDecisionMfaReader(Func<bool> active) : IAdminCurrentMfaEvidenceReader
+    {
+        public Task<bool> HasCurrentMfaAsync(Guid verifiedSubject, CancellationToken cancellationToken = default) =>
+            Task.FromResult(active());
+    }
+
+    private sealed class DecisionTestAuthHandler(
+        Microsoft.Extensions.Options.IOptionsMonitor<AuthenticationSchemeOptions> options,
+        Microsoft.Extensions.Logging.ILoggerFactory logger,
+        System.Text.Encodings.Web.UrlEncoder encoder)
+        : AuthenticationHandler<AuthenticationSchemeOptions>(options, logger, encoder)
+    {
+        protected override Task<AuthenticateResult> HandleAuthenticateAsync()
+        {
+            if (!AuthenticationHeaderValue.TryParse(Request.Headers.Authorization.ToString(), out var header) ||
+                !Guid.TryParse(header.Parameter, out var subject))
+            {
+                return Task.FromResult(AuthenticateResult.NoResult());
+            }
+
+            var claims = new[]
+            {
+                new Claim(ClaimTypes.NameIdentifier, subject.ToString("D")),
+                new Claim("sub", subject.ToString("D")),
+                new Claim("role", "authenticated"),
+                new Claim("is_anonymous", "false")
+            };
+            var principal = new ClaimsPrincipal(new ClaimsIdentity(claims, Scheme.Name));
+            return Task.FromResult(AuthenticateResult.Success(new AuthenticationTicket(principal, Scheme.Name)));
         }
     }
 }

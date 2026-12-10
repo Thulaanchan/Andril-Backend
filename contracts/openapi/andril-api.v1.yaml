@@ -2756,6 +2756,22 @@ paths:
       responses:
         '200':
           description: Decision recorded cleanly.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [caseId, moduleScope, state, caseRevision, decisionKind, decidedAtUtc]
+                properties:
+                  caseId: { type: string, format: uuid }
+                  moduleScope: { type: string, enum: [learning, hobbies, social] }
+                  state: { type: string, enum: [Decided] }
+                  caseRevision: { type: integer, format: int64 }
+                  decisionKind: { type: string, enum: [NoViolation, ContentRemoved, AccountRestricted, Escalated] }
+                  decidedAtUtc: { type: string, format: date-time }
+        '403':
+          description: Missing MFA or reviewer authorization.
+        '409':
+          description: Moderation case revision or state conflict.
   /api/v1/admin/learning/catalogue/publications:
     post:
       summary: Publish approved Learning catalogue revision (requires M6 permission, MFA, and Product approval)
