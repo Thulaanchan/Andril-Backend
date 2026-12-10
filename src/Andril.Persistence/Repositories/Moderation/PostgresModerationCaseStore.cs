@@ -67,45 +67,67 @@ public sealed class PostgresModerationCaseStore(
             limit is < 1 or > 50)
             return null;
 
-        // Existing reviewer grants are module-wide; use a dedicated module grant check
-        // rather than inventing a case identifier for authorize_reviewer.
-        var grant = await db.Database.SqlQuery<Guid>($"""
-            SELECT grant_revision AS "Value"
-            FROM andril_moderation.reviewer_grants
-            WHERE reviewer_account_id = {accountId} AND module = {moduleScope}
-                AND is_active AND can_inspect_metadata
-            """).SingleOrDefaultAsync(cancellationToken);
-        if (grant == Guid.Empty)
+        // The definer function returns no rows without a grant and a single null-case
+        // row for an authorized empty queue. It never projects private evidence.
+        var rows = await db.Database.SqlQuery<QueueRow>($"""
+            SELECT grant_revision AS "GrantRevision",
+                case_id AS "CaseId",
+                source_report_id AS "SourceReportId",
+                module_scope AS "ModuleScope",
+                opened_at_utc AS "OpenedAtUtc",
+                state AS "State",
+                case_revision AS "CaseRevision",
+                assignment_revision AS "AssignmentRevision",
+                evidence_revision AS "EvidenceRevision",
+                assigned_reviewer_account_id AS "AssignedReviewerAccountId",
+                decision_id AS "DecisionId",
+                decision_kind AS "DecisionKind",
+                decision_actor_account_id AS "DecisionActorAccountId",
+                decided_at_utc AS "DecidedAtUtc"
+            FROM andril_moderation.read_reviewer_case_queue(
+                {accountId}, {moduleScope}, {limit})
+            """).ToListAsync(cancellationToken);
+
+        if (rows.Count is 0 or > 50 || rows[0].GrantRevision == Guid.Empty)
             return null;
 
-        var ids = await db.Database.SqlQuery<Guid>($"""
-            SELECT case_id AS "Value" FROM andril_moderation.cases
-            WHERE module = {moduleScope}
-            ORDER BY created_at_utc DESC, case_id
-            LIMIT {limit}
-            """).ToListAsync(cancellationToken);
-        var records = new List<ModerationCaseRecord>();
-        foreach (var id in ids)
+        var grantRevision = rows[0].GrantRevision;
+        var records = new List<ModerationCaseRecord>(rows.Count);
+        foreach (var row in rows)
         {
-            var record = await GetCaseAsync(id, moduleScope, cancellationToken);
-            if (record is null)
-                continue;
-            var authorization = await AuthorizeReviewerAsync(accountId, record.Case,
-                ModerationCaseAction.InspectMetadata, cancellationToken);
-            if (!authorization.IsAuthorized || authorization.ReviewerGrantRevision != grant)
+            if (row.GrantRevision != grantRevision || row.ModuleScope != moduleScope)
                 return null;
-            records.Add(record);
+            if (row.CaseId is not { } caseId)
+            {
+                if (rows.Count != 1)
+                    return null;
+                break;
+            }
+            if (row.SourceReportId is not { } reportId ||
+                row.OpenedAtUtc is not { } openedAt ||
+                row.State is not { } state ||
+                row.CaseRevision is not { } caseRevision ||
+                row.AssignmentRevision is not { } assignmentRevision ||
+                row.EvidenceRevision is not { } evidenceRevision)
+                return null;
+
+            records.Add(new ModerationCaseRecord(
+                new ModerationCase(caseId, reportId, moduleScope, openedAt),
+                (ModerationCaseLifecycleState)state, caseRevision,
+                assignmentRevision, evidenceRevision,
+                row.AssignedReviewerAccountId, row.DecisionId,
+                row.DecisionKind is { } decisionKind
+                    ? (ModerationCaseDecisionKind?)decisionKind : null,
+                row.DecisionActorAccountId, row.DecidedAtUtc));
         }
 
-        var currentGrant = await db.Database.SqlQuery<Guid>($"""
-            SELECT grant_revision AS "Value"
-            FROM andril_moderation.reviewer_grants
-            WHERE reviewer_account_id = {accountId} AND module = {moduleScope}
-                AND is_active AND can_inspect_metadata
-            """).SingleOrDefaultAsync(cancellationToken);
-        return currentGrant == grant ? records : null;
+        // A changed or revoked grant between enumeration and this final read fails closed.
+        var current = await db.Database.SqlQuery<bool>($"""
+            SELECT andril_moderation.reviewer_queue_grant_current(
+                {accountId}, {moduleScope}, {grantRevision}) AS "Value"
+            """).SingleAsync(cancellationToken);
+        return current ? records : null;
     }
-
     public async Task<ModerationCaseOperationResult<ModerationCaseRecord>> OpenBoundCaseAsync(
         ModerationReport sourceReport,
         ModerationCase moderationCase,
@@ -309,6 +331,22 @@ public sealed class PostgresModerationCaseStore(
 
         return inserted == 1;
     }
+
+    private sealed record QueueRow(
+        Guid GrantRevision,
+        Guid? CaseId,
+        Guid? SourceReportId,
+        string ModuleScope,
+        DateTimeOffset? OpenedAtUtc,
+        int? State,
+        long? CaseRevision,
+        long? AssignmentRevision,
+        long? EvidenceRevision,
+        Guid? AssignedReviewerAccountId,
+        Guid? DecisionId,
+        int? DecisionKind,
+        Guid? DecisionActorAccountId,
+        DateTimeOffset? DecidedAtUtc);
 
     private sealed record GrantRow(bool IsAuthorized, Guid GrantRevision);
 
