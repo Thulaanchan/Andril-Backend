@@ -5,11 +5,13 @@ namespace Andril.Persistence.Repositories.Economy;
 internal sealed class FinancialContractException(string code) : Exception("Financial operation unavailable or denied.")
 { internal string Code { get; } = code; }
 internal enum SettlementKind { Transfer, Gift }
+internal enum GiftDeliveryState { Pending, Delivering, Delivered, RetryableFailure, ReconciliationRequired }
 internal sealed record ModuleSettlementRequest(Guid Subject, Guid RecipientProfile, string Module,
     SettlementKind Kind, string Product, long Amount, Guid RequestKey);
 internal sealed record SettlementPermission(Guid SenderAccount, Guid RecipientAccount, Guid SenderProfile,
     Guid RecipientProfile, long Coins, long ApprovedLimit);
-internal sealed record SettlementReceipt(Guid Id, string Module, SettlementKind Kind, long Coins, DateTimeOffset AcceptedAt);
+internal sealed record SettlementReceipt(Guid Id, string Module, SettlementKind Kind, long Coins,
+    DateTimeOffset AcceptedAt, GiftDeliveryState? DeliveryState = null);
 
 // New technical contract only. No default live implementation. Implementers must acquire
 // and retain ALL lifecycle, relationship, privacy/blocking, moderation and eligibility
@@ -23,6 +25,17 @@ internal interface IPhase04FinancialAuthority
     Task RequireCurrentAsync(DbConnection connection, DbTransaction transaction, CancellationToken token);
     Task RequirePurchaseAsync(Guid account, bool userInitiated, DbConnection connection,
         DbTransaction transaction, CancellationToken token);
+}
+
+/// <summary>
+/// Optional production relationship authority for virtual-gift recipients.
+/// Implementations must check current module-scoped connection, visibility,
+/// block and recipient standing using this transaction. Missing authority denies.
+/// </summary>
+internal interface IPhase04GiftRecipientAuthorization
+{
+    Task<bool> IsAuthorizedRecipientAsync(Guid subject, Guid senderProfile, Guid recipientProfile,
+        string module, DbConnection connection, DbTransaction transaction, CancellationToken token);
 }
 
 internal enum PaymentOutcome { Pending, Successful, Failed, Cancelled, Refunded, Chargeback }

@@ -1,4 +1,5 @@
 using Andril.API.Extensions;
+using Andril.API.Communication;
 using Andril.Common.Moderation;
 using Andril.Communication.Chat;
 using Andril.Communication.Interfaces;
@@ -67,6 +68,33 @@ public sealed class WorkstreamFCommunicationAndModerationRuntimeTests
 
         var valid = ChatTextMessageDraft.Create(ChatModule.Social, convId, "hello", null);
         Assert.Null(valid.MoodTone);
+    }
+
+    [Fact]
+    public void ChatMoodTone_UsesOnlyExplicitSocialVocabulary_AndFailsClosedOnInvalidConfiguration()
+    {
+        var empty = new ConfigurationBuilder().Build();
+        Assert.Empty(SocialMoodToneVocabularyConfiguration.Read(empty));
+
+        var approvedConfig = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["Communication:Chat:SocialMoodTones:0"] = "approved-tone"
+        }).Build();
+        var approved = SocialMoodToneVocabularyConfiguration.Read(approvedConfig);
+        Assert.Single(approved);
+        Assert.Equal("approved-tone", ChatTextMessageDraft.Create(
+            ChatModule.Social, Guid.NewGuid(), "hello", "approved-tone", approved).MoodTone);
+        Assert.Throws<ArgumentException>(() => ChatTextMessageDraft.Create(
+            ChatModule.Social, Guid.NewGuid(), "hello", "Approved-tone", approved));
+        Assert.Throws<ArgumentException>(() => ChatTextMessageDraft.Create(
+            ChatModule.Learning, Guid.NewGuid(), "hello", "approved-tone", approved));
+
+        var duplicateConfig = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["Communication:Chat:SocialMoodTones:0"] = "same",
+            ["Communication:Chat:SocialMoodTones:1"] = "same"
+        }).Build();
+        Assert.Empty(SocialMoodToneVocabularyConfiguration.Read(duplicateConfig));
     }
 
     [Fact]

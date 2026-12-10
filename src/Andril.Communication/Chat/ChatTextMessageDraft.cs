@@ -34,7 +34,8 @@ public sealed class ChatTextMessageDraft
         ChatModule module,
         Guid conversationId,
         string? text,
-        string? moodTone = null)
+        string? moodTone = null,
+        IReadOnlySet<string>? approvedSocialMoodTones = null)
     {
         if (!Enum.IsDefined(module))
         {
@@ -53,7 +54,7 @@ public sealed class ChatTextMessageDraft
             throw new ArgumentException("Message text is required.", nameof(text));
         }
 
-        ChatMoodTonePolicy.Validate(module, moodTone);
+        ChatMoodTonePolicy.Validate(module, moodTone, approvedSocialMoodTones);
 
         return new ChatTextMessageDraft(module, conversationId, text, moodTone);
     }

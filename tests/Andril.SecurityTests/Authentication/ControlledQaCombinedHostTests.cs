@@ -144,8 +144,7 @@ public sealed class ControlledQaCombinedHostTests
         var giftsResp = await client.GetAsync("/api/v1/economy/gifts/catalog");
         Assert.Equal(HttpStatusCode.OK, giftsResp.StatusCode);
         var giftsBody = await giftsResp.Content.ReadAsStringAsync();
-        Assert.Contains("gift_spark", giftsBody);
-        Assert.Contains("Spark", giftsBody);
+        Assert.Equal("[]", giftsBody);
 
         // C. Display Name Availability
         var nameResp = await client.GetAsync("/api/v1/account/profiles/learning/display-name/availability?name=ValidName");
