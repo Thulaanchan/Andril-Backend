@@ -19,7 +19,7 @@ jobs:
   offline:
     if: >-
       ((github.event_name == 'workflow_dispatch' || github.event_name == 'push') && (github.ref == 'refs/heads/Develop' || github.ref == 'refs/heads/Member-2')) ||
-      (github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'Develop' && github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON('["Member-1","Member-2","Member-4","Member-4-ci-qa-eligibility","Member-5","m5/c02-contextual-evidence-fail-closed","m5/c02-first-consent-reference","m5/c02-restricted-consent-deployment","m5/c02-lifecycle-recovery","m5/c02-interrupted-acquisition","m5/c02-dispatch-authorization-fence","m5/c02-attempt-metadata","m5/c02-canonical-attempt-withdrawal","m5/c02-session-event-invalidation","m5/c02-withdrawal-contract","m5/c02-attempt-revalidation","m5/c02-mock-late-response","m5/batch01-map-qa-inventory-count","codex/m6-admin-owned-session-revocation","codex/team-runtime-acceptance-tooling","codex/andril-m2-admin-closure","Member-5-moderation-queue","m5/owner-preference-readback"]'), github.event.pull_request.head.ref))
+      (github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'Develop' && github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON('["Member-1","Member-2","Member-4","Member-4-ci-qa-eligibility","Member-5","m5/c02-contextual-evidence-fail-closed","m5/c02-first-consent-reference","m5/c02-restricted-consent-deployment","m5/c02-lifecycle-recovery","m5/c02-interrupted-acquisition","m5/c02-dispatch-authorization-fence","m5/c02-attempt-metadata","m5/c02-canonical-attempt-withdrawal","m5/c02-session-event-invalidation","m5/c02-withdrawal-contract","m5/c02-attempt-revalidation","m5/c02-mock-late-response","m5/batch01-map-qa-inventory-count","codex/m6-admin-owned-session-revocation","codex/team-runtime-acceptance-tooling","codex/andril-m2-admin-closure","Member-5-moderation-queue","m5/owner-preference-readback","codex/m3-map-moderation-config-fix"]'), github.event.pull_request.head.ref))
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     env:
@@ -91,7 +91,7 @@ jobs:
   postgres:
     if: >-
       ((github.event_name == 'workflow_dispatch' || github.event_name == 'push') && (github.ref == 'refs/heads/Develop' || github.ref == 'refs/heads/Member-2')) ||
-      (github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'Develop' && github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON('["Member-1","Member-2","Member-4","Member-4-ci-qa-eligibility","Member-5","m5/c02-contextual-evidence-fail-closed","m5/c02-first-consent-reference","m5/c02-restricted-consent-deployment","m5/c02-lifecycle-recovery","m5/c02-interrupted-acquisition","m5/c02-dispatch-authorization-fence","m5/c02-attempt-metadata","m5/c02-canonical-attempt-withdrawal","m5/c02-session-event-invalidation","m5/c02-withdrawal-contract","m5/c02-attempt-revalidation","m5/c02-mock-late-response","m5/batch01-map-qa-inventory-count","codex/m6-admin-owned-session-revocation","codex/team-runtime-acceptance-tooling","codex/andril-m2-admin-closure","Member-5-moderation-queue","m5/owner-preference-readback"]'), github.event.pull_request.head.ref))
+      (github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'Develop' && github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON('["Member-1","Member-2","Member-4","Member-4-ci-qa-eligibility","Member-5","m5/c02-contextual-evidence-fail-closed","m5/c02-first-consent-reference","m5/c02-restricted-consent-deployment","m5/c02-lifecycle-recovery","m5/c02-interrupted-acquisition","m5/c02-dispatch-authorization-fence","m5/c02-attempt-metadata","m5/c02-canonical-attempt-withdrawal","m5/c02-session-event-invalidation","m5/c02-withdrawal-contract","m5/c02-attempt-revalidation","m5/c02-mock-late-response","m5/batch01-map-qa-inventory-count","codex/m6-admin-owned-session-revocation","codex/team-runtime-acceptance-tooling","codex/andril-m2-admin-closure","Member-5-moderation-queue","m5/owner-preference-readback","codex/m3-map-moderation-config-fix"]'), github.event.pull_request.head.ref))
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     env:
@@ -158,7 +158,7 @@ jobs:
   secrets:
     if: >-
       ((github.event_name == 'workflow_dispatch' || github.event_name == 'push') && (github.ref == 'refs/heads/Develop' || github.ref == 'refs/heads/Member-2')) ||
-      (github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'Develop' && github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON('["Member-1","Member-2","Member-4","Member-4-ci-qa-eligibility","Member-5","m5/c02-contextual-evidence-fail-closed","m5/c02-first-consent-reference","m5/c02-restricted-consent-deployment","m5/c02-lifecycle-recovery","m5/c02-interrupted-acquisition","m5/c02-dispatch-authorization-fence","m5/c02-attempt-metadata","m5/c02-canonical-attempt-withdrawal","m5/c02-session-event-invalidation","m5/c02-withdrawal-contract","m5/c02-attempt-revalidation","m5/c02-mock-late-response","m5/batch01-map-qa-inventory-count","codex/m6-admin-owned-session-revocation","codex/team-runtime-acceptance-tooling","codex/andril-m2-admin-closure","Member-5-moderation-queue","m5/owner-preference-readback"]'), github.event.pull_request.head.ref))
+      (github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'Develop' && github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON('["Member-1","Member-2","Member-4","Member-4-ci-qa-eligibility","Member-5","m5/c02-contextual-evidence-fail-closed","m5/c02-first-consent-reference","m5/c02-restricted-consent-deployment","m5/c02-lifecycle-recovery","m5/c02-interrupted-acquisition","m5/c02-dispatch-authorization-fence","m5/c02-attempt-metadata","m5/c02-canonical-attempt-withdrawal","m5/c02-session-event-invalidation","m5/c02-withdrawal-contract","m5/c02-attempt-revalidation","m5/c02-mock-late-response","m5/batch01-map-qa-inventory-count","codex/m6-admin-owned-session-revocation","codex/team-runtime-acceptance-tooling","codex/andril-m2-admin-closure","Member-5-moderation-queue","m5/owner-preference-readback","codex/m3-map-moderation-config-fix"]'), github.event.pull_request.head.ref))
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:
@@ -229,6 +229,7 @@ jobs:
             'codex/andril-m2-admin-closure'
             'm5/owner-preference-readback'
             'Member-5-moderation-queue'
+            'codex/m3-map-moderation-config-fix'
           )
           $branchRefAllowed = $env:GITHUB_REF -cin @('refs/heads/Develop', 'refs/heads/Member-2')
           $pullRequestAllowed = $false
