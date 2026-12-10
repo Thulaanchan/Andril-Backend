@@ -3687,9 +3687,39 @@ paths:
     post:
       summary: Submit Social abuse report
       operationId: socialSafetyReportCreate
+      description: >-
+        Available only when SocialMatching:EnableAbuseReporting and restricted Social
+        persistence are enabled. Requires an authenticated, confirmed account with
+        its own Social profile. The module scope is fixed to social by the server.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reportId, reportedResourceId, reportedResourceType]
+              properties:
+                reportId: { type: string, format: uuid }
+                reportedResourceId: { type: string, format: uuid }
+                reportedResourceType: { type: string, minLength: 1 }
       responses:
-        '200':
-          description: Report submitted cleanly.
+        '201':
+          description: Social-scoped report receipt created.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [reportId, moduleScope, reportedResourceId, reportedResourceType, submittedAtUtc]
+                properties:
+                  reportId: { type: string, format: uuid }
+                  moduleScope: { type: string, enum: [social] }
+                  reportedResourceId: { type: string, format: uuid }
+                  reportedResourceType: { type: string }
+                  submittedAtUtc: { type: string, format: date-time }
+        '400': { description: Invalid report identity or resource. }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: Social profile or report authority denied. }
+        '409': { description: Report rejected by the authoritative submission service. }
   /api/v1/social/safety/reports/{reportId}:
     get:
       summary: Read submitted Social abuse report receipt
