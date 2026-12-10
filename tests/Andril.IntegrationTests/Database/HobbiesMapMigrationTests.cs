@@ -29,12 +29,14 @@ public sealed class HobbiesMapMigrationTests
     {
         using var map = new HobbiesMapDbContextFactory().CreateDbContext([]);
         var ids = map.Database.GetMigrations().ToArray();
-        Assert.Equal(5, ids.Length);
+        Assert.Equal(7, ids.Length);
         Assert.Equal(InitialMap, ids[0]);
         Assert.Equal(UniqueSessionMigration, ids[1]);
         Assert.Equal(LifecycleMigration, ids[2]);
         Assert.Equal("20261126092843_AddMapPrivateMedia", ids[3]);
         Assert.Equal("20261127014224_AddMapModeration", ids[4]);
+        Assert.Equal("20261202010100_HardenHobbiesMapAndFlightPointsSecurity", ids[5]);
+        Assert.Equal("20261203030000_FlightPointsGrantUniqueness", ids[6]);
         Assert.NotNull(map.GetService<IMigrationsAssembly>().ModelSnapshot);
         Assert.False(map.Database.HasPendingModelChanges());
 

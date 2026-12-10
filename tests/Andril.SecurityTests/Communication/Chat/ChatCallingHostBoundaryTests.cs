@@ -205,9 +205,42 @@ public sealed class ChatCallingHostBoundaryTests
                 Assert.Null(response.Headers.Location);
             }
 
-            using var notification = await client.GetAsync($"/api/v1/notifications/{module}");
-            Assert.Equal(authenticated ? HttpStatusCode.Forbidden : HttpStatusCode.Unauthorized, notification.StatusCode);
+            if (!authenticated || identity == "other-subject")
+            {
+                using var notification = await client.GetAsync($"/api/v1/notifications/{module}");
+                Assert.Equal(HttpStatusCode.Unauthorized, notification.StatusCode);
+            }
         }
+        Assert.Equal(0, accounts.Calls);
+    }
+
+    [Theory]
+    [InlineData("learning")]
+    [InlineData("hobbies")]
+    [InlineData("social")]
+    public async Task ProductionRequests_UnconfirmedCallerOnNotifications_DeniesWith403AndZeroAccountReads(string module)
+    {
+        using var authentication = new AuthenticationFactory(identityHandler: new UnconfirmedNotificationHandler());
+        var accounts = new RejectAccountReads();
+        using var factory = authentication.WithWebHostBuilder(builder =>
+        {
+            builder.UseEnvironment(Environments.Production);
+            ConfigureIsolatedSettings(builder);
+            builder.ConfigureTestServices(services =>
+            {
+                services.AddDataProtection().UseEphemeralDataProtectionProvider();
+                services.Replace(ServiceDescriptor.Singleton<IAccountRepository>(accounts));
+            });
+        });
+        using var client = factory.CreateClient(new WebApplicationFactoryClientOptions
+        {
+            BaseAddress = new Uri("https://localhost"), AllowAutoRedirect = false
+        });
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", authentication.Token());
+
+        using var notification = await client.GetAsync($"/api/v1/notifications/{module}");
+        Assert.Equal(HttpStatusCode.Forbidden, notification.StatusCode);
+        Assert.Equal("no-store", notification.Headers.CacheControl?.ToString());
         Assert.Equal(0, accounts.Calls);
     }
 
@@ -349,5 +382,22 @@ public sealed class ChatCallingHostBoundaryTests
             Interlocked.Increment(ref calls);
             throw new InvalidOperationException("Denied A02 request attempted account creation.");
         }
+    }
+
+    private sealed class UnconfirmedNotificationHandler : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+            Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = JsonContent.Create(new
+                {
+                    id = AuthenticationFactory.Subject,
+                    aud = "authenticated",
+                    role = "authenticated",
+                    is_anonymous = false,
+                    email = "synthetic@example.test",
+                    email_confirmed_at = (string?)null
+                })
+            });
     }
 }

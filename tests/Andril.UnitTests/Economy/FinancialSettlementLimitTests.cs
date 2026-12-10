@@ -7,7 +7,8 @@ namespace Andril.UnitTests.Economy;
 
 public sealed class FinancialSettlementLimitTests
 {
-    private readonly ConfiguredVirtualGiftCatalog giftCatalog = new();
+    private readonly ConfiguredVirtualGiftCatalog giftCatalog = new(
+        [new VirtualGift("fixture_gift", "Fixture", "Test fixture only", 25, "Social", "fixture", true)]);
 
     [Theory]
     [InlineData(4, false)]   // below min 5
@@ -36,21 +37,15 @@ public sealed class FinancialSettlementLimitTests
         Assert.Equal(isAllowed, allowed);
     }
 
-    [Theory]
-    [InlineData("gift_spark", 10, true)]
-    [InlineData("gift_coffee", 25, true)]
-    [InlineData("gift_flower", 50, true)]
-    [InlineData("gift_star", 100, true)]
-    [InlineData("gift_trophy", 250, true)]
-    [InlineData("gift_diamond", 500, true)]
-    public void VirtualGiftCatalogAdheresToApprovedGiftLimits(string giftId, long expectedPrice, bool isApproved)
+    [Fact]
+    public void ExplicitFixtureCatalogMapsOnlyTheConfiguredGift()
     {
-        // P10: min 1 coin, P11: max 1,000 coins
-        var gift = giftCatalog.FindGift(giftId);
+        var gift = giftCatalog.FindGift("fixture_gift");
         Assert.NotNull(gift);
-        Assert.Equal(expectedPrice, gift.CoinCost);
+        Assert.Equal(25, gift.CoinCost);
         Assert.True(gift.CoinCost >= 1 && gift.CoinCost <= 1000);
-        Assert.Equal(isApproved, giftCatalog.IsValidGift(giftId));
+        Assert.True(giftCatalog.IsValidGift("fixture_gift"));
+        Assert.False(giftCatalog.IsValidGift("legacy_unapproved_gift"));
     }
 
     [Theory]

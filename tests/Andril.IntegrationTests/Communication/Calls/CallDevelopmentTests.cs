@@ -663,7 +663,7 @@ public sealed class CallDevelopmentTests
     }
 
     [Fact]
-    public async Task CommunicationAuthorizationAdapter_AuthorizeServerCleanupAsync_TerminalCallWithServerClaim_ReturnsTrue()
+    public async Task CommunicationAuthorizationAdapter_AuthorizeServerCleanupAsync_TerminalCallWithServerAuthority_ReturnsTrue()
     {
         using var f = await CallDevelopmentFixture.CreateAsync(ChatModule.Social);
         var callId = await f.ConnectingAsync();
@@ -672,10 +672,7 @@ public sealed class CallDevelopmentTests
         // Simulate ended call with CleanupPending = true
         f.Repository.Calls[callId] = f.Repository.Calls[callId] with { CleanupPending = true };
 
-        var serverContext = new DefaultHttpContext();
-        serverContext.User = new ClaimsPrincipal(new ClaimsIdentity([
-            new Claim("scope", "server_cleanup")
-        ], "TestServerAuth"));
+        var serverAuth = new TestServerExecutionAuthority(isAuthorized: true);
 
         var adapter = new CommunicationAuthorizationAdapter(
             new TestCurrentUser(f.A),
@@ -686,16 +683,17 @@ public sealed class CallDevelopmentTests
             groupsDbOptions: null,
             clock: f.Chat.Time,
             sessionReader: null,
-            httpContextAccessor: new TestHttpContextAccessor(serverContext),
+            httpContextAccessor: null,
             callRepository: f.Repository,
-            callAuthority: f.Grants);
+            callAuthority: f.Grants,
+            serverAuthority: serverAuth);
 
         var authorized = await adapter.AuthorizeServerCleanupAsync(f.Module, Conversation, callId);
         Assert.True(authorized);
     }
 
     [Fact]
-    public async Task CommunicationAuthorizationAdapter_AuthorizeServerCleanupAsync_FailedCallWithServerRole_ReturnsTrue()
+    public async Task CommunicationAuthorizationAdapter_AuthorizeServerCleanupAsync_FailedCallWithServerAuthority_ReturnsTrue()
     {
         using var f = await CallDevelopmentFixture.CreateAsync(ChatModule.Social);
         var callId = await f.RingAsync();
@@ -707,10 +705,7 @@ public sealed class CallDevelopmentTests
         Assert.Equal(CallStatus.Failed, f.Repository.Calls[callId].Status);
         Assert.True(f.Repository.Calls[callId].CleanupPending);
 
-        var serverContext = new DefaultHttpContext();
-        serverContext.User = new ClaimsPrincipal(new ClaimsIdentity([
-            new Claim(ClaimTypes.Role, "Server")
-        ], "TestServerAuth"));
+        var serverAuth = new TestServerExecutionAuthority(isAuthorized: true);
 
         var adapter = new CommunicationAuthorizationAdapter(
             new TestCurrentUser(f.A),
@@ -721,9 +716,10 @@ public sealed class CallDevelopmentTests
             groupsDbOptions: null,
             clock: f.Chat.Time,
             sessionReader: null,
-            httpContextAccessor: new TestHttpContextAccessor(serverContext),
+            httpContextAccessor: null,
             callRepository: f.Repository,
-            callAuthority: f.Grants);
+            callAuthority: f.Grants,
+            serverAuthority: serverAuth);
 
         var authorized = await adapter.AuthorizeServerCleanupAsync(f.Module, Conversation, callId);
         Assert.True(authorized);
@@ -773,10 +769,7 @@ public sealed class CallDevelopmentTests
         }
         f.Repository.Calls[callId] = f.Repository.Calls[callId] with { CleanupPending = cleanupPending };
 
-        var serverContext = new DefaultHttpContext();
-        serverContext.User = new ClaimsPrincipal(new ClaimsIdentity([
-            new Claim("scope", "server_cleanup")
-        ], "TestServerAuth"));
+        var serverAuth = new TestServerExecutionAuthority(isAuthorized: true);
 
         var adapter = new CommunicationAuthorizationAdapter(
             new TestCurrentUser(f.A),
@@ -787,9 +780,10 @@ public sealed class CallDevelopmentTests
             groupsDbOptions: null,
             clock: f.Chat.Time,
             sessionReader: null,
-            httpContextAccessor: new TestHttpContextAccessor(serverContext),
+            httpContextAccessor: null,
             callRepository: f.Repository,
-            callAuthority: f.Grants);
+            callAuthority: f.Grants,
+            serverAuthority: serverAuth);
 
         var authorized = await adapter.AuthorizeServerCleanupAsync(f.Module, Conversation, callId);
         Assert.False(authorized);
@@ -803,8 +797,7 @@ public sealed class CallDevelopmentTests
         await f.Calls.EndCallAsync(f.A, f.Module, callId);
         f.Repository.Calls[callId] = f.Repository.Calls[callId] with { CleanupPending = true };
 
-        var serverContext = new DefaultHttpContext();
-        serverContext.User = new ClaimsPrincipal(new ClaimsIdentity([new Claim("scope", "server_cleanup")], "Test"));
+        var serverAuth = new TestServerExecutionAuthority(isAuthorized: true);
 
         var adapter = new CommunicationAuthorizationAdapter(
             new TestCurrentUser(f.A),
@@ -815,9 +808,10 @@ public sealed class CallDevelopmentTests
             groupsDbOptions: null,
             clock: f.Chat.Time,
             sessionReader: null,
-            httpContextAccessor: new TestHttpContextAccessor(serverContext),
+            httpContextAccessor: null,
             callRepository: f.Repository,
-            callAuthority: f.Grants);
+            callAuthority: f.Grants,
+            serverAuthority: serverAuth);
 
         // Non-existent call ID
         Assert.False(await adapter.AuthorizeServerCleanupAsync(f.Module, Conversation, Guid.NewGuid()));
@@ -966,7 +960,429 @@ public sealed class CallDevelopmentTests
         Assert.False(result);
     }
 
+    [Fact]
+    public async Task CommunicationAuthorizationAdapter_AuthorizeServerCleanupAsync_HttpClaimsWithoutCanonicalAuthority_StrictlyDenies()
+    {
+        using var f = await CallDevelopmentFixture.CreateAsync(ChatModule.Social);
+        var callId = await f.ConnectingAsync();
+        await f.Calls.EndCallAsync(f.A, f.Module, callId);
+        f.Repository.Calls[callId] = f.Repository.Calls[callId] with { CleanupPending = true };
+
+        var serverContext = new DefaultHttpContext();
+        serverContext.User = new ClaimsPrincipal(new ClaimsIdentity([
+            new Claim("scope", "server_cleanup"),
+            new Claim(ClaimTypes.Role, "Server"),
+            new Claim("authority", "server")
+        ], "TestServerAuth"));
+
+        var adapterWithoutAuthority = new CommunicationAuthorizationAdapter(
+            new TestCurrentUser(f.A),
+            new TestProfileService(),
+            new TestMatchVerifier(),
+            accountsDb: null,
+            socialDbOptions: null,
+            groupsDbOptions: null,
+            clock: f.Chat.Time,
+            sessionReader: null,
+            httpContextAccessor: new TestHttpContextAccessor(serverContext),
+            callRepository: f.Repository,
+            callAuthority: f.Grants,
+            serverAuthority: null);
+
+        Assert.False(await adapterWithoutAuthority.AuthorizeServerCleanupAsync(f.Module, Conversation, callId));
+
+        var defaultHostAuthority = new HostServerExecutionAuthority(grantAuthority: null, clock: f.Chat.Time);
+        var adapterWithDefaultHost = new CommunicationAuthorizationAdapter(
+            new TestCurrentUser(f.A),
+            new TestProfileService(),
+            new TestMatchVerifier(),
+            accountsDb: null,
+            socialDbOptions: null,
+            groupsDbOptions: null,
+            clock: f.Chat.Time,
+            sessionReader: null,
+            httpContextAccessor: new TestHttpContextAccessor(serverContext),
+            callRepository: f.Repository,
+            callAuthority: f.Grants,
+            serverAuthority: defaultHostAuthority);
+
+        Assert.False(await adapterWithDefaultHost.AuthorizeServerCleanupAsync(f.Module, Conversation, callId));
+    }
+
+    [Fact]
+    public async Task HostServerExecutionAuthority_CanonicalGrant_EnforcesBindingValidityExpiryAndRevocation()
+    {
+        using var f = await CallDevelopmentFixture.CreateAsync(ChatModule.Social);
+        var callId = await f.ConnectingAsync();
+        await f.Calls.EndCallAsync(f.A, f.Module, callId);
+        f.Repository.Calls[callId] = f.Repository.Calls[callId] with { CleanupPending = true };
+        var version = f.Repository.Calls[callId].Version;
+        var now = f.Chat.Time.GetUtcNow();
+
+        var grantAuthority = new MutableGrantAuthority();
+        var hostAuthority = new HostServerExecutionAuthority(grantAuthority, f.Chat.Time);
+
+        var validGrant = new ServerExecutionGrant(
+            Guid.NewGuid(),
+            f.Module,
+            Conversation,
+            callId,
+            ServerExecutionOperations.Cleanup,
+            version,
+            "rtc-cleanup-worker-01",
+            now.AddMinutes(-1),
+            now.AddMinutes(5),
+            IsActive: true,
+            Revoked: false);
+
+        // Revoked grant denies
+        grantAuthority.NextGrant = validGrant with { Revoked = true };
+        Assert.False(await hostAuthority.VerifyServerExecutionAuthorityAsync(f.Module, Conversation, callId, ServerExecutionOperations.Cleanup, version));
+
+        // Inactive grant denies
+        grantAuthority.NextGrant = validGrant with { IsActive = false };
+        Assert.False(await hostAuthority.VerifyServerExecutionAuthorityAsync(f.Module, Conversation, callId, ServerExecutionOperations.Cleanup, version));
+
+        // Expired grant denies
+        grantAuthority.NextGrant = validGrant with { ExpiresAtUtc = now };
+        Assert.False(await hostAuthority.VerifyServerExecutionAuthorityAsync(f.Module, Conversation, callId, ServerExecutionOperations.Cleanup, version));
+
+        // Not-yet-issued grant denies
+        grantAuthority.NextGrant = validGrant with { IssuedAtUtc = now.AddSeconds(1) };
+        Assert.False(await hostAuthority.VerifyServerExecutionAuthorityAsync(f.Module, Conversation, callId, ServerExecutionOperations.Cleanup, version));
+
+        // Wrong module / conversation / call / operation / version deny
+        grantAuthority.NextGrant = validGrant with { Module = ChatModule.Learning };
+        Assert.False(await hostAuthority.VerifyServerExecutionAuthorityAsync(f.Module, Conversation, callId, ServerExecutionOperations.Cleanup, version));
+
+        grantAuthority.NextGrant = validGrant with { ConversationId = Guid.NewGuid() };
+        Assert.False(await hostAuthority.VerifyServerExecutionAuthorityAsync(f.Module, Conversation, callId, ServerExecutionOperations.Cleanup, version));
+
+        grantAuthority.NextGrant = validGrant with { CallId = Guid.NewGuid() };
+        Assert.False(await hostAuthority.VerifyServerExecutionAuthorityAsync(f.Module, Conversation, callId, ServerExecutionOperations.Cleanup, version));
+
+        grantAuthority.NextGrant = validGrant with { Operation = "End" };
+        Assert.False(await hostAuthority.VerifyServerExecutionAuthorityAsync(f.Module, Conversation, callId, ServerExecutionOperations.Cleanup, version));
+
+        grantAuthority.NextGrant = validGrant with { ExpectedCallVersion = version + 1 };
+        Assert.False(await hostAuthority.VerifyServerExecutionAuthorityAsync(f.Module, Conversation, callId, ServerExecutionOperations.Cleanup, version));
+
+        // Valid canonical grant succeeds via AuthorizeServerCleanupAsync once
+        grantAuthority.NextGrant = validGrant;
+        var adapter = new CommunicationAuthorizationAdapter(
+            new TestCurrentUser(f.A),
+            new TestProfileService(),
+            new TestMatchVerifier(),
+            accountsDb: null,
+            socialDbOptions: null,
+            groupsDbOptions: null,
+            clock: f.Chat.Time,
+            sessionReader: null,
+            httpContextAccessor: null,
+            callRepository: f.Repository,
+            callAuthority: f.Grants,
+            serverAuthority: hostAuthority);
+
+        Assert.True(await adapter.AuthorizeServerCleanupAsync(f.Module, Conversation, callId));
+    }
+
+    [Fact]
+    public async Task CommunicationAuthorizationAdapter_AuthorizeServerCleanupAsync_ConcurrentClaim_AllowsSingleClaimWithoutHoldingLockAcrossAsyncAuthority()
+    {
+        using var f = await CallDevelopmentFixture.CreateAsync(ChatModule.Social);
+        var callId = await f.ConnectingAsync();
+        await f.Calls.EndCallAsync(f.A, f.Module, callId);
+        f.Repository.Calls[callId] = f.Repository.Calls[callId] with { CleanupPending = true };
+        var version = f.Repository.Calls[callId].Version;
+        var now = f.Chat.Time.GetUtcNow();
+
+        var enteredAsyncCheck = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseAsyncCheck = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var grantAuthority = new MutableGrantAuthority
+        {
+            OnResolve = async ct =>
+            {
+                enteredAsyncCheck.TrySetResult();
+                await releaseAsyncCheck.Task.WaitAsync(ct);
+            },
+            NextGrant = new ServerExecutionGrant(
+                Guid.NewGuid(),
+                f.Module,
+                Conversation,
+                callId,
+                ServerExecutionOperations.Cleanup,
+                version,
+                "rtc-cleanup-worker-01",
+                now.AddMinutes(-1),
+                now.AddMinutes(5),
+                IsActive: true,
+                Revoked: false)
+        };
+
+        var adapter1 = new CommunicationAuthorizationAdapter(
+            new TestCurrentUser(f.A),
+            new TestProfileService(),
+            new TestMatchVerifier(),
+            accountsDb: null,
+            socialDbOptions: null,
+            groupsDbOptions: null,
+            clock: f.Chat.Time,
+            sessionReader: null,
+            httpContextAccessor: null,
+            callRepository: f.Repository,
+            callAuthority: f.Grants,
+            serverAuthority: new HostServerExecutionAuthority(grantAuthority, f.Chat.Time));
+
+        var adapter2 = new CommunicationAuthorizationAdapter(
+            new TestCurrentUser(f.A),
+            new TestProfileService(),
+            new TestMatchVerifier(),
+            accountsDb: null,
+            socialDbOptions: null,
+            groupsDbOptions: null,
+            clock: f.Chat.Time,
+            sessionReader: null,
+            httpContextAccessor: null,
+            callRepository: f.Repository,
+            callAuthority: f.Grants,
+            serverAuthority: new HostServerExecutionAuthority(grantAuthority, f.Chat.Time));
+
+        var task1 = adapter1.AuthorizeServerCleanupAsync(f.Module, Conversation, callId);
+        await enteredAsyncCheck.Task;
+
+        // Prove repository gate is NOT held during async authority verification
+        Assert.True(await f.Repository.Gate.WaitAsync(TimeSpan.FromSeconds(1)));
+        f.Repository.Gate.Release();
+
+        var task2 = adapter2.AuthorizeServerCleanupAsync(f.Module, Conversation, callId);
+        releaseAsyncCheck.SetResult();
+
+        var results = await Task.WhenAll(task1, task2);
+        Assert.Equal(1, results.Count(r => r));
+        Assert.Equal(1, results.Count(r => !r));
+    }
+
+    [Fact]
+    public async Task CommunicationAuthorizationAdapter_AuthorizeServerCleanupAsync_ConcurrentVersionChange_DeniesStaleRevisionClaim()
+    {
+        using var f = await CallDevelopmentFixture.CreateAsync(ChatModule.Social);
+        var callId = await f.ConnectingAsync();
+        await f.Calls.EndCallAsync(f.A, f.Module, callId);
+        f.Repository.Calls[callId] = f.Repository.Calls[callId] with { CleanupPending = true };
+        var version = f.Repository.Calls[callId].Version;
+        var now = f.Chat.Time.GetUtcNow();
+
+        var grantAuthority = new MutableGrantAuthority
+        {
+            OnResolve = async ct =>
+            {
+                await f.Repository.Gate.WaitAsync(ct);
+                try
+                {
+                    f.Repository.Calls[callId] = f.Repository.Calls[callId] with { Version = version + 1 };
+                }
+                finally
+                {
+                    f.Repository.Gate.Release();
+                }
+            },
+            NextGrant = new ServerExecutionGrant(
+                Guid.NewGuid(),
+                f.Module,
+                Conversation,
+                callId,
+                ServerExecutionOperations.Cleanup,
+                version,
+                "rtc-cleanup-worker-01",
+                now.AddMinutes(-1),
+                now.AddMinutes(5),
+                IsActive: true,
+                Revoked: false)
+        };
+
+        var adapter = new CommunicationAuthorizationAdapter(
+            new TestCurrentUser(f.A),
+            new TestProfileService(),
+            new TestMatchVerifier(),
+            accountsDb: null,
+            socialDbOptions: null,
+            groupsDbOptions: null,
+            clock: f.Chat.Time,
+            sessionReader: null,
+            httpContextAccessor: null,
+            callRepository: f.Repository,
+            callAuthority: f.Grants,
+            serverAuthority: new HostServerExecutionAuthority(grantAuthority, f.Chat.Time));
+
+        Assert.False(await adapter.AuthorizeServerCleanupAsync(f.Module, Conversation, callId));
+    }
+
+    [Fact]
+    public async Task CommunicationAuthorizationAdapter_ReleaseServerCleanupClaimAsync_AllowsLegitimateRecoveryWhenCleanupStillPending()
+    {
+        using var f = await CallDevelopmentFixture.CreateAsync(ChatModule.Social);
+        var callId = await f.ConnectingAsync();
+        await f.Calls.EndCallAsync(f.A, f.Module, callId);
+        f.Repository.Calls[callId] = f.Repository.Calls[callId] with { CleanupPending = true };
+        var version = f.Repository.Calls[callId].Version;
+        var now = f.Chat.Time.GetUtcNow();
+
+        var grantAuthority = new MutableGrantAuthority
+        {
+            NextGrant = new ServerExecutionGrant(
+                Guid.NewGuid(),
+                f.Module,
+                Conversation,
+                callId,
+                ServerExecutionOperations.Cleanup,
+                version,
+                "rtc-cleanup-worker-01",
+                now.AddMinutes(-1),
+                now.AddMinutes(5),
+                IsActive: true,
+                Revoked: false)
+        };
+
+        var adapter = new CommunicationAuthorizationAdapter(
+            new TestCurrentUser(f.A),
+            new TestProfileService(),
+            new TestMatchVerifier(),
+            accountsDb: null,
+            socialDbOptions: null,
+            groupsDbOptions: null,
+            clock: f.Chat.Time,
+            sessionReader: null,
+            httpContextAccessor: null,
+            callRepository: f.Repository,
+            callAuthority: f.Grants,
+            serverAuthority: new HostServerExecutionAuthority(grantAuthority, f.Chat.Time));
+
+        Assert.True(await adapter.AuthorizeServerCleanupAsync(f.Module, Conversation, callId));
+        Assert.False(await adapter.AuthorizeServerCleanupAsync(f.Module, Conversation, callId));
+
+        // Release claim after failed/cancelled downstream cleanup while CleanupPending remains true
+        Assert.True(await adapter.ReleaseServerCleanupClaimAsync(f.Module, Conversation, callId));
+        Assert.False(await adapter.ReleaseServerCleanupClaimAsync(f.Module, Conversation, callId));
+
+        // Subsequent recovery attempt succeeds once claim was released
+        Assert.True(await adapter.AuthorizeServerCleanupAsync(f.Module, Conversation, callId));
+
+        // Once cleanup completes (CleanupPending = false), release and reclaim are permanently denied
+        f.Repository.Calls[callId] = f.Repository.Calls[callId] with { CleanupPending = false };
+        Assert.False(await adapter.ReleaseServerCleanupClaimAsync(f.Module, Conversation, callId));
+        Assert.False(await adapter.AuthorizeServerCleanupAsync(f.Module, Conversation, callId));
+    }
+
+    [Fact]
+    public async Task CommunicationAuthorizationAdapter_AuthorizeServerCleanupAsync_ExpiredLease_AllowsRecovery()
+    {
+        using var f = await CallDevelopmentFixture.CreateAsync(ChatModule.Social);
+        var callId = await f.ConnectingAsync();
+        await f.Calls.EndCallAsync(f.A, f.Module, callId);
+        f.Repository.Calls[callId] = f.Repository.Calls[callId] with { CleanupPending = true };
+        var version = f.Repository.Calls[callId].Version;
+        var start = f.Chat.Time.Now;
+
+        var grantAuthority = new MutableGrantAuthority
+        {
+            NextGrant = new ServerExecutionGrant(
+                Guid.NewGuid(),
+                f.Module,
+                Conversation,
+                callId,
+                ServerExecutionOperations.Cleanup,
+                version,
+                "rtc-cleanup-worker-01",
+                start.AddMinutes(-1),
+                start.AddMinutes(10),
+                IsActive: true,
+                Revoked: false)
+        };
+
+        var adapter = new CommunicationAuthorizationAdapter(
+            new TestCurrentUser(f.A),
+            new TestProfileService(),
+            new TestMatchVerifier(),
+            accountsDb: null,
+            socialDbOptions: null,
+            groupsDbOptions: null,
+            clock: f.Chat.Time,
+            sessionReader: null,
+            httpContextAccessor: null,
+            callRepository: f.Repository,
+            callAuthority: f.Grants,
+            serverAuthority: new HostServerExecutionAuthority(grantAuthority, f.Chat.Time));
+
+        Assert.True(await adapter.AuthorizeServerCleanupAsync(f.Module, Conversation, callId));
+        Assert.False(await adapter.AuthorizeServerCleanupAsync(f.Module, Conversation, callId));
+
+        // Advancing beyond the 30s claim lease allows legitimate cleanup recovery
+        f.Chat.Time.Now = start.AddSeconds(31);
+        Assert.True(await adapter.AuthorizeServerCleanupAsync(f.Module, Conversation, callId));
+    }
+
+    [Fact]
+    public async Task CommunicationAuthorizationAdapter_ReleaseServerCleanupClaimAsync_UnauthorizedOrMismatched_Denies()
+    {
+        using var f = await CallDevelopmentFixture.CreateAsync(ChatModule.Social);
+        var callId = await f.ConnectingAsync();
+        await f.Calls.EndCallAsync(f.A, f.Module, callId);
+        f.Repository.Calls[callId] = f.Repository.Calls[callId] with { CleanupPending = true };
+
+        var serverAuth = new TestServerExecutionAuthority(isAuthorized: true);
+        var adapter = new CommunicationAuthorizationAdapter(
+            new TestCurrentUser(f.A),
+            new TestProfileService(),
+            new TestMatchVerifier(),
+            accountsDb: null,
+            socialDbOptions: null,
+            groupsDbOptions: null,
+            clock: f.Chat.Time,
+            sessionReader: null,
+            httpContextAccessor: null,
+            callRepository: f.Repository,
+            callAuthority: f.Grants,
+            serverAuthority: serverAuth);
+
+        Assert.True(await adapter.AuthorizeServerCleanupAsync(f.Module, Conversation, callId));
+
+        // Mismatched bindings cannot release claim
+        Assert.False(await adapter.ReleaseServerCleanupClaimAsync(ChatModule.Learning, Conversation, callId));
+        Assert.False(await adapter.ReleaseServerCleanupClaimAsync(f.Module, Guid.NewGuid(), callId));
+        Assert.False(await adapter.ReleaseServerCleanupClaimAsync(f.Module, Conversation, Guid.NewGuid()));
+
+        // Unauthorized server authority cannot release an active claim
+        serverAuth.IsAuthorized = false;
+        Assert.False(await adapter.ReleaseServerCleanupClaimAsync(f.Module, Conversation, callId));
+
+        // Claim remains active after failed unauthorized release
+        serverAuth.IsAuthorized = true;
+        Assert.False(await adapter.AuthorizeServerCleanupAsync(f.Module, Conversation, callId));
+    }
+
     #endregion
+
+    private sealed class MutableGrantAuthority : IServerExecutionGrantAuthority
+    {
+        public ServerExecutionGrant? NextGrant { get; set; }
+        public Func<CancellationToken, Task>? OnResolve { get; set; }
+
+        public async Task<ServerExecutionGrant?> ResolveGrantAsync(
+            ChatModule module,
+            Guid conversationId,
+            Guid callId,
+            string operation,
+            long? expectedCallVersion,
+            CancellationToken cancellationToken = default)
+        {
+            if (OnResolve is not null)
+            {
+                await OnResolve(cancellationToken);
+            }
+
+            return NextGrant;
+        }
+    }
 
     private sealed class TestServerExecutionAuthority(bool isAuthorized = true) : IServerExecutionAuthority
     {

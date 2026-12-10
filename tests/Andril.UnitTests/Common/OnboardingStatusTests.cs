@@ -194,8 +194,10 @@ public sealed class OnboardingStatusTests
     [InlineData("social", nameof(ModuleNavigationState.Active), "private_profile_missing", false, "create_private_profile")]
     [InlineData("social", nameof(ModuleNavigationState.Active), "social_display_name", false, "complete_module_setup")]
     [InlineData("social", nameof(ModuleNavigationState.Active), null, true, "onboarding_complete")]
-    [InlineData("learning", nameof(ModuleNavigationState.Active), "approved_profile_contract", false, "complete_module_setup")]
-    [InlineData("hobbies", nameof(ModuleNavigationState.Active), "approved_profile_contract", false, "complete_module_setup")]
+    [InlineData("learning", nameof(ModuleNavigationState.Active), "learning_setup_incomplete", false, "complete_module_setup")]
+    [InlineData("learning", nameof(ModuleNavigationState.Active), null, true, "onboarding_complete")]
+    [InlineData("hobbies", nameof(ModuleNavigationState.Active), "hobbies_display_name", false, "complete_module_setup")]
+    [InlineData("hobbies", nameof(ModuleNavigationState.Active), null, true, "onboarding_complete")]
     public async Task ControlledProgressUsesLifecycleAndScopedSetup(string module, string lifecycle,
         string? dependency, bool complete, string expectedStep)
     {
@@ -212,7 +214,7 @@ public sealed class OnboardingStatusTests
         Assert.Equal(module, result.SelectedModule);
         Assert.Equal(dependency, result.BlockingDependency);
         Assert.Equal(complete, result.OnboardingComplete);
-        Assert.False(result.ModuleHomeAuthorized);
+        Assert.Equal(complete && state == ModuleNavigationState.Active, result.ModuleHomeAuthorized);
         Assert.Equal(state == ModuleNavigationState.Active ? 1 : 0, evidence.ProfileReads);
     }
 

@@ -1,5 +1,9 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Andril.AI.ChatBox;
@@ -17,46 +21,127 @@ namespace Andril.API.Integrations.AI;
 /// <summary>
 /// Authoritative Social contextual recommendation generator (M5-112).
 /// Enforces strict Social module isolation, adult age verification (18+),
-/// profile ownership, canonical durable consent, relationship standing,
-/// minimal authorized context, and approved provider dispatch with late-result suppression.
+/// profile ownership, canonical durable consent admission/continuation/settlement,
+/// M1 provider dispatch boundary, M2 privacy acknowledgement binding,
+/// M6 input/output content moderation, and approved 500-text-element input bounds.
 /// </summary>
 public sealed class SocialContextualRecommendationGenerator : IAiContextualRecommendationGenerator
 {
+    internal const int MaxInputTextElements = AiPrototypeLimits.MaxUserTextElements;
+
     private readonly DbContextOptions<AccountsDbContext> _accountsOptions;
     private readonly DbContextOptions<SocialDbContext> _socialOptions;
     private readonly IAiResponseProvider _responseProvider;
     private readonly IAiConversationRepository? _conversationRepository;
-    private readonly IAiContextualConsentRepository? _consentRepository;
-    private readonly IAiProviderDispatchBoundary? _dispatchBoundary;
-    private readonly IAiSafetyReviewGateway? _safetyGateway;
+    private readonly IAiContextualConsentRepository _consentRepository;
+    private readonly IAiProviderDispatchBoundary _dispatchBoundary;
+    private readonly IAiSafetyReviewGateway _safetyGateway;
+    private readonly IAiPrivacyAcknowledgementRepository _acknowledgementRepository;
+    private readonly IAiPrivacyPolicyVersionSource? _policySource;
 
     public SocialContextualRecommendationGenerator(
         DbContextOptions<AccountsDbContext> accountsOptions,
         DbContextOptions<SocialDbContext> socialOptions,
         IAiResponseProvider responseProvider,
-        IAiConversationRepository? conversationRepository = null,
-        IAiContextualConsentRepository? consentRepository = null,
-        IAiProviderDispatchBoundary? dispatchBoundary = null,
-        IAiSafetyReviewGateway? safetyGateway = null)
+        IAiConversationRepository? conversationRepository,
+        IAiContextualConsentRepository consentRepository,
+        IAiProviderDispatchBoundary dispatchBoundary,
+        IAiSafetyReviewGateway safetyGateway,
+        IAiPrivacyAcknowledgementRepository acknowledgementRepository,
+        IAiPrivacyPolicyVersionSource? policySource = null)
     {
         _accountsOptions = accountsOptions ?? throw new ArgumentNullException(nameof(accountsOptions));
         _socialOptions = socialOptions ?? throw new ArgumentNullException(nameof(socialOptions));
         _responseProvider = responseProvider ?? throw new ArgumentNullException(nameof(responseProvider));
         _conversationRepository = conversationRepository;
-        _consentRepository = consentRepository;
-        _dispatchBoundary = dispatchBoundary;
-        _safetyGateway = safetyGateway;
+        _consentRepository = consentRepository ?? throw new ArgumentNullException(nameof(consentRepository));
+        _dispatchBoundary = dispatchBoundary ?? throw new ArgumentNullException(nameof(dispatchBoundary));
+        _safetyGateway = safetyGateway ?? throw new ArgumentNullException(nameof(safetyGateway));
+        _acknowledgementRepository = acknowledgementRepository ?? throw new ArgumentNullException(nameof(acknowledgementRepository));
+        _policySource = policySource;
     }
 
+    public SocialContextualRecommendationGenerator(
+        DbContextOptions<AccountsDbContext> accountsOptions,
+        DbContextOptions<SocialDbContext> socialOptions,
+        IAiResponseProvider responseProvider,
+        IAiContextualConsentRepository consentRepository,
+        IAiProviderDispatchBoundary dispatchBoundary,
+        IAiSafetyReviewGateway safetyGateway,
+        IAiPrivacyAcknowledgementRepository acknowledgementRepository,
+        IAiConversationRepository? conversationRepository = null,
+        IAiPrivacyPolicyVersionSource? policySource = null)
+        : this(
+            accountsOptions,
+            socialOptions,
+            responseProvider,
+            conversationRepository,
+            consentRepository,
+            dispatchBoundary,
+            safetyGateway,
+            acknowledgementRepository,
+            policySource)
+    {
+    }
+
+    /// <summary>
+    /// Canonical generation entry point bound to an already-admitted <see cref="AiConsentPendingReference"/>.
+    /// </summary>
     public async Task<string> GenerateRecommendationAsync(
+        AiModule module,
+        AiAuthorizedActor actor,
+        AiConsentPendingReference pendingConsent,
+        CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        ArgumentNullException.ThrowIfNull(pendingConsent);
+
+        ValidateRequiredBoundaries(module, actor, pendingConsent.Reference.Purpose);
+
+        if (!AiContextualConsentPolicy.ValidReference(pendingConsent.Reference) ||
+            pendingConsent.Reference.Operation.Actor != actor ||
+            pendingConsent.ConsentRevision == Guid.Empty ||
+            pendingConsent.AttemptId == Guid.Empty)
+        {
+            throw new UnauthorizedAccessException("Valid actor-bound canonical pending consent reference is required.");
+        }
+
+        if (_policySource is null)
+            throw new UnauthorizedAccessException("Contextual AI policy authority is unavailable.");
+
+        await using var accountsDb = new AccountsDbContext(_accountsOptions);
+        await using var socialDb = new SocialDbContext(_socialOptions);
+
+        await VerifyActorAndStandingAsync(accountsDb, socialDb, actor, cancellationToken);
+
+        var scopedConversationId = pendingConsent.Reference.Purpose.ScopeId == "current-conversation"
+            ? pendingConsent.Reference.Operation.ConversationId
+            : (Guid?)null;
+
+        return await ExecuteAdmittedRecommendationAsync(
+            accountsDb,
+            socialDb,
+            actor,
+            pendingConsent,
+            scopedConversationId,
+            cancellationToken);
+    }
+
+    /// <summary>
+    /// Purpose-only generation without an already-admitted canonical <see cref="AiConsentPendingReference"/> is denied.
+    /// </summary>
+    public Task<string> GenerateRecommendationAsync(
         AiModule module,
         AiAuthorizedActor actor,
         AiConsentPurpose purpose,
         CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        throw new UnauthorizedAccessException("Canonical pending contextual consent admission is required before recommendation generation.");
+    }
 
-        // 1. Strict Social module isolation
+    private static void ValidateRequiredBoundaries(AiModule module, AiAuthorizedActor actor, AiConsentPurpose purpose)
+    {
         if (module != AiModule.Social)
         {
             throw new UnauthorizedAccessException("Social contextual AI generator only permits AiModule.Social.");
@@ -71,15 +156,14 @@ public sealed class SocialContextualRecommendationGenerator : IAiContextualRecom
         {
             throw new ArgumentException("A valid consent purpose with ID, version, and scope are required.", nameof(purpose));
         }
+    }
 
-        // Canonical AI contextual consent repository authority is required (F01)
-        if (_consentRepository is null)
-        {
-            throw new UnauthorizedAccessException("Canonical AI contextual consent repository authority is required.");
-        }
-
-        // 2. Authoritative Account and Age Verification (18+)
-        await using var accountsDb = new AccountsDbContext(_accountsOptions);
+    private static async Task VerifyActorAndStandingAsync(
+        AccountsDbContext accountsDb,
+        SocialDbContext socialDb,
+        AiAuthorizedActor actor,
+        CancellationToken cancellationToken)
+    {
         var account = await accountsDb.Accounts.AsNoTracking()
             .SingleOrDefaultAsync(a => a.Id == actor.UserId, cancellationToken);
         if (account is null)
@@ -111,9 +195,6 @@ public sealed class SocialContextualRecommendationGenerator : IAiContextualRecom
             throw new UnauthorizedAccessException("Contextual Social AI is restricted to verified adults (18+).");
         }
 
-        // 3. Authoritative Social Profile, Safety Clearance, and Canonical Durable Consent
-        await using var socialDb = new SocialDbContext(_socialOptions);
-
         if (socialDb.Database.ProviderName?.Contains("Npgsql", StringComparison.OrdinalIgnoreCase) == true)
         {
             await socialDb.Database.OpenConnectionAsync(cancellationToken);
@@ -124,7 +205,6 @@ public sealed class SocialContextualRecommendationGenerator : IAiContextualRecom
                 """, cancellationToken);
         }
 
-        // Verify profile ownership in andril_identity.private_module_profiles
         var profileOwned = await socialDb.Database.SqlQuery<bool>($"""
             SELECT EXISTS (
                 SELECT 1 FROM andril_identity.private_module_profiles
@@ -136,67 +216,28 @@ public sealed class SocialContextualRecommendationGenerator : IAiContextualRecom
         {
             throw new UnauthorizedAccessException("Actor does not own the specified Social profile.");
         }
+    }
 
-        // Require explicit valid consent using canonical state, purpose version, and scope
-        var consent = await socialDb.Database.SqlQuery<ConsentRecordRow>($"""
-            SELECT operation_id AS "OperationId",
-                   conversation_id AS "ConversationId",
-                   revision AS "Revision",
-                   granted_at_utc AS "GrantedAtUtc",
-                   session_epoch AS "SessionEpoch",
-                   module_epoch AS "ModuleEpoch"
-            FROM andril_social_ai.consents
-            WHERE account_id = {actor.UserId}
-              AND profile_id = {actor.ModuleProfileId}
-              AND module = 'social'
-              AND purpose_id = {purpose.Id}
-              AND purpose_version = {purpose.Version}
-              AND scope_id = {purpose.ScopeId}
-              AND state = {(int)AiConsentState.GrantedUnused}
-            ORDER BY offered_at_utc DESC
-            LIMIT 1
-            """).FirstOrDefaultAsync(cancellationToken);
-
-        // Explicit valid consent requires canonical GrantedUnused (2) state
-        if (consent is null)
-        {
-            throw new UnauthorizedAccessException("Valid active contextual AI consent in canonical state is required.");
-        }
-
-        var now = DateTimeOffset.UtcNow;
-        if (consent.GrantedAtUtc is not { } grantedAt || now < grantedAt || now >= AiContextualConsentPolicy.UnusedExpiresAt(grantedAt))
-        {
-            throw new UnauthorizedAccessException("Consent grant has expired or is outside valid canonical window.");
-        }
-
-        // Atomic single-use admission: transition GrantedUnused (2) -> Started (3) with unique attempt_id and exact revision matching
-        var attemptId = Guid.NewGuid();
-        var startedRevision = Guid.NewGuid();
-
-        var rowsAdmitted = await socialDb.Database.ExecuteSqlInterpolatedAsync($"""
-            UPDATE andril_social_ai.consents
-            SET state = {(int)AiConsentState.Started},
-                started_at_utc = {now},
-                attempt_id = {attemptId},
-                revision = {startedRevision}
-            WHERE operation_id = {consent.OperationId}
-              AND state = {(int)AiConsentState.GrantedUnused}
-              AND revision = {consent.Revision}
-            """, cancellationToken);
-
-        if (rowsAdmitted != 1)
-        {
-            throw new UnauthorizedAccessException("Concurrent consent admission or revision mismatch.");
-        }
-
-        var opRef = new AiOperationReference(actor, consent.ConversationId, consent.OperationId);
-        var consentRef = new AiConsentReference(opRef, purpose, consent.SessionEpoch, consent.ModuleEpoch);
-        var pendingRef = new AiConsentPendingReference(consentRef, startedRevision, attemptId);
+    private async Task<string> ExecuteAdmittedRecommendationAsync(
+        AccountsDbContext accountsDb,
+        SocialDbContext socialDb,
+        AiAuthorizedActor actor,
+        AiConsentPendingReference pendingRef,
+        Guid? scopedConversationId,
+        CancellationToken cancellationToken)
+    {
+        var opRef = pendingRef.Reference.Operation;
+        var purpose = pendingRef.Reference.Purpose;
+        AiConsentLifecycle? initialLifecycle = null;
+        // Canonical durable execution claim; a losing/replayed caller must never fail the winning attempt.
+        var claim = await _consentRepository.ClaimExecutionAsync(pendingRef, cancellationToken);
+        if (claim.Outcome != AiConsentOutcome.ExecutionClaimed)
+            throw new UnauthorizedAccessException("Contextual AI execution claim was denied or requires reconciliation.");
 
         try
         {
-            // Initial continuation verification under canonical consent repository inside protected terminal-state handling (F01, F02)
-            var initialLifecycle = await _consentRepository.ReadLifecycleAsync(opRef, cancellationToken);
+            // Initial continuation verification must occur inside protected terminal-state handling (F02)
+            initialLifecycle = await _consentRepository!.ReadLifecycleAsync(opRef, cancellationToken);
             if (initialLifecycle is null)
             {
                 throw new UnauthorizedAccessException("Contextual AI consent lifecycle verification failed.");
@@ -208,97 +249,24 @@ public sealed class SocialContextualRecommendationGenerator : IAiContextualRecom
                 throw new UnauthorizedAccessException("Contextual AI consent continuation could not be verified.");
             }
 
-            var safetyDecision = await socialDb.Database.SqlQuery<string>($"""
-                SELECT decision AS "Value" FROM andril_social.social_safety_decision({actor.ModuleProfileId}, {actor.ModuleProfileId})
-                """).SingleOrDefaultAsync(cancellationToken);
+            await VerifySelfSafetyDecisionAsync(socialDb, actor.ModuleProfileId, "Social safety standing check denied contextual generation or missing safety evidence.", cancellationToken);
 
-            if (string.IsNullOrWhiteSpace(safetyDecision) || !string.Equals(safetyDecision, "allowed", StringComparison.OrdinalIgnoreCase))
-            {
-                throw new UnauthorizedAccessException("Social safety standing check denied contextual generation or missing safety evidence.");
-            }
-
-            // 4. Authorized Conversation Evidence (if scoped to conversation)
+            // Minimal bounded conversation context when purpose is conversation-scoped
             string? contextSummary = null;
             Guid? partnerProfileId = null;
-            Guid? conversationId = null;
+            Guid? conversationId = scopedConversationId;
 
             if (purpose.ScopeId == "current-conversation")
             {
-                if (_conversationRepository is null)
+                if (_conversationRepository is null || conversationId is null || conversationId.Value == Guid.Empty)
                 {
-                    throw new UnauthorizedAccessException("Conversation repository authority required for conversation-scoped contextual generation.");
+                    throw new UnauthorizedAccessException("Conversation repository authority and conversation identifier are required.");
                 }
 
-                var conversations = await _conversationRepository.ListAsync(actor, limit: 1, cancellationToken);
-                if (conversations is null || conversations.Count == 0 || conversations[0].ConversationId == Guid.Empty)
-                {
-                    throw new UnauthorizedAccessException("No authorized active conversation found for contextual generation.");
-                }
-
-                var recentConversation = conversations[0];
-                conversationId = recentConversation.ConversationId;
-
-                // Reject missing or unmatched relationship evidence before retrieving conversation messages
-                var match = await socialDb.Database.SqlQuery<MatchPairRow>($"""
-                    SELECT first_profile_id AS "FirstProfileId", second_profile_id AS "SecondProfileId"
-                    FROM andril_social.social_matches
-                    WHERE id = {conversationId.Value} AND state = 1 AND revoked_at_utc IS NULL
-                      AND (first_profile_id = {actor.ModuleProfileId} OR second_profile_id = {actor.ModuleProfileId})
-                    """).FirstOrDefaultAsync(cancellationToken);
-
-                if (match is null)
-                {
-                    throw new UnauthorizedAccessException("Missing or unmatched relationship evidence for conversation context.");
-                }
-
-                var resolvedPartnerId = match.FirstProfileId == actor.ModuleProfileId
-                    ? match.SecondProfileId
-                    : match.FirstProfileId;
-
-                if (resolvedPartnerId == Guid.Empty || resolvedPartnerId == actor.ModuleProfileId)
-                {
-                    throw new UnauthorizedAccessException("Invalid conversation participant relationship.");
-                }
-
-                partnerProfileId = resolvedPartnerId;
-
-                // Verify no active bidirectional block between participants
-                var isBlocked = await socialDb.Database.SqlQuery<bool>($"""
-                    SELECT EXISTS (
-                        SELECT 1 FROM andril_social.social_profile_blocks
-                        WHERE (blocker_profile_id = {actor.ModuleProfileId} AND blocked_profile_id = {resolvedPartnerId})
-                           OR (blocker_profile_id = {resolvedPartnerId} AND blocked_profile_id = {actor.ModuleProfileId})
-                    ) AS "Value"
-                    """).SingleAsync(cancellationToken);
-
-                if (isBlocked)
-                {
-                    throw new UnauthorizedAccessException("Conversation participants have an active block relationship.");
-                }
-
-                // Verify partner reciprocal safety decision
-                var partnerSafety = await socialDb.Database.SqlQuery<string>($"""
-                    SELECT decision AS "Value"
-                    FROM andril_social.social_safety_decision({actor.ModuleProfileId}, {resolvedPartnerId})
-                    """).SingleOrDefaultAsync(cancellationToken);
-
-                if (string.IsNullOrWhiteSpace(partnerSafety) || !string.Equals(partnerSafety, "allowed", StringComparison.OrdinalIgnoreCase))
-                {
-                    throw new UnauthorizedAccessException("Relationship safety clearance failed for the selected conversation context.");
-                }
-
-                var partnerReciprocalSafety = await socialDb.Database.SqlQuery<string>($"""
-                    SELECT decision AS "Value"
-                    FROM andril_social.social_safety_decision({resolvedPartnerId}, {actor.ModuleProfileId})
-                    """).SingleOrDefaultAsync(cancellationToken);
-
-                if (string.IsNullOrWhiteSpace(partnerReciprocalSafety) || !string.Equals(partnerReciprocalSafety, "allowed", StringComparison.OrdinalIgnoreCase))
-                {
-                    throw new UnauthorizedAccessException("Reciprocal relationship safety clearance failed for the selected conversation context.");
-                }
+                partnerProfileId = await VerifyConversationStandingAsync(socialDb, actor.ModuleProfileId, conversationId.Value, expectedPartnerId: null, cancellationToken);
 
                 var recentMessages = await _conversationRepository.ReadRecentMessagesAsync(actor, conversationId.Value, limit: 3, cancellationToken);
-                if (recentMessages is not null && recentMessages.Count > 0)
+                if (recentMessages is { Count: > 0 })
                 {
                     var summaries = new List<string>();
                     foreach (var msg in recentMessages)
@@ -308,98 +276,77 @@ public sealed class SocialContextualRecommendationGenerator : IAiContextualRecom
                             summaries.Add($"[{msg.Role}]: {msg.Text}");
                         }
                     }
+
                     if (summaries.Count > 0)
                     {
-                        contextSummary = string.Join(" | ", summaries);
+                        contextSummary = BoundTextElements(string.Join(" | ", summaries), MaxInputTextElements);
                     }
                 }
             }
 
             cancellationToken.ThrowIfCancellationRequested();
 
-            // 5. Approved Provider Dispatch Boundary & Content Moderation (F03)
-            var promptText = contextSummary is not null
-                ? $"Contextual recommendation for purpose '{purpose.Id}' (version {purpose.Version}, scope '{purpose.ScopeId}') with authorized context: {contextSummary}"
-                : $"Contextual recommendation for purpose '{purpose.Id}' (version {purpose.Version}, scope '{purpose.ScopeId}')";
+            var promptText = BuildBoundedPrompt(purpose, contextSummary);
             var prompt = new AiProviderPrompt(AiModule.Social, promptText);
+            var messageSubjectId = conversationId ?? Guid.Empty;
 
-            // M6 Input Content Moderation
-            if (_safetyGateway is not null)
+            // M6 Input Content Moderation (F03)
+            await AssessContentSafetyAsync(
+                opRef,
+                pendingRef.AttemptId,
+                pendingRef.ConsentRevision,
+                messageSubjectId,
+                AiSafetyStage.UserInput,
+                purpose.Id,
+                promptText,
+                "Input prompt was withheld by M6 content moderation safety assessment.",
+                cancellationToken);
+
+            // M2 Acknowledgement Binding + M1 Provider Execution Dispatch Boundary (F03)
+            await RequireCurrentPendingAsync(pendingRef, cancellationToken);
+            var acknowledgement = await ResolveAcknowledgementAsync(actor, cancellationToken);
+            AiProviderResponse? generatedResponse = null;
+            var dispatchBinding = new AiProviderDispatchBinding(actor, opRef.OperationId, acknowledgement.Revision);
+            var receipt = await _dispatchBoundary!.DispatchContextualAsync(dispatchBinding, pendingRef, async ct =>
             {
-                var inputSubject = new AiSafetySubject(
-                    new AiGenerationAttemptReference(opRef, attemptId),
-                    conversationId ?? Guid.Empty,
-                    startedRevision,
-                    AiSafetyStage.UserInput,
-                    purpose.Id);
-                var inputDigest = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(promptText)));
-                var inputAssessment = await _safetyGateway.AssessAsync(new AiSafetyAssessmentRequest(inputSubject, promptText, inputDigest), cancellationToken);
-                if (inputAssessment is null || inputAssessment.Outcome != AiSafetyOutcome.ClearedForFurtherChecks)
-                {
-                    throw new UnauthorizedAccessException("Input prompt was withheld by M6 content moderation safety assessment.");
-                }
+                await RequireCurrentPendingAsync(pendingRef, ct);
+                if (await ResolveAcknowledgementAsync(actor, ct) != acknowledgement)
+                    throw new UnauthorizedAccessException("AI acknowledgement changed before dispatch.");
+                generatedResponse = await _responseProvider.GenerateAsync(prompt, ct);
+            }, cancellationToken);
+
+            if (receipt.Outcome != AiProviderDispatchOutcome.Sent || generatedResponse is null || string.IsNullOrWhiteSpace(generatedResponse.Text))
+            {
+                throw new InvalidOperationException("M1 provider dispatch boundary failed, was unavailable, or returned empty content.");
             }
 
-            // M1 Execution Dispatch Boundary
-            AiProviderResponse response;
-            if (_dispatchBoundary is not null)
-            {
-                AiProviderResponse? generatedResponse = null;
-                var dispatchBinding = new AiProviderDispatchBinding(actor, consent.OperationId, new AiAcknowledgementRevision(consent.OperationId, 1L));
-                var receipt = await _dispatchBoundary.DispatchAsync(dispatchBinding, async ct =>
-                {
-                    generatedResponse = await _responseProvider.GenerateAsync(prompt, ct);
-                }, cancellationToken);
-
-                if (receipt.Outcome != AiProviderDispatchOutcome.Sent || generatedResponse is null || string.IsNullOrWhiteSpace(generatedResponse.Text))
-                {
-                    throw new InvalidOperationException("M1 provider dispatch boundary failed, was unavailable, or returned empty content.");
-                }
-                response = generatedResponse;
-            }
-            else
-            {
-                response = await _responseProvider.GenerateAsync(prompt, cancellationToken);
-            }
             cancellationToken.ThrowIfCancellationRequested();
 
-            if (string.IsNullOrWhiteSpace(response.Text))
-            {
-                throw new InvalidOperationException("AI response provider returned empty content.");
-            }
+            // M6 Output Content Moderation (F03)
+            await AssessContentSafetyAsync(
+                opRef,
+                pendingRef.AttemptId,
+                pendingRef.ConsentRevision,
+                messageSubjectId,
+                AiSafetyStage.AssistantOutput,
+                purpose.Id,
+                generatedResponse.Text,
+                "Generated recommendation was withheld by M6 content moderation safety assessment.",
+                cancellationToken);
 
-            // M6 Output Content Moderation
-            if (_safetyGateway is not null)
-            {
-                var outputSubject = new AiSafetySubject(
-                    new AiGenerationAttemptReference(opRef, attemptId),
-                    conversationId ?? Guid.Empty,
-                    startedRevision,
-                    AiSafetyStage.AssistantOutput,
-                    purpose.Id);
-                var outputDigest = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(response.Text)));
-                var outputAssessment = await _safetyGateway.AssessAsync(new AiSafetyAssessmentRequest(outputSubject, response.Text, outputDigest), cancellationToken);
-                if (outputAssessment is null || outputAssessment.Outcome != AiSafetyOutcome.ClearedForFurtherChecks)
-                {
-                    throw new UnauthorizedAccessException("Generated recommendation was withheld by M6 content moderation safety assessment.");
-                }
-            }
-
-            // 6. Post-Generation Revalidation and Late-Result Suppression (F01, F02)
-            // Revalidate durable consent was not withdrawn, revoked, or invalidated during generation
-            var lifecycle = await _consentRepository.ReadLifecycleAsync(opRef, cancellationToken);
-            if (lifecycle is null)
+            // Post-Generation Revalidation and Late-Result Suppression (F01, F02)
+            var postLifecycle = await _consentRepository.ReadLifecycleAsync(opRef, cancellationToken);
+            if (postLifecycle is null)
             {
                 throw new UnauthorizedAccessException("Contextual AI consent lifecycle verification failed; result withheld.");
             }
 
-            var checkResult = await _consentRepository.CheckPendingAsync(pendingRef, lifecycle, cancellationToken);
+            var checkResult = await _consentRepository.CheckPendingAsync(pendingRef, postLifecycle, cancellationToken);
             if (checkResult.Outcome != AiConsentOutcome.ContinuationVerified)
             {
                 throw new UnauthorizedAccessException("Contextual AI consent was revoked or invalidated during generation; result withheld.");
             }
 
-            // Revalidate account standing post-generation
             var postOwnerState = await accountsDb.Database.SqlQuery<string>($"""
                 SELECT state AS "Value"
                 FROM andril_identity.account_owner_states
@@ -411,125 +358,227 @@ public sealed class SocialContextualRecommendationGenerator : IAiContextualRecom
                 throw new UnauthorizedAccessException("Account standing changed during generation; result withheld.");
             }
 
-            // Revalidate relationship standing, blocks, and reciprocal safety if conversation scoped
             if (conversationId is not null && partnerProfileId is not null)
             {
-                var matchStillActive = await socialDb.Database.SqlQuery<bool>($"""
-                    SELECT EXISTS (
-                        SELECT 1 FROM andril_social.social_matches
-                        WHERE id = {conversationId.Value} AND state = 1 AND revoked_at_utc IS NULL
-                          AND (first_profile_id = {actor.ModuleProfileId} OR second_profile_id = {actor.ModuleProfileId})
-                    ) AS "Value"
-                    """).SingleAsync(cancellationToken);
-
-                if (!matchStillActive)
-                {
-                    throw new UnauthorizedAccessException("Conversation relationship was terminated during generation; result withheld.");
-                }
-
-                var isBlockedPost = await socialDb.Database.SqlQuery<bool>($"""
-                    SELECT EXISTS (
-                        SELECT 1 FROM andril_social.social_profile_blocks
-                        WHERE (blocker_profile_id = {actor.ModuleProfileId} AND blocked_profile_id = {partnerProfileId.Value})
-                           OR (blocker_profile_id = {partnerProfileId.Value} AND blocked_profile_id = {actor.ModuleProfileId})
-                    ) AS "Value"
-                    """).SingleAsync(cancellationToken);
-
-                if (isBlockedPost)
-                {
-                    throw new UnauthorizedAccessException("Conversation participants entered an active block relationship during generation; result withheld.");
-                }
-
-                var postPartnerSafety = await socialDb.Database.SqlQuery<string>($"""
-                    SELECT decision AS "Value"
-                    FROM andril_social.social_safety_decision({actor.ModuleProfileId}, {partnerProfileId.Value})
-                    """).SingleOrDefaultAsync(cancellationToken);
-
-                if (string.IsNullOrWhiteSpace(postPartnerSafety) || !string.Equals(postPartnerSafety, "allowed", StringComparison.OrdinalIgnoreCase))
-                {
-                    throw new UnauthorizedAccessException("Relationship safety standing changed during generation; result withheld.");
-                }
-
-                var postPartnerReciprocalSafety = await socialDb.Database.SqlQuery<string>($"""
-                    SELECT decision AS "Value"
-                    FROM andril_social.social_safety_decision({partnerProfileId.Value}, {actor.ModuleProfileId})
-                    """).SingleOrDefaultAsync(cancellationToken);
-
-                if (string.IsNullOrWhiteSpace(postPartnerReciprocalSafety) || !string.Equals(postPartnerReciprocalSafety, "allowed", StringComparison.OrdinalIgnoreCase))
-                {
-                    throw new UnauthorizedAccessException("Reciprocal relationship safety standing changed during generation; result withheld.");
-                }
+                await VerifyConversationStandingAsync(socialDb, actor.ModuleProfileId, conversationId.Value, partnerProfileId.Value, cancellationToken);
             }
 
-            // Genuine safety moderation: revalidate self safety clearance post-generation
-            var postSafetyDecision = await socialDb.Database.SqlQuery<string>($"""
-                SELECT decision AS "Value" FROM andril_social.social_safety_decision({actor.ModuleProfileId}, {actor.ModuleProfileId})
-                """).SingleOrDefaultAsync(cancellationToken);
+            await VerifySelfSafetyDecisionAsync(socialDb, actor.ModuleProfileId, "Generated response withheld by safety moderation policy.", cancellationToken);
 
-            if (string.IsNullOrWhiteSpace(postSafetyDecision) || !string.Equals(postSafetyDecision, "allowed", StringComparison.OrdinalIgnoreCase))
-            {
-                throw new UnauthorizedAccessException("Generated response withheld by safety moderation policy.");
-            }
-
-            // Task 65: Transition consent from Started (3) to Completed (7) upon successful generation
-            // Strictly require successful atomic completion evidence (rows == 1) before result delivery
-            var completedRevision = Guid.NewGuid();
-            var completedRows = await socialDb.Database.ExecuteSqlInterpolatedAsync($"""
-                UPDATE andril_social_ai.consents
-                SET state = {(int)AiConsentState.Completed},
-                    revision = {completedRevision}
-                WHERE operation_id = {consent.OperationId}
-                  AND state = {(int)AiConsentState.Started}
-                  AND attempt_id = {attemptId}
-                  AND revision = {startedRevision}
-                """, cancellationToken);
-
-            if (completedRows != 1)
+            // Canonical attempt completion (F01, F02)
+            if (await ResolveAcknowledgementAsync(actor, cancellationToken) != acknowledgement)
+                throw new UnauthorizedAccessException("AI acknowledgement changed; result withheld.");
+            var resultDigest = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(generatedResponse.Text)));
+            var completedResult = await _consentRepository.CompleteResultAsync(pendingRef, resultDigest, cancellationToken);
+            if (completedResult.Outcome != AiConsentOutcome.Completed)
             {
                 throw new UnauthorizedAccessException("Consent completion could not be committed atomically; result withheld.");
             }
 
-            return response.Text;
+            var disclosure = await _consentRepository.CheckCompletedResultAsync(pendingRef, resultDigest, cancellationToken);
+            if (disclosure.Outcome != AiConsentOutcome.DisclosureVerified ||
+                await ResolveAcknowledgementAsync(actor, cancellationToken) != acknowledgement)
+                throw new UnauthorizedAccessException("Contextual AI disclosure was denied; result withheld.");
+            cancellationToken.ThrowIfCancellationRequested();
+            return generatedResponse.Text;
         }
         catch
         {
-            // Task 67: On provider exception, cancellation, withdrawal or validation failure,
-            // transition consent from Started (3) to Failed (8) if still in Started state
-            try
-            {
-                var failedRevision = Guid.NewGuid();
-                await socialDb.Database.ExecuteSqlInterpolatedAsync($"""
-                    UPDATE andril_social_ai.consents
-                    SET state = {(int)AiConsentState.Failed},
-                        revision = {failedRevision}
-                    WHERE operation_id = {consent.OperationId}
-                      AND state = {(int)AiConsentState.Started}
-                      AND attempt_id = {attemptId}
-                      AND revision = {startedRevision}
-                    """, CancellationToken.None);
-            }
-            catch
-            {
-                // Preserve original exception
-            }
-
+            await TryFailConsentAttemptAsync(opRef, pendingRef, initialLifecycle);
             throw;
         }
+    }
+
+    private async Task RequireCurrentPendingAsync(AiConsentPendingReference pending, CancellationToken token)
+    {
+        var lifecycle = await _consentRepository.ReadLifecycleAsync(pending.Reference.Operation, token);
+        if (lifecycle is null) throw new UnauthorizedAccessException("Contextual consent unavailable before dispatch.");
+        var result = await _consentRepository.CheckPendingAsync(pending, lifecycle, token);
+        token.ThrowIfCancellationRequested();
+        if (result.Outcome != AiConsentOutcome.ContinuationVerified ||
+            !AiContextualConsentPolicy.CanContinue(result.Snapshot, pending.Reference, result.Lifecycle,
+                pending.AttemptId, pending.ConsentRevision))
+            throw new UnauthorizedAccessException("Contextual consent revoked before dispatch.");
+    }
+
+    private async Task<AiAcknowledgementState> ResolveAcknowledgementAsync(
+        AiAuthorizedActor actor,
+        CancellationToken cancellationToken)
+    {
+        var version = _policySource is null ? null : await _policySource.ReadCurrentVersionAsync(actor, cancellationToken);
+        var ackResult = await _acknowledgementRepository.ReadAsync(actor, cancellationToken);
+        if (ackResult.Outcome != AiAcknowledgementOutcome.Available ||
+            ackResult.State is not { Acknowledged: true } state ||
+            string.IsNullOrWhiteSpace(version) || state.PolicyVersion != version ||
+            state.Revision.Generation == Guid.Empty ||
+            state.Revision.Version <= 0)
+        {
+            throw new UnauthorizedAccessException("Verified M2 privacy acknowledgement evidence is required before AI provider dispatch.");
+        }
+
+        return state;
+    }
+
+    private async Task AssessContentSafetyAsync(
+        AiOperationReference opRef,
+        Guid attemptId,
+        Guid revision,
+        Guid messageSubjectId,
+        AiSafetyStage stage,
+        string requestFingerprint,
+        string text,
+        string denialMessage,
+        CancellationToken cancellationToken)
+    {
+        var subject = new AiSafetySubject(
+            new AiGenerationAttemptReference(opRef, attemptId),
+            messageSubjectId,
+            revision,
+            stage,
+            requestFingerprint);
+        var digest = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new { Subject = subject, Text = text }))));
+        var assessment = await _safetyGateway!.AssessAsync(new AiSafetyAssessmentRequest(subject, text, digest), cancellationToken);
+        if (assessment is null ||
+            assessment.Subject != subject ||
+            assessment.ContentDigest != digest ||
+            assessment.AssessmentId == Guid.Empty ||
+            assessment.Outcome != AiSafetyOutcome.ClearedForFurtherChecks)
+        {
+            throw new UnauthorizedAccessException(denialMessage);
+        }
+    }
+
+    private static async Task<Guid> VerifyConversationStandingAsync(
+        SocialDbContext socialDb,
+        Guid actorProfileId,
+        Guid conversationId,
+        Guid? expectedPartnerId,
+        CancellationToken cancellationToken)
+    {
+        var match = await socialDb.Database.SqlQuery<MatchPairRow>($"""
+            SELECT first_profile_id AS "FirstProfileId", second_profile_id AS "SecondProfileId"
+            FROM andril_social.social_matches
+            WHERE id = {conversationId} AND state = 'active' AND revoked_at_utc IS NULL
+              AND (first_profile_id = {actorProfileId} OR second_profile_id = {actorProfileId})
+            """).FirstOrDefaultAsync(cancellationToken);
+
+        if (match is null)
+        {
+            throw new UnauthorizedAccessException("Missing or unmatched relationship evidence for conversation context.");
+        }
+
+        var partnerId = match.FirstProfileId == actorProfileId
+            ? match.SecondProfileId
+            : match.FirstProfileId;
+
+        if (partnerId == Guid.Empty || partnerId == actorProfileId ||
+            (expectedPartnerId is not null && partnerId != expectedPartnerId.Value))
+        {
+            throw new UnauthorizedAccessException("Invalid conversation participant relationship.");
+        }
+
+        var isBlocked = await socialDb.Database.SqlQuery<bool>($"""
+            SELECT EXISTS (
+                SELECT 1 FROM andril_social.social_profile_blocks
+                WHERE (blocker_profile_id = {actorProfileId} AND blocked_profile_id = {partnerId})
+                   OR (blocker_profile_id = {partnerId} AND blocked_profile_id = {actorProfileId})
+            ) AS "Value"
+            """).SingleAsync(cancellationToken);
+
+        if (isBlocked)
+        {
+            throw new UnauthorizedAccessException("Conversation participants have an active block relationship.");
+        }
+
+        var partnerSafety = await socialDb.Database.SqlQuery<string>($"""
+            SELECT decision AS "Value"
+            FROM andril_social.social_safety_decision({actorProfileId}, {partnerId})
+            """).SingleOrDefaultAsync(cancellationToken);
+
+        if (string.IsNullOrWhiteSpace(partnerSafety) || !string.Equals(partnerSafety, "allowed", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new UnauthorizedAccessException("Relationship safety clearance failed for the selected conversation context.");
+        }
+
+        var reciprocalSafety = await socialDb.Database.SqlQuery<string>($"""
+            SELECT decision AS "Value"
+            FROM andril_social.social_safety_decision({partnerId}, {actorProfileId})
+            """).SingleOrDefaultAsync(cancellationToken);
+
+        if (string.IsNullOrWhiteSpace(reciprocalSafety) || !string.Equals(reciprocalSafety, "allowed", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new UnauthorizedAccessException("Reciprocal relationship safety clearance failed for the selected conversation context.");
+        }
+
+        return partnerId;
+    }
+
+    private static async Task VerifySelfSafetyDecisionAsync(
+        SocialDbContext socialDb,
+        Guid profileId,
+        string denialMessage,
+        CancellationToken cancellationToken)
+    {
+        var decision = await socialDb.Database.SqlQuery<string>($"""
+            SELECT decision AS "Value" FROM andril_social.social_safety_decision({profileId}, {profileId})
+            """).SingleOrDefaultAsync(cancellationToken);
+
+        if (string.IsNullOrWhiteSpace(decision) || !string.Equals(decision, "allowed", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new UnauthorizedAccessException(denialMessage);
+        }
+    }
+
+    private async Task TryFailConsentAttemptAsync(
+        AiOperationReference opRef,
+        AiConsentPendingReference pendingRef,
+        AiConsentLifecycle? initialLifecycle)
+    {
+        try
+        {
+            var lifecycle = await _consentRepository!.ReadLifecycleAsync(opRef, CancellationToken.None) ?? initialLifecycle;
+            if (lifecycle is null)
+            {
+                return;
+            }
+
+            await _consentRepository.FailAttemptAsync(pendingRef, lifecycle, CancellationToken.None);
+        }
+        catch
+        {
+            // Preserve original exception while FailAttemptAsync preserves Revoked/terminal state
+        }
+    }
+
+    internal static string BuildBoundedPrompt(AiConsentPurpose purpose, string? contextSummary)
+    {
+        ArgumentNullException.ThrowIfNull(purpose);
+        var basePrompt = $"Contextual recommendation for purpose '{purpose.Id}' (version {purpose.Version}, scope '{purpose.ScopeId}')";
+        if (string.IsNullOrEmpty(contextSummary))
+        {
+            return BoundTextElements(basePrompt, MaxInputTextElements);
+        }
+
+        var combined = $"{basePrompt} with authorized context: {contextSummary}";
+        return BoundTextElements(combined, MaxInputTextElements);
+    }
+
+    internal static string BoundTextElements(string value, int maxTextElements)
+    {
+        if (string.IsNullOrEmpty(value) || maxTextElements <= 0)
+        {
+            return string.Empty;
+        }
+
+        var textInfo = new StringInfo(value);
+        return textInfo.LengthInTextElements <= maxTextElements
+            ? value
+            : textInfo.SubstringByTextElements(0, maxTextElements);
     }
 
     private sealed class MatchPairRow
     {
         public Guid FirstProfileId { get; init; }
         public Guid SecondProfileId { get; init; }
-    }
-
-    private sealed class ConsentRecordRow
-    {
-        public Guid OperationId { get; init; }
-        public Guid ConversationId { get; init; }
-        public Guid Revision { get; init; }
-        public DateTimeOffset? GrantedAtUtc { get; init; }
-        public Guid SessionEpoch { get; init; }
-        public Guid ModuleEpoch { get; init; }
     }
 }

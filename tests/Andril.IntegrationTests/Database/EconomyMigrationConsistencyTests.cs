@@ -51,9 +51,9 @@ public sealed class EconomyMigrationConsistencyTests
     {
         using var db = new EconomyDbContextFactory().CreateDbContext([]);
         var assembly = db.GetService<IMigrationsAssembly>();
-        Assert.Equal(new[] { "20261126160000_InitialEconomy", "20261129010000_Phase04FinancialJournals" }, assembly.Migrations.Keys);
+        Assert.Equal(new[] { "20261126160000_InitialEconomy", "20261129010000_Phase04FinancialJournals", "20261202010300_HardenEconomyAndPremiumSecurity", "20261209060000_GiftDeliveryOutbox" }, assembly.Migrations.Keys);
         Assert.False(db.Database.HasPendingModelChanges());
-        var migration = assembly.CreateMigration(assembly.Migrations["20261129010000_Phase04FinancialJournals"],
+        var migration = assembly.CreateMigration(assembly.Migrations["20261202010300_HardenEconomyAndPremiumSecurity"],
             db.Database.ProviderName!);
         var target = db.GetService<IModelRuntimeInitializer>().Initialize(
             migration.TargetModel, designTime: true);

@@ -2,7 +2,10 @@ name: ANDRIL Member-02 QA
 
 on:
   push:
-    branches: [Member-2]
+    branches: [Develop, Member-2]
+  pull_request:
+    branches: [Develop]
+    types: [opened, synchronize, reopened]
   workflow_dispatch:
 
 permissions:
@@ -14,7 +17,9 @@ defaults:
 
 jobs:
   offline:
-    if: github.ref == 'refs/heads/Member-2'
+    if: >-
+      ((github.event_name == 'workflow_dispatch' || github.event_name == 'push') && (github.ref == 'refs/heads/Develop' || github.ref == 'refs/heads/Member-2')) ||
+      (github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'Develop' && github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON('["Member-1","Member-2","Member-4","Member-4-ci-qa-eligibility","Member-5","m5/c02-contextual-evidence-fail-closed","m5/c02-first-consent-reference","m5/c02-restricted-consent-deployment","m5/c02-lifecycle-recovery","m5/c02-interrupted-acquisition","m5/c02-dispatch-authorization-fence","m5/c02-attempt-metadata","m5/c02-canonical-attempt-withdrawal","m5/c02-session-event-invalidation","m5/c02-withdrawal-contract","m5/c02-attempt-revalidation","m5/c02-mock-late-response","m5/batch01-map-qa-inventory-count","codex/m6-admin-owned-session-revocation","codex/team-runtime-acceptance-tooling","codex/andril-m2-admin-closure","Member-5-moderation-queue","m5/moderation-queue-access-20261210","m5/owner-preference-readback","m5/social-mock-rollback-correction"]'), github.event.pull_request.head.ref))
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     env:
@@ -22,11 +27,19 @@ jobs:
     outputs:
       details: ${{ steps.details.outputs.details }}
     steps:
-      - name: Verify exact Member-2 ref
-        run: if ($env:GITHUB_REF -cne 'refs/heads/Member-2') { throw 'Unauthorized ref.' }
+      - name: Verify authorized event ref
+        run: |
+          if ($env:GITHUB_EVENT_NAME -ceq 'push' -and $env:GITHUB_REF -cnotin @('refs/heads/Develop', 'refs/heads/Member-1', 'refs/heads/Member-2')) { throw 'Unauthorized push ref.' }
+          if ($env:GITHUB_EVENT_NAME -ceq 'pull_request' -and $env:GITHUB_REF -cnotmatch '^refs/pull/[1-9][0-9]*/merge$') { throw 'Unauthorized pull request ref.' }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: actions/cache@v4
+        with:
+          path: ~/.nuget/packages
+          key: nuget-m2-offline-${{ runner.os }}-${{ hashFiles('**/*.csproj') }}
+          restore-keys: |
+            nuget-m2-offline-${{ runner.os }}-
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           global-json-file: global.json
@@ -34,6 +47,19 @@ jobs:
         run: ./scripts/ci/member-02-qa.ps1 Restore
       - name: Release solution build and analyzers
         run: ./scripts/ci/member-02-qa.ps1 Build
+      - name: Verify compiled migration inventory and hosted gate
+        run: |
+          $project = 'tools/Andril.DatabaseMigrator'
+          $inventory = & dotnet run --project $project --configuration Release --no-launch-profile -- --verify-offline
+          $code = $LASTEXITCODE
+          $inventory | Write-Host
+          if ($code -ne 0) { throw 'Offline migration verification failed.' }
+          $summary = @($inventory | Where-Object { $_ -match '^Tracks: 20; migration IDs: [0-9]+$' })
+          if ($summary.Count -ne 1) { throw 'Missing compiled migration inventory.' }
+          $expected = if ($summary[0] -ceq 'Tracks: 20; migration IDs: 98') { 0 } else { 1 }
+          & dotnet run --project $project --configuration Release --no-build --no-launch-profile -- --verify-hosted-inventory
+          if ($LASTEXITCODE -ne $expected) { throw 'Hosted inventory diagnostic did not enforce accepted baseline.' }
+          exit 0
       - name: Validate the TRX verifier
         run: ./scripts/ci/Test-VerifyMember02Results.ps1
       - name: Offline suites and coverage
@@ -63,7 +89,9 @@ jobs:
           retention-days: 7
 
   postgres:
-    if: github.ref == 'refs/heads/Member-2'
+    if: >-
+      ((github.event_name == 'workflow_dispatch' || github.event_name == 'push') && (github.ref == 'refs/heads/Develop' || github.ref == 'refs/heads/Member-2')) ||
+      (github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'Develop' && github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON('["Member-1","Member-2","Member-4","Member-4-ci-qa-eligibility","Member-5","m5/c02-contextual-evidence-fail-closed","m5/c02-first-consent-reference","m5/c02-restricted-consent-deployment","m5/c02-lifecycle-recovery","m5/c02-interrupted-acquisition","m5/c02-dispatch-authorization-fence","m5/c02-attempt-metadata","m5/c02-canonical-attempt-withdrawal","m5/c02-session-event-invalidation","m5/c02-withdrawal-contract","m5/c02-attempt-revalidation","m5/c02-mock-late-response","m5/batch01-map-qa-inventory-count","codex/m6-admin-owned-session-revocation","codex/team-runtime-acceptance-tooling","codex/andril-m2-admin-closure","Member-5-moderation-queue","m5/moderation-queue-access-20261210","m5/owner-preference-readback","m5/social-mock-rollback-correction"]'), github.event.pull_request.head.ref))
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     env:
@@ -86,11 +114,19 @@ jobs:
           --health-timeout 3s
           --health-retries 12
     steps:
-      - name: Verify exact Member-2 ref
-        run: if ($env:GITHUB_REF -cne 'refs/heads/Member-2') { throw 'Unauthorized ref.' }
+      - name: Verify authorized event ref
+        run: |
+          if ($env:GITHUB_EVENT_NAME -ceq 'push' -and $env:GITHUB_REF -cnotin @('refs/heads/Develop', 'refs/heads/Member-1', 'refs/heads/Member-2')) { throw 'Unauthorized push ref.' }
+          if ($env:GITHUB_EVENT_NAME -ceq 'pull_request' -and $env:GITHUB_REF -cnotmatch '^refs/pull/[1-9][0-9]*/merge$') { throw 'Unauthorized pull request ref.' }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: actions/cache@v4
+        with:
+          path: ~/.nuget/packages
+          key: nuget-m2-pg-${{ runner.os }}-${{ hashFiles('**/*.csproj') }}
+          restore-keys: |
+            nuget-m2-pg-${{ runner.os }}-
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           global-json-file: global.json
@@ -120,7 +156,9 @@ jobs:
           retention-days: 7
 
   secrets:
-    if: github.ref == 'refs/heads/Member-2'
+    if: >-
+      ((github.event_name == 'workflow_dispatch' || github.event_name == 'push') && (github.ref == 'refs/heads/Develop' || github.ref == 'refs/heads/Member-2')) ||
+      (github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'Develop' && github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON('["Member-1","Member-2","Member-4","Member-4-ci-qa-eligibility","Member-5","m5/c02-contextual-evidence-fail-closed","m5/c02-first-consent-reference","m5/c02-restricted-consent-deployment","m5/c02-lifecycle-recovery","m5/c02-interrupted-acquisition","m5/c02-dispatch-authorization-fence","m5/c02-attempt-metadata","m5/c02-canonical-attempt-withdrawal","m5/c02-session-event-invalidation","m5/c02-withdrawal-contract","m5/c02-attempt-revalidation","m5/c02-mock-late-response","m5/batch01-map-qa-inventory-count","codex/m6-admin-owned-session-revocation","codex/team-runtime-acceptance-tooling","codex/andril-m2-admin-closure","Member-5-moderation-queue","m5/moderation-queue-access-20261210","m5/owner-preference-readback","m5/social-mock-rollback-correction"]'), github.event.pull_request.head.ref))
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:
@@ -128,8 +166,10 @@ jobs:
     outputs:
       details: ${{ steps.details.outputs.details }}
     steps:
-      - name: Verify exact Member-2 ref
-        run: if ($env:GITHUB_REF -cne 'refs/heads/Member-2') { throw 'Unauthorized ref.' }
+      - name: Verify authorized event ref
+        run: |
+          if ($env:GITHUB_EVENT_NAME -ceq 'push' -and $env:GITHUB_REF -cnotin @('refs/heads/Develop', 'refs/heads/Member-1', 'refs/heads/Member-2')) { throw 'Unauthorized push ref.' }
+          if ($env:GITHUB_EVENT_NAME -ceq 'pull_request' -and $env:GITHUB_REF -cnotmatch '^refs/pull/[1-9][0-9]*/merge$') { throw 'Unauthorized pull request ref.' }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
@@ -165,11 +205,46 @@ jobs:
     steps:
       - name: Summarize and enforce all required jobs
         run: |
-          $allowed = $env:GITHUB_REF -ceq 'refs/heads/Member-2'
+          $authorizedPullRequestHeads = @(
+            'Member-1'
+            'Member-2'
+            'Member-4'
+            'Member-4-ci-qa-eligibility'
+            'Member-5'
+            'm5/c02-contextual-evidence-fail-closed'
+            'm5/c02-first-consent-reference'
+            'm5/c02-restricted-consent-deployment'
+            'm5/c02-lifecycle-recovery'
+            'm5/c02-interrupted-acquisition'
+            'm5/c02-dispatch-authorization-fence'
+            'm5/c02-attempt-metadata'
+            'm5/c02-canonical-attempt-withdrawal'
+            'm5/c02-session-event-invalidation'
+            'm5/c02-withdrawal-contract'
+            'm5/c02-attempt-revalidation'
+            'm5/c02-mock-late-response'
+            'm5/batch01-map-qa-inventory-count'
+            'codex/m6-admin-owned-session-revocation'
+            'codex/team-runtime-acceptance-tooling'
+            'codex/andril-m2-admin-closure'
+            'm5/owner-preference-readback'
+            'm5/social-mock-rollback-correction'
+            'Member-5-moderation-queue'
+            'm5/moderation-queue-access-20261210'
+          )
+          $branchRefAllowed = $env:GITHUB_REF -cin @('refs/heads/Develop', 'refs/heads/Member-2')
+          $pullRequestAllowed = $false
+          if ($env:GITHUB_EVENT_NAME -ceq 'pull_request') {
+            $pullRequestEvent = Get-Content -Raw -LiteralPath $env:GITHUB_EVENT_PATH | ConvertFrom-Json
+            $pullRequestAllowed = $env:GITHUB_REF -cmatch '^refs/pull/[1-9][0-9]*/merge$' -and
+              $pullRequestEvent.pull_request.head.repo.full_name -ceq $env:GITHUB_REPOSITORY -and
+              $pullRequestEvent.pull_request.head.ref -cin $authorizedPullRequestHeads
+          }
+          $allowed = $branchRefAllowed -or $pullRequestAllowed
           $results = @($env:OFFLINE_RESULT, $env:POSTGRES_RESULT, $env:SECRETS_RESULT)
           $success = $allowed -and ($results.Where({ $_ -cne 'success' }).Count -eq 0)
           $verdict = if ($success) { 'Passed' } else { 'Failed' }
-          $branch = if ($allowed) { 'Member-2' } else { 'Unauthorized ref' }
+          $branch = if ($env:GITHUB_REF -ceq 'refs/heads/Member-2') { 'Member-2' } elseif ($env:GITHUB_REF -ceq 'refs/heads/Develop') { 'Develop' } elseif ($allowed) { 'Pull Request -> Develop' } else { 'Unauthorized ref' }
           $lines = @(
             "# Member-02 QA — $verdict"
             ''

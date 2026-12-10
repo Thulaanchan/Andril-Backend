@@ -11,8 +11,187 @@ namespace Andril.Persistence.Repositories.AI;
 
 /// <summary>Durable Social consent and revocation. Dispatch and the live authority remain separate dependencies.</summary>
 public sealed class PostgresSocialContextualConsentRepository(DbContextOptions<SocialDbContext> options,
-    ISocialConsentTransactionAuthority authority) : IAiContextualConsentRepository
+    ISocialConsentTransactionAuthority authority, bool functionOnlySelfContext = false) : IAiContextualConsentRepository
 {
+    public Task<AiConsentResult> IssueOfferForVerifiedRequestAsync(AiOperationReference operation,
+        AiConsentPurpose purpose, Guid requestId, Guid explicitRequestEvidenceId,
+        CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!AiContextualConsentPolicy.ValidPurpose(purpose) || requestId == Guid.Empty ||
+            explicitRequestEvidenceId == Guid.Empty) return Denied(cancellationToken);
+        return RunAsync(operation, new AiConsentResult(AiConsentOutcome.Denied), async (db, ct) =>
+        {
+            var evidence = await authority.ResolveAsync(db, operation, purpose, ct);
+            if (evidence?.Lifecycle.Operation != operation || evidence.ApprovedNotice is null)
+                return new AiConsentResult(AiConsentOutcome.Denied);
+            var lifecycle = evidence.Lifecycle with { NowUtc = await UtcAsync(db, ct) };
+            var reference = new AiConsentReference(operation, purpose, lifecycle.SessionEpoch, lifecycle.ModuleEpoch);
+            if (!AiContextualConsentPolicy.ValidLifecycle(reference, lifecycle) ||
+                !await CurrentModuleEpochAsync(db, operation.Actor, reference.ModuleEpoch, ct))
+                return new AiConsentResult(AiConsentOutcome.Denied);
+
+            // The canonical offer transaction independently checks the explicit request
+            // evidence before a new row is inserted and journals the exact event ID.
+            // Existing request digests reconcile an exact replay without refreshing it.
+            var result = await ApplyCoreAsync(db,
+                new AiConsentOfferRequest(reference, requestId, explicitRequestEvidenceId), ct);
+            if (result.Outcome is AiConsentOutcome.Offered or AiConsentOutcome.AlreadyRecorded)
+            {
+                // A replay after a decision may not re-present an offer or expose a grant.
+                if (result.Snapshot?.State != AiConsentState.AwaitingConsent)
+                    return new AiConsentResult(AiConsentOutcome.Conflict);
+            }
+            return result;
+        }, cancellationToken);
+    }
+
+    public Task<AiConsentReference?> RecoverExistingReferenceAsync(AiOperationReference operation, AiConsentPurpose purpose,
+        CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!AiContextualConsentPolicy.ValidPurpose(purpose)) return Task.FromResult<AiConsentReference?>(null);
+        return RunAsync<AiConsentReference?>(operation, null, async (db, ct) =>
+        {
+            var evidence = await authority.ResolveAsync(db, operation, purpose, ct);
+            if (evidence?.Lifecycle.Operation != operation || evidence.ApprovedNotice is not { } notice)
+                return null;
+
+            // Epochs come only from freshly resolved, transaction-bound server evidence.
+            var lifecycle = evidence.Lifecycle with { NowUtc = await UtcAsync(db, ct) };
+            var reference = new AiConsentReference(operation, purpose, lifecycle.SessionEpoch, lifecycle.ModuleEpoch);
+            if (!AiContextualConsentPolicy.ValidLifecycle(reference, lifecycle) ||
+                !await CurrentModuleEpochAsync(db, operation.Actor, reference.ModuleEpoch, ct))
+                return null;
+
+            if (functionOnlySelfContext)
+            {
+                var recovered = await ExecuteRestrictedAsync(db, reference, evidence, "peek", null, null, null, ct);
+                return recovered.Outcome == AiConsentOutcome.Status &&
+                    recovered.Snapshot is { State: AiConsentState.AwaitingConsent or AiConsentState.GrantedUnused }
+                    ? reference : null;
+            }
+            var stored = await ReadStoredAsync(db, reference, ct);
+            if (stored is null || stored.NoticeRevision != notice.Revision ||
+                stored.State is not (AiConsentState.AwaitingConsent or AiConsentState.GrantedUnused or AiConsentState.Started) ||
+                !AiContextualConsentPolicy.CurrentSnapshot(stored.Snapshot(reference, notice), reference, lifecycle))
+                return null;
+
+            if (stored.State == AiConsentState.GrantedUnused &&
+                !AiContextualConsentPolicy.CanStart(stored.Snapshot(reference, notice), reference, lifecycle))
+                return null;
+
+            // No mutation, consent refresh, attempt ID or content disclosure. Later actions
+            // must independently reauthorize the recovered reference under the same fences.
+            return reference;
+        }, cancellationToken);
+    }
+
+    /// <summary>
+    /// Internal metadata issuance through the canonical transaction. The consent-only
+    /// production login has no EXECUTE grant, so it cannot consume an Allow here.
+    /// A returned reference is not provider admission or execution authority.
+    /// </summary>
+    public Task<AiConsentPendingReference?> IssueServerAttemptMetadataAsync(AiConsentReference reference,
+        Guid grantRevision, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!functionOnlySelfContext || !AiContextualConsentPolicy.ValidReference(reference) || grantRevision == Guid.Empty)
+            return Task.FromResult<AiConsentPendingReference?>(null);
+        return RunAsync<AiConsentPendingReference?>(reference.Operation, null, async (db, ct) =>
+        {
+            var evidence = await ResolveAsync(db, reference, ct);
+            if (evidence is null || !await db.Database.SqlQueryRaw<bool>("""
+                SELECT coalesce(has_function_privilege(
+                    to_regprocedure('andril_social_ai.operate_self_attempt_metadata(uuid,uuid,uuid,uuid,uuid,uuid,text,uuid,uuid)'),
+                    'EXECUTE'),false) AS "Value"
+                """).SingleAsync(ct)) return null;
+            var actor = reference.Operation.Actor;
+            var issued = await db.Database.SqlQuery<AttemptMetadata>($"""
+                SELECT attempt_id AS "AttemptId", consent_revision AS "ConsentRevision"
+                FROM andril_social_ai.operate_self_attempt_metadata({actor.UserId},{actor.ModuleProfileId},
+                    {reference.Operation.ConversationId},{reference.Operation.OperationId},
+                    {reference.SessionEpoch},{reference.ModuleEpoch},'issue',{grantRevision},NULL::uuid)
+                """).SingleOrDefaultAsync(ct);
+            if (issued is null) return null;
+            if (issued.AttemptId == Guid.Empty || issued.ConsentRevision == Guid.Empty ||
+                issued.ConsentRevision == grantRevision)
+                throw new InvalidOperationException("Invalid server attempt metadata.");
+            return new AiConsentPendingReference(reference,issued.ConsentRevision,issued.AttemptId);
+        }, cancellationToken);
+    }
+
+    // Metadata checks are not provider admission. Reauthorize the exact pending
+    // reference in a fresh canonical transaction before any internal continuation.
+    public Task<bool> CheckServerAttemptMetadataAsync(AiConsentPendingReference pending,
+        CancellationToken cancellationToken = default) =>
+        OperateServerAttemptMetadataAsync(pending, false, cancellationToken);
+
+    public Task<bool> FenceServerAttemptMetadataAsync(AiConsentPendingReference pending,
+        CancellationToken cancellationToken = default) =>
+        OperateServerAttemptMetadataAsync(pending, true, cancellationToken);
+
+    private Task<bool> OperateServerAttemptMetadataAsync(AiConsentPendingReference pending,
+        bool fence, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!functionOnlySelfContext || pending is null ||
+            !AiContextualConsentPolicy.ValidReference(pending.Reference) ||
+            pending.ConsentRevision == Guid.Empty || pending.AttemptId == Guid.Empty)
+            return Task.FromResult(false);
+        var reference = pending.Reference;
+        return RunAsync(reference.Operation, false, async (db, ct) =>
+        {
+            if (await ResolveAsync(db, reference, ct) is null ||
+                !await db.Database.SqlQueryRaw<bool>("""
+                    SELECT coalesce(has_function_privilege(
+                        to_regprocedure('andril_social_ai.operate_self_attempt_metadata(uuid,uuid,uuid,uuid,uuid,uuid,text,uuid,uuid)'),
+                        'EXECUTE'),false) AS "Value"
+                    """).SingleAsync(ct)) return false;
+            var actor = reference.Operation.Actor;
+            var action = fence ? "fence" : "check";
+            var result = await db.Database.SqlQuery<AttemptMetadata>($"""
+                SELECT attempt_id AS "AttemptId", consent_revision AS "ConsentRevision"
+                FROM andril_social_ai.operate_self_attempt_metadata({actor.UserId},{actor.ModuleProfileId},
+                    {reference.Operation.ConversationId},{reference.Operation.OperationId},
+                    {reference.SessionEpoch},{reference.ModuleEpoch},{action},{pending.ConsentRevision},{pending.AttemptId})
+                """).SingleOrDefaultAsync(ct);
+            if (result is null) return false;
+            if (result.AttemptId != pending.AttemptId || result.ConsentRevision == Guid.Empty ||
+                (fence ? result.ConsentRevision == pending.ConsentRevision :
+                    result.ConsentRevision != pending.ConsentRevision))
+                throw new InvalidOperationException("Invalid server attempt metadata.");
+            return true;
+        }, cancellationToken);
+    }
+
+    private sealed record AttemptMetadata(Guid AttemptId, Guid ConsentRevision);
+
+    /// <summary>One-shot mock result authorization through the restricted
+    /// self-context function. A duplicate, revoked or stale attempt is denied.</summary>
+    public Task<bool> CompleteServerMockResultAsync(AiConsentPendingReference pending,
+        byte[] digest, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!functionOnlySelfContext || pending is null ||
+            !AiContextualConsentPolicy.ValidReference(pending.Reference) ||
+            pending.AttemptId == Guid.Empty || pending.ConsentRevision == Guid.Empty ||
+            digest is not { Length: 32 })
+            return Task.FromResult(false);
+        var reference = pending.Reference;
+        return RunAsync(reference.Operation, false, async (db, ct) =>
+        {
+            if (await ResolveAsync(db, reference, ct) is null) return false;
+            var actor = reference.Operation.Actor;
+            return await db.Database.SqlQuery<bool>($"""
+                SELECT andril_social_ai.complete_self_mock_result({actor.UserId},{actor.ModuleProfileId},
+                    {reference.Operation.ConversationId},{reference.Operation.OperationId},
+                    {reference.SessionEpoch},{reference.ModuleEpoch},{pending.ConsentRevision},
+                    {pending.AttemptId},{digest}) AS "Value"
+                """).SingleAsync(ct);
+        }, cancellationToken);
+    }
+
     public Task<AiConsentLifecycle?> ReadLifecycleAsync(AiOperationReference operation, CancellationToken cancellationToken = default) =>
         RunAsync<AiConsentLifecycle?>(operation, null, async (db, ct) =>
         {
@@ -37,10 +216,81 @@ public sealed class PostgresSocialContextualConsentRepository(DbContextOptions<S
     public Task<AiConsentResult> CheckPendingAsync(AiConsentPendingReference pending, AiConsentLifecycle lifecycle,
         CancellationToken cancellationToken = default) => ReadAsync(pending.Reference, pending, cancellationToken);
 
+    public Task<AiConsentResult> CompleteAttemptAsync(AiConsentPendingReference pending, AiConsentLifecycle lifecycle,
+        CancellationToken cancellationToken = default) =>
+        SettleAttemptAsync(pending, lifecycle, AiConsentState.Completed, AiConsentOutcome.Completed, requireContinuation: true, cancellationToken);
+
+    public Task<AiConsentResult> FailAttemptAsync(AiConsentPendingReference pending, AiConsentLifecycle lifecycle,
+        CancellationToken cancellationToken = default) =>
+        SettleAttemptAsync(pending, lifecycle, AiConsentState.Failed, AiConsentOutcome.Failed, requireContinuation: false, cancellationToken);
+
+
+    public Task<AiConsentResult> ClaimExecutionAsync(AiConsentPendingReference pending, CancellationToken cancellationToken = default) =>
+        ExecutionAsync(pending, null, claim: true, disclose: false, cancellationToken);
+    public Task<AiConsentResult> CompleteResultAsync(AiConsentPendingReference pending, string resultDigest, CancellationToken cancellationToken = default) =>
+        ExecutionAsync(pending, resultDigest, claim: false, disclose: false, cancellationToken);
+    public Task<AiConsentResult> CheckCompletedResultAsync(AiConsentPendingReference pending, string resultDigest, CancellationToken cancellationToken = default) =>
+        ExecutionAsync(pending, resultDigest, claim: false, disclose: true, cancellationToken);
+
+    // Uses the canonical consent transaction, safety/advisory lock order and existing least-privilege journal.
+    // Domain-separated internal keys cannot authorize a call: current authority and exact row binding are mandatory.
+    private Task<AiConsentResult> ExecutionAsync(AiConsentPendingReference pending, string? resultDigest, bool claim, bool disclose, CancellationToken token)
+    {
+        if (functionOnlySelfContext) return Denied(token);
+        if (pending is null || !AiContextualConsentPolicy.ValidReference(pending.Reference) ||
+            pending.AttemptId == Guid.Empty || pending.ConsentRevision == Guid.Empty ||
+            (!claim && (resultDigest is null || resultDigest.Length != 64 || !resultDigest.All(Uri.IsHexDigit))))
+            return Denied(token);
+        return RunAsync(pending.Reference.Operation, new AiConsentResult(AiConsentOutcome.Denied), async (db, ct) =>
+        {
+            var reference = pending.Reference;
+            var evidence = await ResolveAsync(db, reference, ct);
+            if (evidence is null) return new(AiConsentOutcome.Denied);
+            var stored = await ReadStoredAsync(db, reference, ct);
+            if (stored is null || stored.NoticeRevision != evidence.ApprovedNotice!.Revision) return new(AiConsentOutcome.Denied);
+            if (stored.State == AiConsentState.Revoked) return new(AiConsentOutcome.Revoked);
+            var binding = $"{reference.Operation.OperationId:D}/{pending.AttemptId:D}/{pending.ConsentRevision:D}";
+            var claimKey = new Guid(SHA256.HashData(Encoding.UTF8.GetBytes("execution-claim/" + binding)).AsSpan(0, 16));
+            var resultKey = new Guid(SHA256.HashData(Encoding.UTF8.GetBytes("execution-result/" + binding)).AsSpan(0, 16));
+            var claimDigest = SHA256.HashData(Encoding.UTF8.GetBytes("execution-claim/v1/" + binding));
+            var resultProof = SHA256.HashData(Encoding.UTF8.GetBytes("execution-result/v1/" + binding + "/" + resultDigest?.ToUpperInvariant()));
+            async Task<byte[]?> ReadProof(Guid key) => await db.Database.SqlQuery<byte[]>($"""
+                SELECT request_digest AS "Value" FROM andril_social_ai.consent_requests
+                WHERE operation_id = {reference.Operation.OperationId} AND request_id = {key}
+                """).SingleOrDefaultAsync(ct);
+            async Task<bool> WriteProof(Guid key, byte[] proof) => await db.Database.ExecuteSqlInterpolatedAsync($"""
+                INSERT INTO andril_social_ai.consent_requests(operation_id, request_id, request_digest)
+                VALUES ({reference.Operation.OperationId}, {key}, {proof}) ON CONFLICT DO NOTHING
+                """, ct) == 1;
+            var claimed = await ReadProof(claimKey);
+            if (claim)
+            {
+                if (!AiContextualConsentPolicy.CanContinue(stored.Snapshot(reference, evidence.ApprovedNotice), reference,
+                    evidence.Lifecycle, pending.AttemptId, pending.ConsentRevision)) return new(AiConsentOutcome.Denied);
+                if (claimed is not null) return new(AiConsentOutcome.ReconciliationRequired);
+                if (!await WriteProof(claimKey, claimDigest)) return new(AiConsentOutcome.ReconciliationRequired);
+                return Result(AiConsentOutcome.ExecutionClaimed, reference, stored, evidence, null);
+            }
+            if (claimed is null || !CryptographicOperations.FixedTimeEquals(claimed, claimDigest)) return new(AiConsentOutcome.Denied);
+            var proof = await ReadProof(resultKey);
+            if (stored.State == AiConsentState.Completed && stored.AttemptId == pending.AttemptId)
+                return proof is not null && CryptographicOperations.FixedTimeEquals(proof, resultProof)
+                    ? Result(disclose ? AiConsentOutcome.DisclosureVerified : AiConsentOutcome.AlreadyRecorded, reference, stored, evidence, null)
+                    : new(AiConsentOutcome.Conflict);
+            if (disclose || !AiContextualConsentPolicy.CanContinue(stored.Snapshot(reference, evidence.ApprovedNotice), reference,
+                evidence.Lifecycle, pending.AttemptId, pending.ConsentRevision)) return new(AiConsentOutcome.Denied);
+            if (proof is not null || !await WriteProof(resultKey, resultProof)) return new(AiConsentOutcome.Conflict);
+            var next = stored with { State = AiConsentState.Completed, Revision = Guid.NewGuid() };
+            await UpdateAsync(db, reference, next, ct);
+            return Result(AiConsentOutcome.Completed, reference, next, evidence, null);
+        }, token);
+    }
+
     public Task<AiConsentSystemResult> InvalidateFromSystemAsync(AiConsentSystemInvalidation evidence, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(evidence);
         var denied = new AiConsentSystemResult(evidence, AiConsentSystemOutcome.Denied);
+        if (functionOnlySelfContext) return Task.FromResult(denied);
         if (!AiContextualConsentPolicy.ValidReference(evidence.Reference) || evidence.EventId == Guid.Empty
             || evidence.Reason == AiConsentRevocationReason.Unknown || !Enum.IsDefined(evidence.Reason))
         {
@@ -77,6 +327,19 @@ public sealed class PostgresSocialContextualConsentRepository(DbContextOptions<S
         var reference = request.Reference;
         var evidence = await ResolveAsync(db, reference, ct);
         if (evidence is null) return new(AiConsentOutcome.Denied);
+        if (functionOnlySelfContext)
+        {
+            var (action, offer, interaction) = request switch
+            {
+                AiConsentOfferRequest value => ("offer", (Guid?)null, value.ExplicitNewUserRequestEvidenceId),
+                AiConsentDecisionRequest value when AiContextualConsentPolicy.ValidDecision(value.Decision) =>
+                    (value.Decision == AiConsentDecision.Allow ? "allow" : "not_now", (Guid?)value.OfferRevision, (Guid?)value.DecisionEvidenceId),
+                AiConsentWithdrawalRequest => ("withdraw", (Guid?)null, (Guid?)null),
+                _ => ("", (Guid?)null, (Guid?)null)
+            };
+            if (action.Length == 0) return new(AiConsentOutcome.Denied);
+            return await ExecuteRestrictedAsync(db, reference, evidence, action, request.RequestId, offer, interaction, ct);
+        }
         var stored = await ReadStoredAsync(db, reference, ct);
         if (stored is not null && stored.NoticeRevision != evidence.ApprovedNotice!.Revision) return new(AiConsentOutcome.Denied);
         if (stored?.State == AiConsentState.Revoked) return new(AiConsentOutcome.Revoked);
@@ -186,6 +449,10 @@ public sealed class PostgresSocialContextualConsentRepository(DbContextOptions<S
         {
             var evidence = await ResolveAsync(db, reference, ct);
             if (evidence is null) return new(AiConsentOutcome.Denied);
+            if (functionOnlySelfContext)
+                return pending is null
+                    ? await ExecuteRestrictedAsync(db, reference, evidence, "status", null, null, null, ct)
+                    : new(AiConsentOutcome.Denied);
             var stored = await ReadStoredAsync(db, reference, ct);
             if (stored is null || stored.NoticeRevision != evidence.ApprovedNotice!.Revision) return new(AiConsentOutcome.Denied);
             if (stored.State == AiConsentState.Revoked) return new(AiConsentOutcome.Revoked);
@@ -194,6 +461,57 @@ public sealed class PostgresSocialContextualConsentRepository(DbContextOptions<S
                 evidence.Lifecycle, pending.AttemptId, pending.ConsentRevision)) return new(AiConsentOutcome.Denied);
             return Result(pending is null ? AiConsentOutcome.Status : AiConsentOutcome.ContinuationVerified, reference, stored, evidence, null);
         }, token);
+
+    private Task<AiConsentResult> SettleAttemptAsync(
+        AiConsentPendingReference pending,
+        AiConsentLifecycle lifecycle,
+        AiConsentState targetState,
+        AiConsentOutcome targetOutcome,
+        bool requireContinuation,
+        CancellationToken token)
+    {
+        if (functionOnlySelfContext) return Denied(token);
+        ArgumentNullException.ThrowIfNull(pending);
+        ArgumentNullException.ThrowIfNull(lifecycle);
+        if (!AiContextualConsentPolicy.ValidReference(pending.Reference) ||
+            pending.ConsentRevision == Guid.Empty ||
+            pending.AttemptId == Guid.Empty)
+        {
+            return Denied(token);
+        }
+
+        return RunAsync(pending.Reference.Operation, new AiConsentResult(AiConsentOutcome.Denied), async (db, ct) =>
+        {
+            var evidence = await ResolveAsync(db, pending.Reference, ct);
+            if (evidence is null) return new(AiConsentOutcome.Denied);
+            var stored = await ReadStoredAsync(db, pending.Reference, ct);
+            if (stored is null || stored.NoticeRevision != evidence.ApprovedNotice!.Revision) return new(AiConsentOutcome.Denied);
+            if (stored.State == AiConsentState.Revoked) return Result(AiConsentOutcome.Revoked, pending.Reference, stored, evidence, null);
+            if (await ExpireAsync(db, pending.Reference, stored, evidence.Lifecycle.NowUtc, ct)) return new(AiConsentOutcome.Expired);
+            if (stored.State == targetState && stored.AttemptId == pending.AttemptId)
+                return Result(AiConsentOutcome.AlreadyRecorded, pending.Reference, stored, evidence, null);
+            if (stored.State != AiConsentState.Started ||
+                stored.AttemptId != pending.AttemptId ||
+                stored.Revision != pending.ConsentRevision)
+            {
+                return Result(AiConsentOutcome.Conflict, pending.Reference, stored, evidence, null);
+            }
+
+            if (requireContinuation && !AiContextualConsentPolicy.CanContinue(
+                stored.Snapshot(pending.Reference, evidence.ApprovedNotice),
+                pending.Reference,
+                evidence.Lifecycle,
+                pending.AttemptId,
+                pending.ConsentRevision))
+            {
+                return Result(AiConsentOutcome.Denied, pending.Reference, stored, evidence, null);
+            }
+
+            var next = stored with { State = targetState, Revision = Guid.NewGuid() };
+            await UpdateAsync(db, pending.Reference, next, ct);
+            return Result(targetOutcome, pending.Reference, next, evidence, null);
+        }, token);
+    }
 
     private async Task<SocialConsentAuthorityEvidence?> ResolveAsync(SocialDbContext db, AiConsentReference reference, CancellationToken ct)
     {
@@ -291,6 +609,44 @@ public sealed class PostgresSocialContextualConsentRepository(DbContextOptions<S
         ct.ThrowIfCancellationRequested();
         return Task.FromResult(new AiConsentResult(AiConsentOutcome.Denied));
     }
+
+
+    private static async Task<AiConsentResult> ExecuteRestrictedAsync(SocialDbContext db, AiConsentReference reference,
+        SocialConsentAuthorityEvidence evidence, string action, Guid? request, Guid? offer, Guid? interaction, CancellationToken ct)
+    {
+        var actor = reference.Operation.Actor;
+        var row = await db.Database.SqlQuery<RestrictedResult>($"""
+            SELECT outcome AS "Outcome", consent_state AS "State", consent_revision AS "Revision",
+                offered_at AS "OfferedAt", granted_at AS "GrantedAt", started_at AS "StartedAt", attempt AS "AttemptId"
+            FROM andril_social_ai.operate_self_consent({actor.UserId}, {actor.ModuleProfileId},
+                {reference.Operation.ConversationId}, {reference.Operation.OperationId}, {reference.SessionEpoch},
+                {reference.ModuleEpoch}, {action}, {request}, {offer}, {interaction})
+            """).SingleAsync(ct);
+        if (!Enum.TryParse<AiConsentOutcome>(row.Outcome, out var outcome) || !Enum.IsDefined(outcome))
+            throw new InvalidOperationException("Invalid restricted consent result.");
+        if (outcome is AiConsentOutcome.Denied or AiConsentOutcome.Suppressed or AiConsentOutcome.Expired
+            or AiConsentOutcome.Revoked or AiConsentOutcome.Conflict or AiConsentOutcome.CompletedWithdrawalPolicyPending)
+        {
+            if (row.State is not null || row.Revision is not null || row.OfferedAt is not null ||
+                row.GrantedAt is not null || row.StartedAt is not null || row.AttemptId is not null)
+                throw new InvalidOperationException("Invalid restricted denial.");
+            return new(outcome);
+        }
+        if (outcome is not (AiConsentOutcome.Offered or AiConsentOutcome.Status or AiConsentOutcome.DecisionRecorded
+            or AiConsentOutcome.Withdrawn or AiConsentOutcome.AlreadyRecorded) ||
+            row.State is not int state || row.Revision is not Guid revision || row.OfferedAt is not DateTimeOffset offered ||
+            row.StartedAt is not null || row.AttemptId is not null)
+            throw new InvalidOperationException("Invalid restricted consent snapshot.");
+        var snapshot = new AiConsentSnapshot(reference, evidence.ApprovedNotice!, (AiConsentState)state,
+            revision, offered, row.GrantedAt);
+        var lifecycle = evidence.Lifecycle with { NowUtc = await UtcAsync(db, ct) };
+        if (!AiContextualConsentPolicy.CurrentSnapshot(snapshot, reference, lifecycle))
+            throw new InvalidOperationException("Invalid restricted consent lifecycle.");
+        return new(outcome, snapshot, lifecycle, request);
+    }
+
+    private sealed record RestrictedResult(string Outcome, int? State, Guid? Revision, DateTimeOffset? OfferedAt,
+        DateTimeOffset? GrantedAt, DateTimeOffset? StartedAt, Guid? AttemptId);
 
     private sealed record StoredConsent(string NoticeRevision, AiConsentState State, Guid Revision, DateTimeOffset OfferedAtUtc,
         DateTimeOffset? GrantedAtUtc, DateTimeOffset? StartedAtUtc, Guid? AttemptId)

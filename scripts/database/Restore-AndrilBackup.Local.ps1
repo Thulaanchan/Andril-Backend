@@ -16,6 +16,8 @@ param(
     [ValidateRange(1, 65535)]
     [int] $Port = 5432,
 
+    [string] $Passfile,
+
     [switch] $RestoreNow,
 
     [switch] $ArchiveReviewed,
@@ -87,6 +89,76 @@ $actualHash = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowe
 if ($actualHash -ne $expectedHash) {
     throw 'Archive SHA-256 does not match its sidecar. Stop and reacquire the backup.'
 }
+$historyPath = "$archive.migration-history.tsv"
+if (-not (Test-Path -LiteralPath $historyPath -PathType Leaf)) {
+    throw 'All-track migration-history sidecar is required for recovery validation.'
+}
+$expectedHistory = @(Import-Csv -LiteralPath $historyPath -Delimiter "`t")
+$markers = @($expectedHistory | Where-Object { [string]::IsNullOrEmpty($_.migration_id) })
+if ($markers.Count -ne 20 -or @($markers | Select-Object -ExpandProperty track -Unique).Count -ne 20) {
+    throw 'All-track migration-history sidecar is incomplete or malformed.'
+}
+$catalogPath = "$archive.catalog.tsv"
+if (-not (Test-Path -LiteralPath $catalogPath -PathType Leaf)) {
+    throw 'Application catalog sidecar is required for recovery validation.'
+}
+$expectedCatalog = @(Get-Content -LiteralPath $catalogPath | Select-Object -Skip 1)
+if ($expectedCatalog.Count -eq 0) { throw 'Application catalog sidecar is empty.' }
+$securityPath = "$archive.security-catalog.tsv"
+if (-not (Test-Path -LiteralPath $securityPath -PathType Leaf)) {
+    throw 'Security recovery catalog sidecar is required.'
+}
+$expectedSecurity = @(Get-Content -LiteralPath $securityPath)
+if ($expectedSecurity.Count -eq 0) { throw 'Security recovery catalog is empty.' }
+$backupManifestPath = "$archive.manifest.json"
+if (-not (Test-Path -LiteralPath $backupManifestPath -PathType Leaf)) {
+    throw 'Backup manifest is required to bind the security recovery catalog.'
+}
+$backupManifest = Get-Content -LiteralPath $backupManifestPath -Raw | ConvertFrom-Json
+if ($backupManifest.security_catalog_sha256 -cne (Get-FileHash -LiteralPath $securityPath -Algorithm SHA256).Hash.ToLowerInvariant()) {
+    throw 'Security recovery catalog checksum differs from the backup manifest.'
+}
+
+function Normalize-PolicyLine([string] $Line) {
+    $parts = $Line -split "`t", 3
+    if ($parts.Count -ne 3 -or $parts[0] -ne 'policy') { return $Line }
+    $value = @($parts[2] | ConvertFrom-Json)
+    foreach ($index in @(3,4)) {
+        if ($null -eq $value[$index]) { continue }
+        $source = [string]$value[$index]
+        $result = [Text.StringBuilder]::new()
+        $quoted = $false
+        $space = $false
+        for ($i=0; $i -lt $source.Length; $i++) {
+            $ch = $source[$i]
+            if ($ch -eq "'") {
+                if ($space -and $result.Length -gt 0) { [void]$result.Append(' '); $space=$false }
+                [void]$result.Append($ch)
+                if ($quoted -and $i+1 -lt $source.Length -and $source[$i+1] -eq "'") {
+                    [void]$result.Append($source[++$i])
+                } else { $quoted = -not $quoted }
+            } elseif (-not $quoted -and [char]::IsWhiteSpace($ch)) {
+                $space = $true
+            } else {
+                if ($space -and $result.Length -gt 0) { [void]$result.Append(' '); $space=$false }
+                [void]$result.Append($ch)
+            }
+        }
+        $normalized = $result.ToString()
+        # pg_dump/pg_restore distributes this varchar[] -> text[] cast over its two
+        # constant elements. Both forms were checked over every allowed status and NULL.
+        if ($parts[1] -eq 'andril_chat.call_sessions.chat_calls_transition') {
+            $normalized = $normalized.Replace(
+                "ANY ((ARRAY['accepted'::character varying, 'rejected'::character varying])::text[])",
+                "ANY (ARRAY['accepted'::text, 'rejected'::text])")
+            $normalized = $normalized.Replace(
+                "ANY (ARRAY[('accepted'::character varying)::text, ('rejected'::character varying)::text])",
+                "ANY (ARRAY['accepted'::text, 'rejected'::text])")
+        }
+        $value[$index] = $normalized
+    }
+    return "$($parts[0])`t$($parts[1])`t$(ConvertTo-Json -InputObject $value -Compress -Depth 10)"
+}
 
 $pgRestore = Resolve-PgTool 'pg_restore.exe'
 $psql = Resolve-PgTool 'psql.exe'
@@ -108,10 +180,18 @@ if (-not $RestoreNow) {
 if (-not $ArchiveReviewed -or -not $ConfirmDisposableTarget) {
     throw 'Restore requires both -ArchiveReviewed and -ConfirmDisposableTarget.'
 }
+if ([string]::IsNullOrWhiteSpace($Passfile) -or -not [IO.Path]::IsPathFullyQualified($Passfile)) {
+    throw 'RestoreNow requires an absolute protected Passfile path.'
+}
+$passfilePath = (Resolve-Path -LiteralPath $Passfile -ErrorAction Stop).Path
+if ($passfilePath -match '(?i)[\\/](OneDrive|Dropbox|Google Drive|Develop)[\\/]') {
+    throw 'Passfile must be outside Git and synchronized folders.'
+}
 
 $savedPgEnvironment = Save-PgEnvironment
 try {
     Clear-PgEnvironment
+    $env:PGPASSFILE = $passfilePath
 
     $databaseCheckSql = @"
 SELECT CASE
@@ -123,7 +203,7 @@ SELECT CASE
     ELSE 'STOP_WRONG_ENDPOINT_OR_TARGET_ALREADY_EXISTS'
 END;
 "@
-    $databaseCheck = & $psql -X -W --set=ON_ERROR_STOP=1 --tuples-only --no-align `
+    $databaseCheck = & $psql -X --no-password --set=ON_ERROR_STOP=1 --tuples-only --no-align `
         --host $TargetHost --port $Port --username $DatabaseUser --dbname postgres `
         --command $databaseCheckSql
     $databaseCheckExit = $LASTEXITCODE
@@ -131,7 +211,7 @@ END;
         throw 'Local maintenance-database preflight failed. No database was created.'
     }
 
-    & $createdb --password --host $TargetHost --port $Port --username $DatabaseUser `
+    & $createdb --no-password --host $TargetHost --port $Port --username $DatabaseUser `
         --template template0 $TargetDatabase
     $createExit = $LASTEXITCODE
     if ($createExit -ne 0) {
@@ -158,7 +238,7 @@ SELECT CASE
     ELSE 'STOP_TARGET_NOT_FRESH_OR_WRONG_ENDPOINT'
 END;
 "@
-    $emptyCheck = & $psql -X -W --set=ON_ERROR_STOP=1 --tuples-only --no-align `
+    $emptyCheck = & $psql -X --no-password --set=ON_ERROR_STOP=1 --tuples-only --no-align `
         --host $TargetHost --port $Port --username $DatabaseUser --dbname $TargetDatabase `
         --command $emptyCheckSql
     $emptyCheckExit = $LASTEXITCODE
@@ -166,30 +246,129 @@ END;
         throw "Fresh local target preflight failed. Database '$TargetDatabase' was created but no restore was run."
     }
 
-    & $pgRestore --password --exit-on-error --single-transaction --verbose `
-        --no-owner --no-privileges --host $TargetHost --port $Port `
+    & $pgRestore --no-password --exit-on-error --single-transaction --verbose `
+        --host $TargetHost --port $Port `
         --username $DatabaseUser --dbname $TargetDatabase $archive
     $restoreExit = $LASTEXITCODE
     if ($restoreExit -ne 0) {
         throw "pg_restore failed with exit code $restoreExit. The newly created local database was retained for inspection; no drop was attempted."
     }
 
-    $verifySql = @'
-SELECT current_database() AS database_name,
-       current_setting('server_version') AS server_version,
-       inet_server_addr() AS server_address;
-SELECT migration_id, product_version
-FROM andril_identity."__EFMigrationsHistory"
-ORDER BY migration_id;
-'@
-    $verify = & $psql -X -W --set=ON_ERROR_STOP=1 `
-        --host $TargetHost --port $Port --username $DatabaseUser --dbname $TargetDatabase `
-        --command $verifySql
-    $verifyExit = $LASTEXITCODE
-    if ($verifyExit -ne 0) {
-        throw "Post-restore verification query failed (psql exit $verifyExit). The local test database was retained."
+    $tables = @{
+        Accounts='andril_identity.__EFMigrationsHistory'; Economy='andril_economy.__EFMigrationsHistory_Economy';
+        FinancialAuthority='andril_security_authority.__EFMigrationsHistory_Authority';
+        Social='andril_social.__EFMigrationsHistory_Social'; SocialRuntime='andril_social.__EFMigrationsHistory_SocialRuntime';
+        Groups='andril_groups.__EFMigrationsHistory_Groups'; Learning='andril_learning.__EFMigrationsHistory_Learning';
+        LearningCatalogue='andril_learning.__EFMigrationsHistory_LearningCatalogue';
+        LearningCircles='andril_learning.__EFMigrationsHistory_LearningCircles';
+        LearningPeerActivities='andril_learning.__EFMigrationsHistory_LearningPeers';
+        LearningPrivateActivities='andril_learning.__EFMigrationsHistory_LearningPrivateActivities';
+        LearningPublications='andril_learning.__EFMigrationsHistory_LearningPublications';
+        LearningXpRead='andril_learning.__EFMigrationsHistory_LearningXpRead';
+        LearningAi='andril_ai.__EFMigrationsHistory_AI'; Diary='andril_diary.__EFMigrationsHistory_Diary';
+        HobbiesGallery='andril_hobbies.__EFMigrationsHistory_Gallery'; HobbiesMap='andril_hobbies.__EFMigrationsHistory_Map';
+        HobbiesCommunity='andril_hobbies.__EFMigrationsHistory_HobbiesCommunity';
+        MessagingStore='andril_chat.__EFMigrationsHistory_Messaging';
+        Notifications='andril_notifications.__EFMigrationsHistory_Notifications'
     }
-    $verify | ForEach-Object { Write-Host $_ }
+    foreach ($marker in $markers) {
+        if (-not $tables.ContainsKey($marker.track)) { throw 'Unknown history track in sidecar.' }
+        $parts = $tables[$marker.track].Split('.')
+        $qualified = '"' + $parts[0] + '"."' + $parts[1] + '"'
+        $present = & $psql -X --no-password --set=ON_ERROR_STOP=1 --tuples-only --no-align `
+            --host $TargetHost --port $Port --username $DatabaseUser --dbname $TargetDatabase `
+            --command "SELECT to_regclass('$qualified') IS NOT NULL;"
+        if ($LASTEXITCODE -ne 0) { throw "Could not inspect restored $($marker.track) history." }
+        $status = if (($present -join '').Trim() -eq 't') { 'present' } else { 'missing' }
+        if ($status -ne $marker.status) { throw "Restored $($marker.track) history status differs from backup." }
+        if ($status -eq 'missing') { continue }
+        $actualIds = @(& $psql -X --no-password --set=ON_ERROR_STOP=1 --tuples-only --no-align `
+            --host $TargetHost --port $Port --username $DatabaseUser --dbname $TargetDatabase `
+            --command "SELECT `"MigrationId`" FROM $qualified ORDER BY `"MigrationId`";")
+        if ($LASTEXITCODE -ne 0) { throw "Could not read restored $($marker.track) history." }
+        $expectedIds = @($expectedHistory | Where-Object { $_.track -eq $marker.track -and $_.migration_id } | Select-Object -ExpandProperty migration_id)
+        if (($actualIds -join "`n") -cne ($expectedIds -join "`n")) {
+            throw "Restored $($marker.track) migration IDs differ from backup."
+        }
+    }
+    Write-Host 'All 20 restored migration-history tracks match the backup sidecar.'
+    $catalogSql = @'
+SELECT n.nspname || '|' ||
+       (SELECT count(*) FROM pg_class c WHERE c.relnamespace=n.oid AND c.relkind IN ('r','p')) || '|' ||
+       (SELECT count(*) FROM pg_class c WHERE c.relnamespace=n.oid AND c.relkind='i') || '|' ||
+       (SELECT count(*) FROM pg_constraint c WHERE c.connamespace=n.oid) || '|' ||
+       (SELECT count(*) FROM pg_class c WHERE c.relnamespace=n.oid AND c.relkind IN ('r','p') AND c.relrowsecurity) || '|' ||
+       (SELECT count(*) FROM pg_class c WHERE c.relnamespace=n.oid AND c.relkind IN ('r','p') AND c.relforcerowsecurity)
+FROM pg_namespace n WHERE n.nspname LIKE 'andril\_%' ESCAPE '\'
+ORDER BY n.nspname;
+'@
+    $actualCatalog = @(& $psql -X --no-password --set=ON_ERROR_STOP=1 --tuples-only --no-align `
+        --host $TargetHost --port $Port --username $DatabaseUser --dbname $TargetDatabase `
+        --command $catalogSql)
+    if ($LASTEXITCODE -ne 0 -or ($actualCatalog -join "`n") -cne ($expectedCatalog -join "`n")) {
+        throw 'Restored application catalog counts differ from backup. Keep the target for inspection.'
+    }
+    Write-Host "Application schema and catalog counts match ($($actualCatalog.Count) schemas)."
+    # pg_restore can omit an owner's explicit sequence SELECT/UPDATE ACL while retaining
+    # ownership. Reapply only the owner's privileges recorded in the checksummed sidecar.
+    $securitySql = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'security-recovery-catalog-readonly.sql') -Raw
+    $beforeSecurity = @(& $psql -X --no-password --set=ON_ERROR_STOP=1 --tuples-only --no-align `
+        --host $TargetHost --port $Port --username $DatabaseUser --dbname $TargetDatabase `
+        --command $securitySql)
+    if ($LASTEXITCODE -ne 0) { throw 'Could not inspect restored security before ACL repair.' }
+    foreach ($entry in $expectedSecurity) {
+        $parts = $entry -split "`t", 3
+        if ($parts.Count -ne 3 -or $parts[0] -ne 'relation') { continue }
+        $value = @($parts[2] | ConvertFrom-Json)
+        if ($value[0] -ne 'S') { continue }
+        $name = $parts[1] -split '\.', 2
+        $owner = [string]$value[1]
+        if ($name.Count -ne 2 -or $name[0] -cnotmatch '^[a-z_][a-z0-9_]*$' -or
+            $name[1] -cnotmatch '^[a-z_][a-z0-9_]*$' -or $owner -cnotmatch '^[a-z_][a-z0-9_]*$') {
+            throw 'Unsafe sequence or owner identifier in security sidecar.'
+        }
+        $actualEntry = @($beforeSecurity | Where-Object { $_.StartsWith("relation`t$($parts[1])`t") }) | Select-Object -First 1
+        if (-not $actualEntry) { throw 'Restored sequence is absent.' }
+        $actualParts = $actualEntry -split "`t", 3
+        $actualValue = @($actualParts[2] | ConvertFrom-Json)
+        foreach ($grant in @($value[2])) {
+            if ($grant[0] -cne $owner -or $grant[1] -cne $owner -or
+                $grant[2] -cnotin @('SELECT','UPDATE','USAGE')) { continue }
+            $present = @($actualValue[2] | Where-Object {
+                $_[0] -ceq $owner -and $_[1] -ceq $owner -and $_[2] -ceq $grant[2] -and $_[3] -eq $grant[3]
+            }).Count -gt 0
+            if ($present) { continue }
+            $grantSql = "SET ROLE `"$owner`"; GRANT $($grant[2]) ON SEQUENCE `"$($name[0])`".`"$($name[1])`" TO `"$owner`""
+            if ($grant[3] -eq $true) { $grantSql += ' WITH GRANT OPTION' }
+            $grantSql += '; RESET ROLE'
+            & $psql -X --no-password --set=ON_ERROR_STOP=1 --quiet `
+                --host $TargetHost --port $Port --username $DatabaseUser --dbname $TargetDatabase `
+                --command "$grantSql;"
+            if ($LASTEXITCODE -ne 0) { throw 'Could not restore owner sequence privilege.' }
+        }
+    }
+    $actualSecurity = @(& $psql -X --no-password --set=ON_ERROR_STOP=1 --tuples-only --no-align `
+        --host $TargetHost --port $Port --username $DatabaseUser --dbname $TargetDatabase `
+        --command $securitySql)
+    $canonicalExpected = @($expectedSecurity | ForEach-Object { Normalize-PolicyLine $_ })
+    $canonicalActual = @($actualSecurity | ForEach-Object { Normalize-PolicyLine $_ })
+    if ($LASTEXITCODE -ne 0 -or ($canonicalActual -join "`n") -cne ($canonicalExpected -join "`n")) {
+        $differences = @(Compare-Object -ReferenceObject $canonicalExpected -DifferenceObject $canonicalActual | Select-Object -First 8 | ForEach-Object {
+            $parts = $_.InputObject -split "`t", 3
+            "$($_.SideIndicator):$($parts[0]):$($parts[1])"
+        })
+        $policyKey = "policy`tandril_chat.call_sessions.chat_calls_transition`t"
+        $expectedPolicy = @($canonicalExpected | Where-Object { $_.StartsWith($policyKey) }) | Select-Object -First 1
+        $actualPolicy = @($canonicalActual | Where-Object { $_.StartsWith($policyKey) }) | Select-Object -First 1
+        $firstDifference = 0
+        while ($firstDifference -lt [Math]::Min($expectedPolicy.Length,$actualPolicy.Length) -and
+               $expectedPolicy[$firstDifference] -ceq $actualPolicy[$firstDifference]) { $firstDifference++ }
+        $offset = [Math]::Max(0,$firstDifference-30)
+        $expectedFragment = $expectedPolicy.Substring($offset,[Math]::Min(100,$expectedPolicy.Length-$offset))
+        $actualFragment = $actualPolicy.Substring($offset,[Math]::Min(100,$actualPolicy.Length-$offset))
+        throw "Restored security catalog differs from backup: $($differences -join ', '); policy offset=$firstDifference expected=$expectedFragment actual=$actualFragment"
+    }
+    Write-Host "Security recovery catalog matches ($($actualSecurity.Count) rows)."
     Write-Host "Local restore completed to '$TargetDatabase'. It was not dropped. Review and retain recovery-test evidence before cleanup."
 }
 finally {

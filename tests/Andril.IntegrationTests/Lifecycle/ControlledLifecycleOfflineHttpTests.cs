@@ -240,6 +240,22 @@ public sealed class ControlledLifecycleOfflineHttpTests
         Assert.Null(services.GetService<IModuleLifecycleStore>());
     }
 
+    [Fact]
+    public void VerifiedAccountLifecycle_ResolvesOwnerAuthorityAndLifecycleServiceWithoutCircularHang()
+    {
+        using var factory = new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
+        {
+            builder.UseSetting("AccountLifecycle:Modules:Enabled", "true");
+            builder.UseSetting("AccountLifecycle:Owner:Enabled", "true");
+            builder.UseSetting("ConnectionStrings:AndrilAccounts", "Host=127.0.0.1;Port=55550;Database=andril;Username=u;Password=p");
+        });
+        using var scope = factory.Services.CreateScope();
+        var authority = scope.ServiceProvider.GetRequiredService<Andril.Persistence.Accounts.IAccountOwnerLifecycleAuthority>();
+        var service = scope.ServiceProvider.GetRequiredService<OfflineModuleLifecycleService>();
+        Assert.NotNull(authority);
+        Assert.NotNull(service);
+    }
+
     private static async Task<HttpResponseMessage> Post(ControlledLifecycleHost host, string operation, string body, string? key = null)
     {
         using var request = new HttpRequestMessage(HttpMethod.Post, Root + "/learning/" + operation)

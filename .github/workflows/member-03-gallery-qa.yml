@@ -2,7 +2,7 @@ name: ANDRIL Member-03 Gallery QA
 
 on:
   push:
-    branches: [Member-3]
+    branches: [Develop, Member-3]
   pull_request:
     branches: [Develop]
     types: [opened, synchronize, reopened]
@@ -10,13 +10,17 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: member03-gallery-qa-${{ github.ref }}
+  cancel-in-progress: false
+
 defaults:
   run:
     shell: pwsh
 
 jobs:
   gallery-postgres:
-    if: github.event_name == 'push' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'Member-3')
+    if: github.event_name == 'push' || (github.event.pull_request.head.repo.full_name == github.repository && (github.event.pull_request.head.ref == 'Member-3' || github.event.pull_request.head.ref == 'Member-5'))
     runs-on: ubuntu-24.04
     timeout-minutes: 50
     services:
@@ -36,6 +40,12 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 2
+      - uses: actions/cache@v4
+        with:
+          path: ~/.nuget/packages
+          key: nuget-gallery-${{ runner.os }}-${{ hashFiles('**/*.csproj') }}
+          restore-keys: |
+            nuget-gallery-${{ runner.os }}-
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
         with:
           global-json-file: global.json

@@ -26,9 +26,10 @@ function Test-QaPositiveInteger($Value) {
     ($Value -is [int] -or $Value -is [long]) -and $Value -gt 0 -and $Value -le [int]::MaxValue
 }
 
-function Read-QaHistoryDispositions([string]$Path) {
-    # Exact complete-record authorization: thirteen unchanged records, three Catalogue SEC06 dispositions,
-    # and exact F01 occurrence under AND-M6-M2-CATALOGUE-F01-FINAL-EXECUTION-AUTH-20261130.
+function Read-QaHistoryDispositions([string]$Path, [switch]$RequireComplete) {
+    # Exact complete-record authorization: thirteen unchanged FIX03/SEC01 records,
+    # five non-STEP54 Catalogue occurrences (including this PUB-06 record) and two STEP54 dispositions.
+    # New fingerprints require independent M2 reviewer acceptance before merge.
     # Canonical field order is $fields below, LF-separated UTF-8.
     # All metadata, including evidence, introducing commit and decision, is pinned.
     $approvedRecordHashes = @{
@@ -49,6 +50,9 @@ function Read-QaHistoryDispositions([string]$Path) {
         'f8f30f25cbb2501760d51e3b2a4941b9a4b45b2b:contracts/flutter/learning_catalogue_v1.g.dart:generic-api-key:2' = 'ae62624ebdb49136bc2baa79d942539bffc358a66b1f665751729fde9a6edce1'
         '3238d4d28fc51eaebc9ba56443fe1d2e2abfb661:contracts/flutter/learning_catalogue_v1.g.dart:generic-api-key:2' = 'c6385cb8f41b6c6494c90964c387ad2f863e73c38e55f481c9e6e07d099d202d'
         '078e26a4fcd3185d9e0cbbd70cbb023b85ef76d2:contracts/flutter/learning_catalogue_v1.g.dart:generic-api-key:2' = '149fb6a892c9eaebafeef5810cf40b788788405baa231c889a6dee88928eff7a'
+        '0fca296724e42f3cfb2be04835746ac296a9acfe:contracts/flutter/learning_catalogue_v1.g.dart:generic-api-key:2' = '8d9528a0406660aae337a4bc3e6498aeffc87e2eeee13a7bdb288881a1b94941'
+        '9e66a1876e100c5d0c96544ec247401aea29f75e:contracts/flutter/learning_catalogue_v1.g.dart:generic-api-key:2' = 'fff60372a5dc978263152dd6c18b72b3926b384f40f89ac87a6f1e741b46f19c'
+        '07bd7c48bd2753b16460696a1505eea0a0bd1a4f:tests/Andril.SecurityTests/Groups/GroupMembershipControllerTests.cs:generic-api-key:487' = '126bc15653ac7978cd3ff5a1d3d487250ba6e7a7fce473757ccc633f27b1e432'
     }
     $records = Read-QaJsonFile $Path
     if ($records -isnot [array] -or $records.Count -eq 0) { throw 'Invalid historical disposition manifest.' }
@@ -79,7 +83,46 @@ function Read-QaHistoryDispositions([string]$Path) {
         }
         $entries.Add($record.fingerprint, $record)
     }
+    if ($RequireComplete -and $entries.Count -ne $approvedRecordHashes.Count) {
+        throw 'Incomplete approved historical disposition inventory.'
+    }
     return ,$entries
+}
+
+function Get-QaHistoryScope([string]$Repository, [string]$Revision, $Dispositions) {
+    if ($null -eq $Dispositions -or ($Revision -cne 'HEAD' -and $Revision -cnotmatch '^[0-9a-f]{40}$')) {
+        throw 'Invalid scanner history scope.'
+    }
+    $shallow = & git -C $Repository rev-parse --is-shallow-repository 2>$null
+    if ($LASTEXITCODE -ne 0 -or $shallow -cne 'false') { throw 'Cannot verify complete scanner history.' }
+    $boundary = & git -C $Repository rev-parse --verify ($Revision + '^{commit}') 2>$null
+    if ($LASTEXITCODE -ne 0 -or $boundary -cnotmatch '^[0-9a-f]{40}$') { throw 'Cannot verify scanner revision.' }
+    $traversal = @('--full-history', '--diff-merges=first-parent')
+    $commits = @(& git -C $Repository log @traversal --format=%H --no-patch $boundary 2>$null)
+    if ($LASTEXITCODE -ne 0 -or $commits.Count -eq 0) { throw 'Cannot enumerate scanner history.' }
+
+    $reachable = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    foreach ($commit in $commits) {
+        if ($commit -cnotmatch '^[0-9a-f]{40}$' -or !$reachable.Add($commit)) {
+            throw 'Invalid scanner traversal output.'
+        }
+    }
+    if (!$reachable.Contains($boundary)) { throw 'Scanner traversal omitted its verified revision.' }
+
+    $expected = [Collections.Generic.Dictionary[string, object]]::new([StringComparer]::Ordinal)
+    $outside = [Collections.Generic.List[string]]::new()
+    foreach ($key in $Dispositions.Keys) {
+        $entry = $Dispositions[$key]
+        if ($reachable.Contains($entry.commit)) { $expected.Add($key, $entry) }
+        else { $outside.Add($key) }
+    }
+    [pscustomobject]@{
+        revision = $boundary
+        logOptions = ($traversal + $boundary) -join ' '
+        commitCount = $reachable.Count
+        expected = $expected
+        outside = $outside.ToArray()
+    }
 }
 
 function Get-QaGitleaksResult([string]$Mode, [int]$ExitCode, [string]$Report, $Dispositions) {

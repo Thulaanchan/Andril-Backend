@@ -92,6 +92,7 @@ public sealed class LearningFoundationBoundaryTests
         var calls = ProductionApiCalls();
         Assert.DoesNotContain(calls.SelectMany(MemberTypes), type => IsLearningBoundaryType(type) && !IsApprovedPrivateDocumentContract(type));
         var services = ProductionServices();
+        Assert.DoesNotContain(services, descriptor => descriptor.ServiceType == typeof(ILearningConnectionAccessReader));
         Assert.DoesNotContain(services, descriptor => IsLearningBoundaryType(descriptor.ServiceType) ||
             (descriptor.ImplementationType is { } implementation && IsLearningBoundaryType(implementation)) ||
             (descriptor.ImplementationInstance is { } instance && IsLearningBoundaryType(instance.GetType())));
@@ -172,7 +173,7 @@ public sealed class LearningFoundationBoundaryTests
             typeof(CvSectionCategory), typeof(CvSection), typeof(CvSection.Entry), typeof(CvStructuredFields),
             typeof(LearningCv), typeof(CvPreview), typeof(CvPdfDocument),typeof(ILearningPortfolioRepository),
             typeof(PortfolioTemplate),typeof(PortfolioProject),typeof(PortfolioSaveChange),typeof(PortfolioOperationState),
-            typeof(PortfolioReadResult),typeof(PortfolioListResult),typeof(PortfolioDeleteResult),typeof(PortfolioPreviewResult),
+            typeof(PortfolioReadResult),typeof(PortfolioListResult),typeof(PortfolioDeleteResult),typeof(PortfolioPreviewResult),typeof(PortfolioPdfResult),typeof(PortfolioPdfDocument),
             typeof(LearningPortfolio),typeof(PortfolioPreview),typeof(ILearningActivitiesRepository),typeof(LearningActivityKind),
             typeof(LearningActivityAction),typeof(LearningActivityResult),typeof(LearningActivityView),typeof(LearningActivityOutcome),
             typeof(CreateLearningActivityRequest),typeof(ChangeLearningActivityRequest),typeof(ILearningXpRepository),
@@ -191,7 +192,10 @@ public sealed class LearningFoundationBoundaryTests
             typeof(Andril.Learning.Interfaces.LearningCataloguePublication),typeof(Andril.Learning.Interfaces.LearningCatalogueSkill),typeof(Andril.Learning.Interfaces.LearningCatalogueCategory),typeof(LearningSkillCatalogueStatus),
             typeof(Andril.Learning.Interfaces.ILearningHomeReader),typeof(LearningHomeResult),typeof(LearningHomeView),typeof(LearningHomeSkill),typeof(LearningHomeGoal),
             typeof(Andril.Learning.Interfaces.ILearningSetupMutationRepository),typeof(Andril.Learning.Interfaces.ILearningSetupRepository),typeof(Andril.Learning.Interfaces.ILearningSetupAccessBoundary),
-            typeof(LearningPreferencesApplicationService),typeof(Andril.Learning.Interfaces.LearningSetupWriteOutcome),typeof(Andril.Learning.Interfaces.LearningGoalChange),typeof(Andril.Learning.Interfaces.LearningGoalChangeKind) }.Contains(type);
+            typeof(LearningPreferencesApplicationService),typeof(Andril.Learning.Interfaces.LearningSetupWriteOutcome),typeof(Andril.Learning.Interfaces.LearningGoalChange),typeof(Andril.Learning.Interfaces.LearningGoalChangeKind),
+            typeof(ILearningPartnerDiscoveryReader),typeof(LearningPartnerDiscoverySnapshot),typeof(LearningPartnerEvidence),typeof(LearningPartnerField),typeof(LearningDiscoveryDecision),typeof(LearningDiscoveryLifecycle),
+            // M1 approved: narrowly scoped communication lookup; returns only an accepted peer profile ID.
+            typeof(ILearningConnectionAccessReader) }.Contains(type);
 
     [Fact]
     public void ApprovedCatalogueSetupHomeCompositionPreservesRealM2AndCannotInstallCurationOrStandalonePersistence()
@@ -271,7 +275,7 @@ public sealed class LearningFoundationBoundaryTests
         builder.Services.AddVerifiedLearningPrivatePortfolios(configuration);builder.Services.AddVerifiedLearningPrivateDiary(configuration);
         await using var app=builder.Build();app.MapVerifiedLearningPrivatePortfolios();app.MapVerifiedLearningPrivateDiary();
         var endpoints=((IEndpointRouteBuilder)app).DataSources.SelectMany(s=>s.Endpoints).OfType<RouteEndpoint>().ToArray();
-        Assert.Equal((portfolios?9:0)+(diary?5:0),endpoints.Length);
+        Assert.Equal((portfolios?10:0)+(diary?5:0),endpoints.Length);
         Assert.All(endpoints,endpoint=>{Assert.NotEmpty(endpoint.Metadata.GetOrderedMetadata<IAuthorizeData>());Assert.Null(endpoint.Metadata.GetMetadata<IAllowAnonymous>());Assert.StartsWith("/api/learning/",endpoint.RoutePattern.RawText);});
     }
 
@@ -415,6 +419,7 @@ public sealed class LearningFoundationBoundaryTests
             ["Learning:OwnerActivities:Enabled"]=owners.ToString(),["Learning:OwnerActivities:RuntimeRole"]="metadata_owner",
             ["Learning:PeerActivities:Enabled"]=peers.ToString(),["Learning:PeerActivities:RuntimeRole"]="metadata_peer"}).Build();
         var services=ProductionServices(configuration);Assert.Equal(owners||peers?1:0,services.Count(s=>s.ServiceType==typeof(ILearningActivitiesRepository)));
+        Assert.Equal(peers?1:0,services.Count(s=>s.ServiceType==typeof(ILearningConnectionAccessReader)));
         Assert.DoesNotContain(services,s=>s.ServiceType==typeof(ILearningActivityAuthority)||s.ServiceType==typeof(DbContextOptions<LearningPeerActivitiesDbContext>));
         var builder=WebApplication.CreateBuilder(new WebApplicationOptions{EnvironmentName="Production"});builder.Services.AddAuthorization();builder.Services.AddVerifiedLearningOwnerActivities(configuration);
         await using var app=builder.Build();app.MapVerifiedLearningOwnerActivities();var endpoints=((IEndpointRouteBuilder)app).DataSources.SelectMany(s=>s.Endpoints).OfType<RouteEndpoint>().ToArray();Assert.Equal(owners||peers?4:0,endpoints.Length);

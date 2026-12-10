@@ -16,7 +16,13 @@ internal sealed class SupabaseMapPrivateMediaStorage(
 {
     internal const string Bucket = "hobbies-map-private";
     internal const int MaximumBytes = 10 * 1024 * 1024;
-    private static readonly HttpClient PrivateClient = new(new SocketsHttpHandler { AllowAutoRedirect = false });
+    private static readonly HttpClient PrivateClient = new(new SocketsHttpHandler
+    {
+        AllowAutoRedirect = false,
+        UseCookies = false,
+        PooledConnectionLifetime = TimeSpan.FromMinutes(2),
+        PooledConnectionIdleTimeout = TimeSpan.FromMinutes(1)
+    });
     private static readonly TimeSpan InspectionTimeout = TimeSpan.FromSeconds(30);
     private readonly HttpClient transport = client ?? PrivateClient;
     private readonly Uri trustedOrigin = ValidateOrigin(origin);

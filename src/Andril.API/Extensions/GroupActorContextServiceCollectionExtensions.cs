@@ -59,10 +59,15 @@ public static class GroupActorContextServiceCollectionExtensions
         _ = provider.GetRequiredService<IGroupAuthoritativeEvidenceProvider>();
     }
 
-    private static object CreateActor(IServiceProvider provider) => new GroupActorContext(
-        provider.GetRequiredService<IPrivateProfileService>(),
-        provider.GetRequiredService<IGroupAuthoritativeEvidenceProvider>(),
-        provider.GetService<TimeProvider>() ?? TimeProvider.System);
+    private static object CreateActor(IServiceProvider provider)
+    {
+        var profiles = provider.GetRequiredService<IPrivateProfileService>();
+        var evidence = provider.GetRequiredService<IGroupAuthoritativeEvidenceProvider>();
+        var clock = provider.GetService<TimeProvider>() ?? TimeProvider.System;
+        return provider.GetService<HobbiesClubC04Options>()?.EnforceC04Completion == true
+            ? GroupActorContext.CreateWithHobbiesC04Enforcement(profiles, evidence, clock)
+            : new GroupActorContext(profiles, evidence, clock);
+    }
 
     private static object ResolveInterface(IServiceProvider provider)
     {

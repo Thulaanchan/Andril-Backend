@@ -77,6 +77,21 @@ public sealed class SharedGroupsHttpPostgresTests
             SELECT count(*) AS "Value" FROM andril_groups.memberships WHERE departed_at_utc IS NULL
             """).SingleAsync());
 
+        // Exercise the POST leave alias against an active membership, not
+        // merely its conflict after a successful DELETE departure.
+        var secondApplicant = await fixture.SeedAsync("hobbies");
+        using var secondMember = Client(server, secondApplicant);
+        await Status(await secondMember.PostAsJsonAsync(group + "/join-requests", Club), HttpStatusCode.OK);
+        var secondRequest = await Pending();
+        var secondAdmission = await Json(await owner.PostAsJsonAsync(group + "/admissions", new
+            { module = "hobbies", groupKind = 2, requestId = secondRequest, approve = true }), HttpStatusCode.OK);
+        Assert.True(secondAdmission.GetProperty("membershipCreated").GetBoolean());
+        await Status(await secondMember.PostAsJsonAsync(group + "/leave", Club), HttpStatusCode.OK);
+        await Status(await secondMember.PostAsJsonAsync(group + "/leave", Club), HttpStatusCode.Conflict);
+        Assert.Equal(1L, await persisted.Database.SqlQueryRaw<long>("""
+            SELECT count(*) AS "Value" FROM andril_groups.memberships WHERE departed_at_utc IS NULL
+            """).SingleAsync());
+
         async Task<Guid> Pending()
         {
             var pending = Assert.Single((await Json(await owner.GetAsync(group + "/admissions" + ClubScope), HttpStatusCode.OK)).EnumerateArray());

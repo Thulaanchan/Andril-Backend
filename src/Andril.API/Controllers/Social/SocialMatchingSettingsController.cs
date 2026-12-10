@@ -19,6 +19,16 @@ public sealed record SocialMatchingPreferenceRequest(
     [property: JsonRequired] string[] ConnectionGoals);
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+[JsonNumberHandling(JsonNumberHandling.Strict)]
+public sealed record SocialDiscoveryPreferenceRequest(
+    [property: JsonRequired] string ShowMe, [property: JsonRequired] int MinAge,
+    [property: JsonRequired] int MaxAge, [property: JsonRequired] int MaxDistanceKm,
+    [property: JsonRequired] string[] Languages, [property: JsonRequired] string[] ConnectionGoals);
+
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed record SocialMatchingLanguagesRequest([property: JsonRequired] string[] Languages);
+
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record SocialRestrictionRequest([property: JsonRequired] bool Restricted);
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
@@ -34,6 +44,40 @@ public sealed record SocialLocationUpdateRequest([property: JsonRequired] decima
 public sealed class SocialMatchingSettingsController(PostgresSocialProfileEvidenceRepository profiles, PostgresSocialSafetyRepository safety)
     : ControllerBase
 {
+    [HttpGet("matching/preferences")]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public async Task<IActionResult> GetPreferences(CancellationToken token)
+    {
+        var owner = await profiles.ReadSelfAsync(token);
+        if (!owner.IsActive || !owner.IsOptedIn) return Forbid();
+        var saved = owner.Preferences;
+        if (saved is null) return NotFound();
+        // Deliberately project editable settings only: never serialize private evidence.
+        return Ok(new { saved.Discoverable, saved.ShowMe, saved.Ranges.MinAge, saved.Ranges.MaxAge,
+            saved.Ranges.MinDistanceKm, saved.Ranges.MaxDistanceKm, saved.Languages, saved.ConnectionGoals,
+            revision = owner.PreferencesRevision });
+    }
+
+    [HttpPatch("matching/preferences/languages"), StrictSocialJson]
+    [ProducesResponseType(StatusCodes.Status204NoContent)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status400BadRequest)]
+    public async Task<IActionResult> PatchLanguages([FromBody] SocialMatchingLanguagesRequest input, CancellationToken token)
+    {
+        await profiles.SetSelfLanguagesAsync(input.Languages, token);
+        return NoContent();
+    }
+
+    [HttpPatch("matching/preferences"), StrictSocialJson]
+    [ProducesResponseType(StatusCodes.Status204NoContent)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status400BadRequest)]
+    public async Task<IActionResult> PatchDiscovery([FromBody] SocialDiscoveryPreferenceRequest input, CancellationToken token)
+    {
+        await profiles.SetSelfDiscoveryPreferencesAsync(input.ShowMe, input.MinAge, input.MaxAge,
+            input.MaxDistanceKm, input.Languages, input.ConnectionGoals, token);
+        return NoContent();
+    }
+
     [HttpPut("matching/preferences"), StrictSocialJson]
     [ProducesResponseType(StatusCodes.Status204NoContent)]
     [ProducesResponseType<ProblemDetails>(StatusCodes.Status400BadRequest)]

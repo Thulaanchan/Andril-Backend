@@ -55,8 +55,12 @@ public sealed class PrivateProfileService(ICurrentUser user, IOnboardingIdentity
     internal static void ValidatePrerequisites(Guid accountId, string module, StarterModuleState state,
         IPolicyCatalogProvider catalog, TimeProvider clock)
     {
-        if (state.Membership is not { } membership || membership.AccountId != accountId || membership.Module != module
-            || (module == ModuleNames.Social && membership.SocialOptInAtUtc is null))
+        if (state.Membership is not { } membership || membership.AccountId != accountId)
+            throw new ProfileAccessDeniedException();
+        var starterAuthorized = membership.Module == module
+            && (module != ModuleNames.Social || membership.SocialOptInAtUtc is not null);
+        var lifecycleAuthorized = membership.Module != module && state.ActiveModuleLifecycleAuthorized;
+        if (!starterAuthorized && !lifecycleAuthorized)
             throw new ProfileAccessDeniedException();
         if (state.Demographics is not { } demographics || demographics.AccountId != accountId)
             throw new ProfileAccessDeniedException();

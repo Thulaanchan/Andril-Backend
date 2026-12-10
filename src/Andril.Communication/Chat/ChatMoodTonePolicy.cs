@@ -9,7 +9,10 @@ namespace Andril.Communication.Chat;
 /// </summary>
 internal static class ChatMoodTonePolicy
 {
-    internal static void Validate(ChatModule module, string? moodTone)
+    internal static void Validate(
+        ChatModule module,
+        string? moodTone,
+        IReadOnlySet<string>? approvedSocialMoodTones = null)
     {
         if (moodTone is null)
         {
@@ -21,8 +24,9 @@ internal static class ChatMoodTonePolicy
             throw new ArgumentException("MoodTone is only supported in Social.", nameof(moodTone));
         }
 
-        // Fail closed until the authoritative vocabulary is approved; do not
-        // normalize, infer, or silently discard an unapproved value.
-        throw new ArgumentException("The Social MoodTone vocabulary is pending approval.", nameof(moodTone));
+        // Only an explicit server configuration supplies the enabled vocabulary.
+        // Values are matched exactly; client input never expands the vocabulary.
+        if (approvedSocialMoodTones is null || !approvedSocialMoodTones.Contains(moodTone))
+            throw new ArgumentException("MoodTone is not enabled by the Social vocabulary configuration.", nameof(moodTone));
     }
 }

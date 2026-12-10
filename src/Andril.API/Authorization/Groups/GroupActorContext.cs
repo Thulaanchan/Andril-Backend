@@ -37,6 +37,8 @@ public sealed class GroupActorContext : IGroupActorContext
     /// <param name="profileService">The private module profile service.</param>
     /// <param name="evidenceProvider">The authoritative group evidence provider.</param>
     /// <param name="timeProvider">Optional time provider for evidence freshness evaluation.</param>
+    private bool _enforceHobbiesC04Completion;
+
     public GroupActorContext(
         IPrivateProfileService profileService,
         IGroupAuthoritativeEvidenceProvider evidenceProvider,
@@ -46,6 +48,15 @@ public sealed class GroupActorContext : IGroupActorContext
         _evidenceProvider = evidenceProvider ?? throw new ArgumentNullException(nameof(evidenceProvider));
         _timeProvider = timeProvider ?? TimeProvider.System;
     }
+
+    internal static GroupActorContext CreateWithHobbiesC04Enforcement(
+        IPrivateProfileService profileService,
+        IGroupAuthoritativeEvidenceProvider evidenceProvider,
+        TimeProvider? timeProvider = null) =>
+        new(profileService, evidenceProvider, timeProvider)
+        {
+            _enforceHobbiesC04Completion = true
+        };
 
     /// <inheritdoc />
     public async Task<AuthoritativeGroupProfileEvidence?> GetCurrentActorAsync(
@@ -155,6 +166,14 @@ public sealed class GroupActorContext : IGroupActorContext
             {
                 return null;
             }
+        }
+
+        // 6b. Enforce C04 Hobbies profile completion when activated for Hobbies Clubs runtime
+        if (_enforceHobbiesC04Completion
+            && string.Equals(normalizedModule, "hobbies", StringComparison.OrdinalIgnoreCase)
+            && (authorizedProfile is null || !PrivateProfileCompletionReader.EvaluateHobbiesProfile(authorizedProfile).IsComplete))
+        {
+            return null;
         }
 
         // 7. Return verified authoritative evidence preserving original timestamp and values

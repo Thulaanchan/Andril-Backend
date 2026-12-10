@@ -16,8 +16,42 @@ using Npgsql;
 
 namespace Andril.API.Extensions;
 
+internal sealed record HobbiesClubC04Options(bool EnforceC04Completion);
+
 public static class SharedGroupsRuntimeExtensions
 {
+    public static IServiceCollection AddVerifiedHobbiesClubs(this IServiceCollection services, IConfiguration configuration)
+    {
+        ArgumentNullException.ThrowIfNull(services);
+        ArgumentNullException.ThrowIfNull(configuration);
+
+        if (!configuration.GetValue<bool>("Hobbies:Clubs:Enabled"))
+        {
+            return services;
+        }
+
+        // Reject any Events configuration under Hobbies Clubs because Hobbies explicitly excludes Events.
+        if (configuration.GetValue<bool>("Hobbies:Clubs:EnableEvents")
+            || configuration.GetValue<bool>("Hobbies:Events:Enabled"))
+        {
+            throw new InvalidOperationException("Hobbies Clubs excludes Event capabilities.");
+        }
+
+        var clubsRole = configuration["Hobbies:Clubs:RuntimeRole"] ?? configuration["SharedGroups:RuntimeRole"];
+        var configured = new ConfigurationBuilder()
+            .AddConfiguration(configuration)
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["SharedGroups:EnablePersistence"] = "true",
+                ["SharedGroups:EnableHobbies"] = "true",
+                ["SharedGroups:EnforceHobbiesC04Completion"] = "true",
+                ["SharedGroups:RuntimeRole"] = clubsRole
+            })
+            .Build();
+
+        return services.AddVerifiedSharedGroupsPersistence(configured);
+    }
+
     public static IServiceCollection AddVerifiedSharedGroupsPersistence(this IServiceCollection services, IConfiguration configuration)
     {
         if (!configuration.GetValue<bool>("SharedGroups:EnablePersistence")) return services;
@@ -38,13 +72,16 @@ public static class SharedGroupsRuntimeExtensions
         if (configuration.GetValue<bool>("SharedGroups:EnableSocial")) modules.Add("social");
         if (modules.Count == 0) throw new InvalidOperationException("Enable at least one explicit Shared Groups module.");
 
+        var enforceHobbiesC04 = configuration.GetValue<bool>("SharedGroups:EnforceHobbiesC04Completion")
+            || configuration.GetValue<bool>("Hobbies:Clubs:Enabled");
         services.AddSingleton(new GroupsRuntime(role, modules));
+        services.TryAddSingleton(new HobbiesClubC04Options(enforceHobbiesC04));
         services.AddDbContext<GroupsDbContext>(options => options.UseNpgsql(settings.ConnectionString, provider =>
             provider.MigrationsHistoryTable(GroupsDbContextFactory.MigrationsHistoryTableName, GroupsDbContext.Schema)));
         services.TryAddSingleton(TimeProvider.System);
         services.TryAddScoped(provider => new GroupsPostgresScope(provider.GetRequiredService<AccountsDbContext>(),
             provider.GetRequiredService<DbContextOptions<GroupsDbContext>>(), provider.GetRequiredService<IPrivateProfileService>(),
-            provider.GetRequiredService<ICurrentUser>(), role, modules));
+            provider.GetRequiredService<ICurrentUser>(), role, modules, enforceHobbiesC04));
         services.TryAddScoped(provider => new PostgresGroupAuthorityWriter(provider.GetRequiredService<DbContextOptions<GroupsDbContext>>(),
             provider.GetRequiredService<ICurrentUser>(), provider.GetRequiredService<IOnboardingIdentity>(), role, modules));
         services.TryAddScoped<PostgresGroupEntryRepository>();
@@ -64,8 +101,8 @@ public static class SharedGroupsRuntimeExtensions
         services.AddGroupDiscoveryServices();
         services.AddGroupPersonalParticipationServices();
         services.TryAddSingleton<GroupDormancyCoordinator>();
-        services.TryAddScoped<IGroupLifecycleTransactionAuthority, UnavailableGroupLifecycleTransactionAuthority>();
-        services.TryAddScoped<IGroupMessageActivityAuthority, UnavailableGroupMessageActivityAuthority>();
+        services.TryAddScoped<IGroupLifecycleTransactionAuthority, PostgresGroupLifecycleTransactionAuthority>();
+        services.TryAddScoped<IGroupMessageActivityAuthority, PostgresGroupMessageActivityAuthority>();
         services.TryAddScoped<PostgresGroupLifecycleRepository>();
 
         if (configuration.GetValue<bool>("SharedGroups:EnableDormancyWorker"))
@@ -135,9 +172,8 @@ public static class SharedGroupsRuntimeExtensions
                 var accountSettings = new NpgsqlConnectionStringBuilder(accounts.Database.GetConnectionString());
                 if (groupSettings.Host != accountSettings.Host || groupSettings.Port != accountSettings.Port
                     || groupSettings.Database != accountSettings.Database || groupSettings.Username != accountSettings.Username
-                    || (await groups.Database.GetPendingMigrationsAsync(token)).Any()
-                    || (await accounts.Database.GetPendingMigrationsAsync(token)).Any())
-                    throw new InvalidOperationException("Shared Groups requires current Group and identity migrations on the same database.");
+                    || (await groups.Database.GetPendingMigrationsAsync(token)).Any())
+                    throw new InvalidOperationException("Shared Groups requires current Group migrations on the same database as Accounts.");
 
                 await using var transaction = await groups.Database.BeginTransactionAsync(token);
                 await VerifyAuthorityAsync(groups, token);
@@ -162,8 +198,12 @@ public static class SharedGroupsRuntimeExtensions
                         ('andril_groups.pair_is_blocked(uuid,uuid,text)', 'andril_social.social_profile_blocks', {runtime.Modules.Contains("social")}),
                         ('andril_groups.profile_is_restricted(uuid,text)', 'andril_social.social_profile_restrictions', {runtime.Modules.Contains("social")})
                     ) AS dependencies(signature, relation_name, required)
-                    LEFT JOIN pg_proc f ON f.oid = to_regprocedure(dependencies.signature)
-                    LEFT JOIN pg_class relation ON relation.oid = to_regclass(dependencies.relation_name)
+                    LEFT JOIN pg_namespace fn ON fn.nspname = split_part(dependencies.signature, '.', 1)
+                    LEFT JOIN pg_proc f ON f.pronamespace = fn.oid
+                        AND f.proname || '(' || replace(oidvectortypes(f.proargtypes), ', ', ',') || ')' = split_part(dependencies.signature, '.', 2)
+                    LEFT JOIN pg_namespace rn ON rn.nspname = split_part(dependencies.relation_name, '.', 1)
+                    LEFT JOIN pg_class relation ON relation.relnamespace = rn.oid
+                        AND relation.relname = split_part(dependencies.relation_name, '.', 2)
                     LEFT JOIN pg_roles owner_role ON owner_role.oid = f.proowner
                     WHERE dependencies.required AND (f.oid IS NULL OR relation.oid IS NULL OR NOT f.prosecdef
                         OR NOT has_schema_privilege(f.proowner, relation.relnamespace, 'USAGE')
@@ -187,7 +227,8 @@ public static class SharedGroupsRuntimeExtensions
                                     AND p.polcmd IN ('*','r') AND EXISTS (SELECT FROM unnest(p.polroles) role_id WHERE
                                         CASE WHEN role_id = 0 THEN true ELSE pg_has_role(f.proowner, role_id, 'USAGE') END)))))
                         OR (dependencies.relation_name LIKE 'andril_social.%' AND NOT coalesce(
-                            has_function_privilege(f.proowner, to_regprocedure('andril_social.social_safety_lock()'), 'EXECUTE'), false)))
+                            has_function_privilege(f.proowner, (SELECT p.oid FROM pg_proc p JOIN pg_namespace pn ON pn.oid = p.pronamespace
+                                WHERE pn.nspname = 'andril_social' AND p.proname = 'social_safety_lock' AND p.pronargs = 0), 'EXECUTE'), false)))
                 ) AS "Value"
                 """).SingleAsync(token);
             if (!ready) throw new InvalidOperationException("A selected Shared Groups module lacks its canonical database authority.");
@@ -197,11 +238,14 @@ public static class SharedGroupsRuntimeExtensions
         {
             bool ready = await groups.Database.SqlQueryRaw<bool>("""
                 SELECT EXISTS (
-                    SELECT FROM pg_class entitlement
-                    JOIN pg_class journal ON journal.oid = to_regclass('andril_economy.premium_entitlement_transitions')
-                    JOIN pg_proc apply ON apply.oid = to_regprocedure('andril_economy.apply_subscription_transition(uuid,uuid,timestamptz,integer,timestamptz,text,text)')
-                    JOIN pg_proc revision ON revision.oid = to_regprocedure('andril_economy.subscription_transition_revision(uuid)')
-                    WHERE entitlement.oid = to_regclass('andril_economy.premium_entitlements')
+                    SELECT FROM pg_namespace econ_ns
+                    JOIN pg_class entitlement ON entitlement.relnamespace = econ_ns.oid AND entitlement.relname = 'premium_entitlements'
+                    JOIN pg_class journal ON journal.relnamespace = econ_ns.oid AND journal.relname = 'premium_entitlement_transitions'
+                    JOIN pg_proc apply ON apply.pronamespace = econ_ns.oid AND apply.proname = 'apply_subscription_transition'
+                        AND replace(oidvectortypes(apply.proargtypes), ', ', ',') = 'uuid,uuid,timestamp with time zone,integer,timestamp with time zone,text,text'
+                    JOIN pg_proc revision ON revision.pronamespace = econ_ns.oid AND revision.proname = 'subscription_transition_revision'
+                        AND replace(oidvectortypes(revision.proargtypes), ', ', ',') = 'uuid'
+                    WHERE econ_ns.nspname = 'andril_economy'
                         AND entitlement.relrowsecurity AND NOT entitlement.relforcerowsecurity
                         AND journal.relkind = 'r' AND journal.relrowsecurity AND NOT journal.relforcerowsecurity
                         AND apply.prosecdef AND revision.prosecdef AND apply.proowner = entitlement.relowner

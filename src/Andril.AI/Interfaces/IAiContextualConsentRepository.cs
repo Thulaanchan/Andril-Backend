@@ -53,10 +53,51 @@ public sealed record AiConsentSystemResult(AiConsentSystemInvalidation Event, Ai
 /// </summary>
 public interface IAiContextualConsentRepository
 {
+    /// <summary>Issue the first consent offer for an independently recorded explicit user request
+    /// and selected, existing self-scoped operation. Resolve epochs and write the offer/journal
+    /// in the same transaction. Never create a conversation, grant, attempt or interaction event
+    /// from client assertions. An exact replay can reconcile only an awaiting offer.</summary>
+    Task<AiConsentResult> IssueOfferForVerifiedRequestAsync(AiOperationReference operation,
+        AiConsentPurpose purpose, Guid requestId, Guid explicitRequestEvidenceId,
+        CancellationToken cancellationToken = default) =>
+        Task.FromResult(new AiConsentResult(AiConsentOutcome.Denied));
+
+    /// <summary>Recover an existing, still-live consent reference from server state.
+    /// Never creates a conversation, operation, evidence or grant. The caller's operation is a
+    /// lookup selector; the repository must reauthorize its exact scope and current epochs in
+    /// one transaction. No provider dispatch or public acquisition route is implied.</summary>
+    Task<AiConsentReference?> RecoverExistingReferenceAsync(AiOperationReference operation, AiConsentPurpose purpose,
+        CancellationToken cancellationToken = default) => Task.FromResult<AiConsentReference?>(null);
+
     Task<AiConsentLifecycle?> ReadLifecycleAsync(AiOperationReference operation, CancellationToken cancellationToken = default);
     Task<AiConsentResult> ApplyAsync(AiConsentRequest request, AiConsentLifecycle lifecycle, CancellationToken cancellationToken = default);
     Task<AiConsentResult> ReadStatusAsync(AiConsentReference reference, AiConsentLifecycle lifecycle, CancellationToken cancellationToken = default);
     Task<AiConsentResult> CheckPendingAsync(AiConsentPendingReference pending, AiConsentLifecycle lifecycle, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Canonically settles a verified Started attempt to Completed while preserving revocation and exact attempt/revision evidence.
+    /// Default interface implementation fails closed when a repository does not support canonical settlement.
+    /// </summary>
+    Task<AiConsentResult> CompleteAttemptAsync(AiConsentPendingReference pending, AiConsentLifecycle lifecycle, CancellationToken cancellationToken = default) =>
+        Task.FromResult(new AiConsentResult(AiConsentOutcome.Denied));
+
+    /// <summary>
+    /// Canonically settles a verified Started attempt to Failed while preserving revocation and exact attempt/revision evidence.
+    /// Default interface implementation fails closed when a repository does not support canonical settlement.
+    /// </summary>
+    Task<AiConsentResult> FailAttemptAsync(AiConsentPendingReference pending, AiConsentLifecycle lifecycle, CancellationToken cancellationToken = default) =>
+        Task.FromResult(new AiConsentResult(AiConsentOutcome.Denied));
+
+
+    /// <summary>One durable execution claim for the exact admitted attempt; duplicates never grant execution.</summary>
+    Task<AiConsentResult> ClaimExecutionAsync(AiConsentPendingReference pending, CancellationToken cancellationToken = default) =>
+        Task.FromResult(new AiConsentResult(AiConsentOutcome.Denied));
+    /// <summary>Atomically complete a claimed attempt and bind the exact UTF-8 SHA-256 result digest. No content is journaled.</summary>
+    Task<AiConsentResult> CompleteResultAsync(AiConsentPendingReference pending, string resultDigest, CancellationToken cancellationToken = default) =>
+        Task.FromResult(new AiConsentResult(AiConsentOutcome.Denied));
+    /// <summary>Fresh disclosure authorization, separate from settlement. Never authorizes execution or restores consent.</summary>
+    Task<AiConsentResult> CheckCompletedResultAsync(AiConsentPendingReference pending, string resultDigest, CancellationToken cancellationToken = default) =>
+        Task.FromResult(new AiConsentResult(AiConsentOutcome.Denied));
 
     /// <summary>PROTECTED SYSTEM boundary: independently authorize internal caller and verify exact
     /// event scope/reason/epoch in authoritative lifecycle event storage. No current end-user session

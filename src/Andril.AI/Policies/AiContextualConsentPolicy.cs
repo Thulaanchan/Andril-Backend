@@ -20,7 +20,8 @@ public enum AiConsentDecision { Unknown = 0, Allow = 1, NotNow = 2 }
 public enum AiConsentOutcome
 {
     Unknown, Offered, DecisionRecorded, Started, Status, Withdrawn, AlreadyRecorded,
-    ContinuationVerified, Suppressed, Denied, Expired, Revoked, Conflict, ReconciliationRequired, CompletedWithdrawalPolicyPending
+    ContinuationVerified, Suppressed, Denied, Expired, Revoked, Conflict, ReconciliationRequired,
+    CompletedWithdrawalPolicyPending, Completed, Failed, ExecutionClaimed, DisclosureVerified
 }
 public enum AiConsentRevocationReason
 {

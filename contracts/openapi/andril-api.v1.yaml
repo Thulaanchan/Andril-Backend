@@ -25,6 +25,30 @@ security:
   - supabaseBearer: []
 components:
   schemas:
+    IncomingCallsHttpResponse:
+      type: object
+      additionalProperties: false
+      required: [items, nextCursor]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/IncomingCallItem' }
+        nextCursor:
+          type: string
+          nullable: true
+          maxLength: 2048
+    IncomingCallItem:
+      type: object
+      additionalProperties: false
+      required: [callId, conversationId, module, callType, status, version, updatedAtUtc]
+      properties:
+        callId: { type: string, format: uuid }
+        conversationId: { type: string, format: uuid }
+        module: { type: string, enum: [learning, hobbies, social] }
+        callType: { type: string, enum: [audio, video] }
+        status: { type: string, enum: [ringing] }
+        version: { type: integer, format: int64, minimum: 1 }
+        updatedAtUtc: { type: string, format: date-time }
     QuestionnaireOptionDto:
       type: object
       additionalProperties: false
@@ -68,8 +92,8 @@ components:
       properties:
         nextStep:
           type: string
-          enum: [initialize_account, complete_demographics, age_ineligible, review_policies, select_starter, profile_setup]
-          description: Derived on every read from server records. age_ineligible blocks progression. profile_setup remains the final step identifier even when Social setup is complete. Check onboardingComplete to distinguish those states.
+          enum: [initialize_account, complete_demographics, age_ineligible, review_policies, select_starter, profile_setup, activate_module, reactivate_module, create_private_profile, complete_module_setup, onboarding_complete, account_restricted]
+          description: Derived on every read from server records. age_ineligible and account_restricted block progression.
         progress:
           type: object
           additionalProperties: false
@@ -88,7 +112,7 @@ components:
               type: boolean
             privateProfileComplete:
               type: boolean
-              description: True only for approved Social-first completion from confirmed identity, initialized account, current Terms/Privacy, age 18+, explicit persisted opt-in, Social starter membership and an owner-scoped profile with a valid display name. Biography, photo, interests, preferences and questionnaire are optional. Learning and Hobbies remain false. This is never module-entry authorization.
+              description: True when the authenticated account meets current module-specific completion requirements for its active starter module (Learning setup + canonical profile, Hobbies C04 canonical profile, or Social 18+ opt-in profile).
         selectedModule:
           type: string
           nullable: true
@@ -97,14 +121,33 @@ components:
         blockingDependency:
           type: string
           nullable: true
-          enum: [private_profile_infrastructure, private_profile_missing, social_display_name, approved_profile_contract, null]
-          description: Null for an approved complete Social private profile; social_display_name indicates a missing or invalid stored Social name. A null dependency does not grant module entry. Other modules retain their existing dependencies.
+          enum: [private_profile_infrastructure, private_profile_missing, social_display_name, social_profile_visibility, hobbies_display_name, hobbies_profile_bio, hobbies_profile_visibility, learning_display_name, learning_profile_bio, learning_profile_visibility, learning_setup_incomplete, learning_setup_unavailable, account_standing_restricted, module_lifecycle_inactive, module_not_active, approved_profile_contract, null]
+          description: Null when the selected module satisfies current admission prerequisites and profile/setup evidence.
         onboardingComplete:
           type: boolean
-          description: True only when the authenticated Social starter currently meets all approved setup requirements, including private-profile completion. Learning and Hobbies remain false. This flag does not grant module access.
+          description: True when the authenticated user currently satisfies all approved onboarding, standing, and module-specific profile/setup requirements for selectedModule.
         moduleHomeAuthorized:
           type: boolean
-          enum: [false]
+          description: Server-authoritative module Home admission result; true only when verified identity, active owner standing, active module lifecycle, starter/age/policy prerequisites, canonical profile, and module-specific evidence all succeed.
+    ModuleHomeAdmissionResponse:
+      type: object
+      additionalProperties: false
+      required: [module, admitted, onboardingComplete, moduleHomeAuthorized, nextStep, blockingDependency]
+      properties:
+        module:
+          type: string
+          enum: [learning, hobbies, social]
+        admitted:
+          type: boolean
+        onboardingComplete:
+          type: boolean
+        moduleHomeAuthorized:
+          type: boolean
+        nextStep:
+          type: string
+        blockingDependency:
+          type: string
+          nullable: true
     StarterModuleSelection:
       type: object
       additionalProperties: false
@@ -349,6 +392,31 @@ components:
           type: boolean
           readOnly: true
           description: True exactly when readAtUtc is non-null; not proof of push delivery.
+    CurrentAccountSession:
+      type: object
+      additionalProperties: false
+      required: [sessionId, valid, validUntilUtc, checkpoint, revision]
+      properties:
+        sessionId: { type: string, format: uuid }
+        valid: { type: boolean, enum: [true] }
+        validUntilUtc: { type: string, format: date-time, nullable: true }
+        checkpoint: { type: string, minLength: 1 }
+        revision: { type: integer, format: int64, minimum: 1 }
+    RevokeAccountSessionRequest:
+      type: object
+      additionalProperties: false
+      required: [expectedRevision]
+      properties:
+        expectedRevision: { type: integer, format: int64, minimum: 0 }
+        operation: { type: string, enum: [revoke, invalidate], default: revoke }
+    RevokeAccountSessionResult:
+      type: object
+      additionalProperties: false
+      required: [sessionId, operation, revision]
+      properties:
+        sessionId: { type: string, format: uuid }
+        operation: { type: string, enum: [revoke, invalidate] }
+        revision: { type: integer, format: int64, minimum: 1 }
     AccountProblem:
       type: object
       properties:
@@ -575,6 +643,433 @@ components:
         and top-level email_confirmed_at through the configured Auth endpoint. This
         does not establish onboarding completion, module eligibility or instant revocation.
 paths:
+  /api/v1/communication/chat/conversations:
+    get:
+      operationId: listChatConversations
+      summary: List module-scoped conversations for the active caller
+      description: Requires Communication:Chat:Enabled, confirmed identity, and active module standing. No-store response.
+      parameters:
+        - { name: module, in: query, required: true, schema: { type: string, enum: [learning, hobbies, social] } }
+        - { name: limit, in: query, required: false, schema: { type: integer, minimum: 1, maximum: 100 } }
+      responses:
+        '200': { description: Authorized conversation summaries for this module. }
+        '400': { description: Invalid query parameters. }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: Active module authorization denied. }
+    post:
+      operationId: createChatConversation
+      summary: Create or retrieve an authorized direct conversation
+      description: Requires Communication:Chat:Enabled, confirmed identity, and an active Social match or accepted Hobbies connection with exact direct peer binding.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [module, conversationId, peerProfileId]
+              properties:
+                module: { type: string, enum: [learning, hobbies, social] }
+                conversationId: { type: string, format: uuid }
+                peerProfileId: { type: string, format: uuid }
+      responses:
+        '200': { description: Conversation created or retrieved. }
+        '400': { description: Invalid request. }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: Relationship or peer authorization denied. }
+  /api/v1/communication/chat/conversations/group:
+    post:
+      operationId: syncGroupChatConversation
+      summary: Create or synchronize a group chat conversation with active group memberships
+      description: Requires Communication:Chat:Enabled, confirmed identity, and active group membership.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [module, conversationId, groupId]
+              properties:
+                module: { type: string, enum: [learning, hobbies, social] }
+                conversationId: { type: string, format: uuid }
+                groupId: { type: string, format: uuid }
+      responses:
+        '200': { description: Group conversation synchronized. }
+        '400': { description: Invalid request. }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: Group membership authorization denied. }
+  /api/v1/communication/chat/conversations/{conversationId}/messages:
+    parameters:
+      - { name: conversationId, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      operationId: listChatMessages
+      summary: Read cursor-paginated chat messages in an authorized conversation
+      parameters:
+        - { name: module, in: query, required: true, schema: { type: string, enum: [learning, hobbies, social] } }
+        - { name: beforeUtc, in: query, required: false, schema: { type: string, format: date-time } }
+        - { name: limit, in: query, required: false, schema: { type: integer, minimum: 1, maximum: 100 } }
+      responses:
+        '200': { description: Authorized conversation message history, including the nullable configured Social moodTone value. }
+        '400': { description: Invalid query. }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: Conversation authorization denied. }
+    post:
+      operationId: appendChatMessage
+      summary: Append a chat message with canonical messageId idempotency and MoodTone policy
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [module, messageId, text]
+              properties:
+                module: { type: string, enum: [learning, hobbies, social] }
+                messageId: { type: string, format: uuid }
+                text: { type: string, minLength: 1 }
+                moodTone: { type: string, nullable: true, description: Exact value from Communication:Chat:SocialMoodTones; absent or unapproved values are rejected. }
+      responses:
+        '201': { description: Message persisted or idempotently replayed. }
+        '400': { description: Invalid message or MoodTone not explicitly enabled in the Social vocabulary configuration. }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: Conversation authorization denied. }
+  /api/v1/communication/chat/conversations/{conversationId}/messages/{messageId}/receipts:
+    parameters:
+      - { name: conversationId, in: path, required: true, schema: { type: string, format: uuid } }
+      - { name: messageId, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      operationId: acknowledgeChatMessage
+      summary: Persist the recipient's delivery or read acknowledgement
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [module, read]
+              properties:
+                module: { type: string, enum: [learning, hobbies, social] }
+                read: { type: boolean }
+      responses:
+        '204': { description: Recipient acknowledgement persisted or already recorded. }
+        '400': { description: Invalid module or UUID. }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: Current authority or message acknowledgement denied. }
+    get:
+      operationId: getChatMessageReceipts
+      summary: Read persisted acknowledgements within an authorized conversation
+      parameters:
+        - { name: module, in: query, required: true, schema: { type: string, enum: [learning, hobbies, social] } }
+      responses:
+        '200': { description: Persisted acknowledgements for this exact module, conversation and message. }
+        '400': { description: Invalid module or UUID. }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: Current conversation authority denied. }
+  /api/v1/communication/chat/conversations/{conversationId}/attachments:
+    parameters:
+      - { name: conversationId, in: path, required: true, schema: { type: string, format: uuid } }
+      - { name: module, in: query, required: true, schema: { type: string, enum: [learning, hobbies, social] } }
+    post:
+      operationId: uploadPrivateChatAttachment
+      summary: Upload, validate, scan and quarantine a private conversation attachment
+      description: >-
+        Requires current conversation membership and an enabled attachment policy, private storage,
+        configured malware scanner, upload lifetime and retention policy. Idempotency-Key must be
+        a UUID. Only clean scanner verdicts become retrievable; rejected or unavailable scans remain
+        inaccessible. Content is served by the authenticated API and no public storage URL is returned.
+      parameters:
+        - { name: Idempotency-Key, in: header, required: true, schema: { type: string, format: uuid } }
+        - { name: X-File-Name, in: header, required: true, schema: { type: string, minLength: 1, maxLength: 255 } }
+      requestBody:
+        required: true
+        content:
+          image/jpeg:
+            schema: { type: string, format: binary }
+          image/png:
+            schema: { type: string, format: binary }
+          image/gif:
+            schema: { type: string, format: binary }
+          image/webp:
+            schema: { type: string, format: binary }
+          application/pdf:
+            schema: { type: string, format: binary }
+      responses:
+        '201': { description: Attachment passed validation and malware scanning. }
+        '400': { description: Invalid upload request or content signature. }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: Current conversation authority denied. }
+        '409': { description: Idempotency key conflicts with a different upload. }
+        '413': { description: Configured attachment size exceeded. }
+        '415': { description: Media type is not enabled by policy. }
+        '422': { description: Malware scan rejected the attachment. }
+        '503': { description: Storage, scanner, or retention policy is unavailable. }
+  /api/v1/communication/chat/conversations/{conversationId}/attachments/{attachmentId}:
+    parameters:
+      - { name: conversationId, in: path, required: true, schema: { type: string, format: uuid } }
+      - { name: attachmentId, in: path, required: true, schema: { type: string, format: uuid } }
+      - { name: module, in: query, required: true, schema: { type: string, enum: [learning, hobbies, social] } }
+    get:
+      operationId: getPrivateChatAttachment
+      summary: Retrieve a clean attachment through current conversation authorization
+      description: Streams bytes directly from private storage with no public URL, no-store caching and nosniff.
+      responses:
+        '200': { description: Private attachment bytes. }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: Current conversation authority denied. }
+        '404': { description: Attachment is missing, expired, unscanned or inaccessible. }
+        '503': { description: Private storage or scanner boundary unavailable. }
+  /api/v1/communication/chat/conversations/{conversationId}/messages/{messageId}/attachments/{attachmentId}:
+    parameters:
+      - { name: conversationId, in: path, required: true, schema: { type: string, format: uuid } }
+      - { name: messageId, in: path, required: true, schema: { type: string, format: uuid } }
+      - { name: attachmentId, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      operationId: associatePrivateChatAttachment
+      summary: Associate a clean attachment owned by the sender with their message
+      parameters:
+        - { name: module, in: query, required: true, schema: { type: string, enum: [learning, hobbies, social] } }
+      responses:
+        '204': { description: Attachment association recorded idempotently. }
+        '400': { description: Invalid conversation, message or attachment. }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: Current conversation authority denied. }
+        '409': { description: Message or clean attachment association denied. }
+  /api/v1/communication/calls:
+    post:
+      operationId: initiateCall
+      summary: Initiate a LiveKit voice or video call for an authorized conversation
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [module, conversationId, callId, calleeProfileId, callType]
+              properties:
+                module: { type: string, enum: [learning, hobbies, social] }
+                conversationId: { type: string, format: uuid }
+                callId: { type: string, format: uuid }
+                calleeProfileId: { type: string, format: uuid }
+                callType: { type: string, enum: [audio, video] }
+      responses:
+        '201': { description: Call initiated and LiveKit room created. }
+        '400': { description: Invalid call request. }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: Conversation authorization denied. }
+        '503': { description: LiveKit calling provider unavailable. }
+  /api/v1/communication/calls/incoming:
+    get:
+      operationId: listIncomingCalls
+      summary: Discover ringing calls for the authenticated recipient's active module profile
+      description: >-
+        Requires a confirmed authenticated identity and current module-scoped communication
+        authority. Results are limited to direct conversations addressed to the caller's active
+        module profile. The opaque continuation cursor is protected and bound to the subject,
+        module and profile; malformed or foreign cursors are rejected. Responses are private and
+        non-cacheable. Each candidate is reauthorized before its current ringing state is returned.
+      parameters:
+        - { name: module, in: query, required: true, schema: { type: string, enum: [learning, hobbies, social] } }
+        - { name: cursor, in: query, required: false, schema: { type: string, maxLength: 2048 } }
+        - { name: limit, in: query, required: false, schema: { type: integer, minimum: 1, maximum: 100, default: 25 } }
+      responses:
+        '200':
+          description: Authorized ringing calls and an optional identity-bound continuation cursor.
+          headers:
+            Cache-Control: { schema: { type: string, enum: [private, no-store] } }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/IncomingCallsHttpResponse' }
+        '400': { description: Invalid module, limit or opaque cursor. }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: Current module/profile authorization denied. }
+  /api/v1/communication/calls/{callId}:
+    parameters:
+      - { name: callId, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      operationId: getCallSession
+      summary: Read current call session state for an authorized participant
+      parameters:
+        - { name: module, in: query, required: true, schema: { type: string, enum: [learning, hobbies, social] } }
+      responses:
+        '200': { description: Call session state. }
+        '400': { description: Invalid query. }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: Authorization denied. }
+        '404': { description: Call not found. }
+  /api/v1/communication/calls/{callId}/accept:
+    parameters:
+      - { name: callId, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      operationId: acceptCall
+      summary: Callee accepts a ringing call
+      responses:
+        '200': { description: Call accepted. }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: Authorization denied. }
+        '409': { description: Version or state conflict. }
+  /api/v1/communication/calls/{callId}/reject:
+    parameters:
+      - { name: callId, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      operationId: rejectCall
+      summary: Callee rejects a ringing call and closes LiveKit room
+      responses:
+        '200': { description: Call rejected. }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: Authorization denied. }
+        '409': { description: Version or state conflict. }
+  /api/v1/communication/calls/{callId}/cancel:
+    parameters:
+      - { name: callId, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      operationId: cancelCall
+      summary: Caller cancels an initiated/ringing call and closes LiveKit room
+      responses:
+        '200': { description: Call cancelled. }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: Authorization denied. }
+        '409': { description: Version or state conflict. }
+  /api/v1/communication/calls/{callId}/end:
+    parameters:
+      - { name: callId, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      operationId: endCall
+      summary: Participant ends a call and closes LiveKit room
+      responses:
+        '200': { description: Call ended. }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: Authorization denied. }
+        '409': { description: Version or state conflict. }
+  /api/v1/communication/calls/{callId}/token:
+    parameters:
+      - { name: callId, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      operationId: issueCallParticipantToken
+      summary: Issue short-lived LiveKit participant token after revalidating conversation authority
+      parameters:
+        - { name: module, in: query, required: true, schema: { type: string, enum: [learning, hobbies, social] } }
+      responses:
+        '200': { description: Short-lived LiveKit room credential. }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: Conversation authorization denied or revoked. }
+        '409': { description: Call not in joinable state. }
+        '503': { description: LiveKit calling provider unavailable. }
+  /api/v1/communication/calls/webhooks/livekit:
+    post:
+      operationId: ingestLiveKitWebhook
+      summary: Verify and deduplicate signed LiveKit webhook events
+      security: []
+      responses:
+        '200': { description: Webhook verified and recorded. }
+        '401': { description: Invalid LiveKit webhook signature or SHA-256 digest. }
+        '503': { description: LiveKit calling provider unavailable. }
+  /api/v1/communication/streams:
+    post:
+      operationId: createLiveStream
+      summary: Create an authorized host stream in an existing conversation
+      description: >-
+        Disabled unless Live Streaming policy and LiveKit provider configuration are present.
+        Participant limits and expiry are server configured. Creation is idempotent per host and
+        idempotency key; module and conversation authorization is rechecked by the backend.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [module, conversationId, idempotencyKey]
+              properties:
+                module: { type: string, enum: [learning, hobbies, social] }
+                conversationId: { type: string, format: uuid }
+                idempotencyKey: { type: string, format: uuid }
+      responses:
+        '201': { description: Pending stream session created. }
+        '400': { description: Invalid request. }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: Conversation authorization denied. }
+        '409': { description: Idempotency key conflict. }
+        '503': { description: Streaming policy or LiveKit provider unavailable. }
+  /api/v1/communication/streams/webhooks/livekit:
+    post:
+      operationId: ingestLiveKitStreamWebhook
+      summary: Verify and idempotently record signed LiveKit stream events
+      description: Accepts only verified webhook events for stream-prefixed rooms; no client identity is accepted.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/webhook+json:
+            schema: { type: string, format: binary }
+      responses:
+        '200': { description: Webhook verified and recorded or previously seen. }
+        '400': { description: Empty or malformed webhook payload. }
+        '401': { description: Invalid LiveKit signature or body digest. }
+        '404': { description: Verified event does not refer to a stream room. }
+        '413': { description: Webhook payload exceeds the accepted size. }
+        '503': { description: LiveKit provider configuration unavailable. }
+  /api/v1/communication/streams/{streamId}:
+    parameters:
+      - { name: streamId, in: path, required: true, schema: { type: string, format: uuid } }
+      - { name: module, in: query, required: true, schema: { type: string, enum: [learning, hobbies, social] } }
+      - { name: conversationId, in: query, required: true, schema: { type: string, format: uuid } }
+    get:
+      operationId: getLiveStream
+      summary: Read authorized stream state without exposing provider secrets
+      responses:
+        '200': { description: Current stream session state. }
+        '400': { description: Invalid stream target. }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: Conversation authorization denied. }
+        '404': { description: Stream not found or inaccessible. }
+  /api/v1/communication/streams/{streamId}/start:
+    parameters:
+      - { name: streamId, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      operationId: startLiveStream
+      summary: Start a pending stream as its authorized host
+      responses:
+        '200': { description: Stream started. }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: Host authorization denied. }
+        '409': { description: State or version conflict. }
+        '503': { description: LiveKit provider unavailable. }
+  /api/v1/communication/streams/{streamId}/join:
+    parameters:
+      - { name: streamId, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      operationId: joinLiveStream
+      summary: Join a live stream with a short-lived host or viewer credential
+      description: Host credentials permit publishing; viewer credentials permit subscription only.
+      responses:
+        '200': { description: Short-lived room credential and participant role. }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: Current conversation authorization denied. }
+        '409': { description: Stream is not joinable or participant capacity is reached. }
+        '503': { description: LiveKit streaming provider unavailable. }
+  /api/v1/communication/streams/{streamId}/leave:
+    parameters:
+      - { name: streamId, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      operationId: leaveLiveStream
+      summary: Leave and revoke the current participant from a stream room
+      responses:
+        '204': { description: Participant left and provider removal completed. }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: Current conversation authorization denied. }
+        '409': { description: Participant could not leave. }
+        '503': { description: Provider participant cleanup failed. }
+  /api/v1/communication/streams/{streamId}/end:
+    parameters:
+      - { name: streamId, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      operationId: endLiveStream
+      summary: End a stream as its authorized host and revoke all participants
+      responses:
+        '200': { description: Stream ended and room cleanup completed. }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: Host authorization denied. }
+        '409': { description: State or version conflict. }
+        '503': { description: LiveKit room cleanup failed. }
   /api/v1/account/profiles/{module}/photos/{photoId}:
     parameters:
       - { name: module, in: path, required: true, schema: { type: string, enum: [learning, hobbies, social] } }
@@ -779,25 +1274,19 @@ paths:
   /api/v1/onboarding/status:
     get:
       operationId: getOnboardingStatus
-      summary: Read private onboarding progress and resume step
+      summary: Read private onboarding progress and three-module Home admission status
       description: >-
         Requires a validated JWT and live matching confirmed Supabase identity.
         Read-only; never initializes accounts or accepts client completion flags.
-        Sequence is account, demographics and age, current Terms/Privacy, starter,
-        private profile. Approved Social-first privateProfileComplete may be true when all
-        mandatory persisted evidence exists; optional biography, photo, interests, preferences
-        and questionnaire do not gate it. A completed Social setup reports onboardingComplete
-        true with nextStep profile_setup and blockingDependency null. Clients should show
-        setup complete with entry unavailable. moduleHomeAuthorized remains false.
-        Reuse this endpoint after login/restart and after successful progress writes.
-        Progress booleans describe stored prerequisites independently, not cumulative authorization.
-        Missing policy configuration returns 503 for initialized accounts. Uninitialized
-        accounts return initialize_account without requiring the policy catalog.
+        Evaluates account, demographics and age, current Terms/Privacy, starter,
+        owner standing, active module lifecycle, canonical profile, and module-specific
+        completion (Learning persisted setup skill + goal, Hobbies C04 profile, or Social
+        18+ opt-in profile). moduleHomeAuthorized is true only when all gates pass.
         All responses including errors have Cache-Control no-store. Account and onboarding
         routes share the existing per-subject request limit. No request body or account ID.
       responses:
         '200':
-          description: Server-derived status, including blocked age or missing profile infrastructure.
+          description: Server-derived status across onboarding prerequisites and three-module Home admission.
           headers:
             Cache-Control:
               schema:
@@ -809,7 +1298,7 @@ paths:
                 $ref: '#/components/schemas/OnboardingStatus'
               examples:
                 socialOnboardingComplete:
-                  summary: Approved Social setup complete with module entry unavailable
+                  summary: Approved Social setup complete with authorized Home entry
                   value:
                     nextStep: profile_setup
                     progress:
@@ -822,7 +1311,7 @@ paths:
                     selectedModule: social
                     blockingDependency: null
                     onboardingComplete: true
-                    moduleHomeAuthorized: false
+                    moduleHomeAuthorized: true
         '401':
           description: Missing/invalid JWT or mismatched/revoked Supabase identity. Bearer challenge; no completion information.
         '403':
@@ -831,6 +1320,34 @@ paths:
           description: Subject rate limit exceeded; Retry-After header provided.
         '503':
           description: Identity verification, policy configuration, account database or trusted status dependency unavailable. No completion information.
+  /api/v1/onboarding/modules/{module}/admission:
+    get:
+      operationId: getModuleHomeAdmission
+      summary: Evaluate canonical Home admission for a specific module
+      parameters:
+        - { name: module, in: path, required: true, schema: { type: string, enum: [learning, hobbies, social] } }
+      responses:
+        '200':
+          description: Server-authoritative module Home admission decision (without internal account/profile identifiers).
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ModuleHomeAdmissionResponse'
+        '400':
+          description: Unsupported module name.
+        '401':
+          description: Missing/invalid JWT or mismatched/revoked Supabase identity.
+        '403':
+          description: Supabase identity is unconfirmed.
+        '429':
+          description: Subject rate limit exceeded; Retry-After header provided.
+        '503':
+          description: Trusted admission dependency unavailable.
   /api/v1/account/starter-module:
     get:
       operationId: getStarterModuleStatus
@@ -1138,6 +1655,50 @@ paths:
                 $ref: '#/components/schemas/AccountProblem'
         '503':
           $ref: '#/components/responses/AccountUnavailable'
+  /api/v1/notifications/{module}/preferences:
+    parameters:
+      - name: module
+        in: path
+        required: true
+        schema:
+          type: string
+          enum: [learning, hobbies, social]
+    get:
+      operationId: NotificationsGetChannelPreferencesV1
+      summary: Read explicit notification channel choices for the owned active module
+      description: >-
+        Requires Notifications:EnablePersistence, bearer and confirmed identity.
+        Server resolves the owned profile; no stored choice returns 404.
+        Responses are Cache-Control no-store.
+      responses:
+        '200': { description: Explicit persisted channel choices. }
+        '400': { description: Unsupported module. }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: Owned active eligible scope unavailable. }
+        '404': { description: No explicit preferences stored. }
+    put:
+      operationId: NotificationsSetChannelPreferencesV1
+      summary: Persist explicit channel choices for the owned active module
+      description: >-
+        Requires Notifications:EnablePersistence, bearer and confirmed identity.
+        All three booleans are required; unknown fields are rejected.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [inAppEnabled, pushEnabled, emailEnabled]
+              properties:
+                inAppEnabled: { type: boolean }
+                pushEnabled: { type: boolean }
+                emailEnabled: { type: boolean }
+      responses:
+        '204': { description: Explicit preferences persisted; no-store. }
+        '400': { description: Invalid module or missing/invalid channel choices. }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: Owned active eligible scope unavailable. }
   /api/v1/notifications/{module}:
     parameters:
       - name: module
@@ -1335,3 +1896,1944 @@ paths:
                 $ref: '#/components/schemas/AccountProblem'
         '503':
           $ref: '#/components/responses/AccountUnavailable'
+  /api/v1/hobbies/gallery:
+    get:
+      summary: List authenticated Hobbies owner Gallery media (opt-in runtime)
+      operationId: hobbiesGalleryList
+      description: >-
+        Opt-in runtime route gated by Hobbies:Gallery:Enabled and restricted database role
+        session binding (andril.hobbies_profile). Requires confirmed Supabase identity and
+        complete Hobbies C04 profile; all responses are no-store.
+      responses:
+        '200':
+          description: Owner Gallery items returned cleanly (no-store).
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/EmailConfirmationRequired'
+        '503':
+          $ref: '#/components/responses/AccountUnavailable'
+  /api/v1/hobbies/gallery/{mediaId}:
+    get:
+      summary: Get one owned Gallery item by ID (opt-in runtime)
+      operationId: hobbiesGalleryGetById
+      parameters:
+        - name: mediaId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Owned Gallery item returned cleanly.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/EmailConfirmationRequired'
+        '404':
+          description: Item missing or outside verified owner scope.
+        '503':
+          $ref: '#/components/responses/AccountUnavailable'
+    delete:
+      summary: Logically delete one owned non-cover Gallery item (opt-in runtime)
+      operationId: hobbiesGalleryDeleteMedia
+      parameters:
+        - name: mediaId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '204':
+          description: Item logically deleted.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/EmailConfirmationRequired'
+        '409':
+          description: Selected cover item cannot be deleted until cover changes.
+        '503':
+          $ref: '#/components/responses/AccountUnavailable'
+  /api/v1/hobbies/gallery/{mediaId}/title:
+    patch:
+      summary: Update owned Gallery item title (opt-in runtime)
+      operationId: hobbiesGalleryUpdateTitle
+      parameters:
+        - name: mediaId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '204':
+          description: Title updated cleanly.
+        '400':
+          description: Invalid or empty title payload.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/EmailConfirmationRequired'
+        '404':
+          description: Item missing or outside verified owner scope.
+        '503':
+          $ref: '#/components/responses/AccountUnavailable'
+  /api/v1/hobbies/gallery/{mediaId}/cover:
+    put:
+      summary: Select owned Gallery item as cover media (opt-in runtime)
+      operationId: hobbiesGallerySelectCover
+      parameters:
+        - name: mediaId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '204':
+          description: Cover media updated cleanly.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/EmailConfirmationRequired'
+        '404':
+          description: Item missing or outside verified owner scope.
+        '503':
+          $ref: '#/components/responses/AccountUnavailable'
+  /api/v1/hobbies/map/capture-sessions:
+    post:
+      summary: Start verified Map capture session (opt-in runtime)
+      operationId: hobbiesMapStartCaptureSession
+      description: >-
+        Opt-in runtime route gated by Hobbies:Map:Enabled and restricted database role
+        session binding (andril.hobbies_profile). Derives Hobbies profile strictly from
+        verified server-side identity; never reads X-Profile-Id or fabricates GPS precision.
+      responses:
+        '200':
+          description: Capture session started cleanly.
+        '400':
+          description: Invalid attraction request.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/EmailConfirmationRequired'
+        '503':
+          $ref: '#/components/responses/AccountUnavailable'
+  /api/v1/hobbies/map/capture-sessions/{sessionId}/complete:
+    post:
+      summary: Complete verified Map capture session (opt-in runtime)
+      operationId: hobbiesMapCompleteCaptureSession
+      parameters:
+        - name: sessionId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '204':
+          description: Capture session completed cleanly.
+        '400':
+          description: Invalid request.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/EmailConfirmationRequired'
+        '503':
+          $ref: '#/components/responses/AccountUnavailable'
+  /api/v1/hobbies/map/attractions:
+    get:
+      summary: Discover authorized visible Map attractions (opt-in runtime)
+      operationId: hobbiesMapDiscoverAttractions
+      responses:
+        '200':
+          description: Visible attractions returned cleanly (fail-closed empty when visibility unapproved).
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/EmailConfirmationRequired'
+        '503':
+          $ref: '#/components/responses/AccountUnavailable'
+  /api/v1/hobbies/map/contributions:
+    post:
+      summary: Submit verified Map contribution with explicit GPS and camera provenance (opt-in runtime)
+      operationId: hobbiesMapSubmitContribution
+      responses:
+        '200':
+          description: Contribution persisted cleanly after server provenance checks.
+        '400':
+          description: Invalid request or non-positive accuracyMeters.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/EmailConfirmationRequired'
+        '503':
+          $ref: '#/components/responses/AccountUnavailable'
+  /api/v1/hobbies/map/contributions/{contributionId}:
+    get:
+      summary: Read owner Map contribution status (opt-in runtime)
+      operationId: hobbiesMapGetContributionStatus
+      parameters:
+        - name: contributionId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Pending status returned cleanly.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/EmailConfirmationRequired'
+        '404':
+          description: Contribution missing or outside owner scope.
+        '503':
+          $ref: '#/components/responses/AccountUnavailable'
+  /api/v1/account/sessions/current:
+    get:
+      summary: Verify current provider and owner-scoped local session standing (opt-in runtime)
+      operationId: accountSessionCurrent
+      responses:
+        '200':
+          description: Verified provider standing and owned active authority revision (no-store).
+          headers:
+            Cache-Control:
+              schema: { type: string, enum: [no-store] }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CurrentAccountSession'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: Email confirmation denied, provider session revoked, or owned local session inactive.
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/AccountProblem' }
+        '503':
+          description: Provider standing, account scope, or restricted revision reader unavailable; no revision returned.
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/AccountProblem' }
+  /api/v1/account/sessions/synchronize:
+    post:
+      summary: Establish the caller's verified provider-backed owned session
+      operationId: accountSessionSynchronize
+      description: >-
+        M2-approved Development opt-in trusted ingress. No body or query fields.
+        Requires canonical signed JWT, confirmed provider identity, Active owned
+        account and fresh provider session projection. Subject, account, session,
+        expiry, checkpoint, event and revision derive exclusively on the server.
+        Existing revoked, invalidated or expired local sessions cannot reactivate.
+        Canonical writer enforces owner binding, replay/CAS and atomic audit.
+      responses:
+        '200':
+          description: Current provider-backed owned authority revision (no-store).
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [revision]
+                properties:
+                  revision: { type: integer, format: int64, minimum: 1 }
+        '400': { description: Body or query authority fields rejected. }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: Source evidence, account standing or local session standing denied. }
+        '409': { description: Canonical revision or event conflict; no automatic retry. }
+        '503': { $ref: '#/components/responses/AccountUnavailable' }
+  /api/v1/account/sessions/revoke:
+    post:
+      summary: Revoke or invalidate caller verified current session via authority writer (opt-in runtime)
+      operationId: accountSessionRevoke
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          description: Nonempty UUID in canonical D format; retries of the same operation reuse the same key.
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RevokeAccountSessionRequest'
+      responses:
+        '200':
+          description: Authority writer accepted the idempotent session transition (no-store).
+          headers:
+            Cache-Control:
+              schema: { type: string, enum: [no-store] }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RevokeAccountSessionResult'
+        '400':
+          description: Missing or invalid Idempotency-Key, expectedRevision, operation, or JSON payload.
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/AccountProblem' }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: Email confirmation, account scope, or authority writer denied.
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/AccountProblem' }
+        '409':
+          description: expectedRevision no longer matches the authoritative session revision.
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/AccountProblem' }
+        '503':
+          description: Provider standing, account store, or authority writer unavailable.
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/AccountProblem' }
+  /api/v1/account/modules/status:
+    get:
+      summary: Read owner module lifecycle states (opt-in runtime)
+      operationId: accountModuleStatuses
+      responses:
+        '200':
+          description: Learning, Hobbies, and Social lifecycle status summary.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/EmailConfirmationRequired'
+        '503':
+          $ref: '#/components/responses/AccountUnavailable'
+  /api/v1/account/modules/{module}/activate:
+    post:
+      summary: Activate an account module cleanly (opt-in runtime)
+      operationId: accountModuleActivate
+      parameters:
+        - name: module
+          in: path
+          required: true
+          schema:
+            type: string
+            enum: [learning, hobbies, social]
+      responses:
+        '200':
+          description: Module activated cleanly.
+        '400':
+          description: Invalid Idempotency-Key or payload.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/EmailConfirmationRequired'
+        '409':
+          description: Lifecycle transition conflict.
+        '503':
+          $ref: '#/components/responses/AccountUnavailable'
+  /api/v1/account/modules/{module}/reactivate:
+    post:
+      summary: Reactivate an inactive account module cleanly (opt-in runtime)
+      operationId: accountModuleReactivate
+      parameters:
+        - name: module
+          in: path
+          required: true
+          schema:
+            type: string
+            enum: [learning, hobbies, social]
+      responses:
+        '200':
+          description: Module reactivated cleanly.
+        '400':
+          description: Invalid Idempotency-Key or payload.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/EmailConfirmationRequired'
+        '409':
+          description: Lifecycle transition conflict.
+        '503':
+          $ref: '#/components/responses/AccountUnavailable'
+  /api/v1/account/modules/{module}/deactivate:
+    post:
+      summary: Deactivate an active account module cleanly (opt-in runtime)
+      operationId: accountModuleDeactivate
+      parameters:
+        - name: module
+          in: path
+          required: true
+          schema:
+            type: string
+            enum: [learning, hobbies, social]
+      responses:
+        '200':
+          description: Module deactivated cleanly.
+        '400':
+          description: Invalid Idempotency-Key or payload.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/EmailConfirmationRequired'
+        '409':
+          description: Lifecycle transition conflict.
+        '503':
+          $ref: '#/components/responses/AccountUnavailable'
+  /api/v1/account/privacy:
+    get:
+      summary: Read active account privacy settings under Postgres RLS (opt-in runtime)
+      operationId: accountPrivacyGet
+      responses:
+        '200':
+          description: Account privacy settings returned cleanly (no-store).
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/EmailConfirmationRequired'
+        '404':
+          description: Account not initialized.
+        '503':
+          $ref: '#/components/responses/AccountUnavailable'
+    put:
+      summary: Update active account privacy settings under Postgres RLS (opt-in runtime)
+      operationId: accountPrivacyPut
+      responses:
+        '200':
+          description: Account privacy settings updated cleanly (no-store).
+        '400':
+          description: Validation error.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/EmailConfirmationRequired'
+        '404':
+          description: Account not initialized.
+        '503':
+          $ref: '#/components/responses/AccountUnavailable'
+  /api/v1/account/locations:
+    get:
+      summary: List approved profile locations (opt-in runtime)
+      operationId: accountApprovedLocations
+      responses:
+        '200':
+          description: Approved location list returned cleanly.
+  /api/v1/account/profiles/{module}/location:
+    get:
+      summary: Read module profile location under canonical transaction fence and RLS (opt-in runtime)
+      operationId: accountProfileLocationGet
+      parameters:
+        - name: module
+          in: path
+          required: true
+          schema:
+            type: string
+            enum: [learning, hobbies, social]
+      responses:
+        '200':
+          description: Profile location returned cleanly.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/EmailConfirmationRequired'
+        '404':
+          description: Location or profile missing.
+        '503':
+          $ref: '#/components/responses/AccountUnavailable'
+    put:
+      summary: Update module profile location under canonical transaction fence and RLS (opt-in runtime)
+      operationId: accountProfileLocationPut
+      parameters:
+        - name: module
+          in: path
+          required: true
+          schema:
+            type: string
+            enum: [learning, hobbies, social]
+      responses:
+        '200':
+          description: Profile location saved cleanly.
+        '400':
+          description: Invalid module or location payload.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/EmailConfirmationRequired'
+        '404':
+          description: Profile missing.
+        '503':
+          $ref: '#/components/responses/AccountUnavailable'
+    delete:
+      summary: Delete module profile location under canonical transaction fence and RLS (opt-in runtime)
+      operationId: accountProfileLocationDelete
+      parameters:
+        - name: module
+          in: path
+          required: true
+          schema:
+            type: string
+            enum: [learning, hobbies, social]
+      responses:
+        '204':
+          description: Profile location deleted cleanly.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/EmailConfirmationRequired'
+        '404':
+          description: Profile missing.
+        '503':
+          $ref: '#/components/responses/AccountUnavailable'
+  /api/v1/economy/entitlements/me:
+    get:
+      summary: Read canonical authenticated account premium entitlement and coverages (opt-in runtime)
+      operationId: economyEntitlementsMe
+      description: >-
+        Opt-in runtime route gated by Economy:Runtime:Enabled. Resolves canonical account
+        via IWalletAccountResolver (never trusting Supabase sub as accountId), checks
+        LiveFinancialAuthority and premium_coverages alongside premium_entitlements, and
+        returns no-store projection without disclosing internal account IDs.
+      responses:
+        '200':
+          description: Entitlement status returned cleanly (no-store).
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/EmailConfirmationRequired'
+        '503':
+          $ref: '#/components/responses/AccountUnavailable'
+  /api/v1/economy/wallet:
+    get:
+      summary: Read verified coin wallet balance (opt-in financial runtime)
+      operationId: economyWalletGet
+      responses:
+        '200':
+          description: Wallet coin balance returned cleanly (no-store).
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/EmailConfirmationRequired'
+        '503':
+          $ref: '#/components/responses/AccountUnavailable'
+  /api/v1/economy/wallet/history:
+    get:
+      summary: Read paginated coin ledger transactions (opt-in financial runtime)
+      operationId: economyWalletHistory
+      responses:
+        '200':
+          description: Ledger receipts returned cleanly (no-store).
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/EmailConfirmationRequired'
+        '503':
+          $ref: '#/components/responses/AccountUnavailable'
+  /api/v1/economy/purchases:
+    get:
+      summary: List verified purchase receipts (opt-in financial runtime)
+      operationId: economyPurchasesList
+      responses:
+        '200':
+          description: Purchase receipts returned cleanly.
+    post:
+      summary: Create pending idempotent purchase order from approved catalogue (opt-in financial runtime)
+      operationId: economyPurchasesCreate
+      description: >-
+        Requires live financial authority; payment confirmation fails closed (503) unless
+        an explicit verified external PSP adapter is supplied.
+      responses:
+        '200':
+          description: Pending purchase receipt created cleanly.
+        '409':
+          description: Idempotency conflict or coverage overlap.
+        '503':
+          description: Financial authority or PSP provider adapter unavailable.
+  /api/v1/economy/modules/{module}/gifts:
+    post:
+      summary: Send virtual gift from sender coin balance inside module boundary without crediting recipient spendable coins (opt-in financial runtime)
+      operationId: economyModuleGiftSend
+      parameters:
+        - name: module
+          in: path
+          required: true
+          schema:
+            type: string
+            enum: [learning, hobbies, social]
+      responses:
+        '200':
+          description: Gift debited atomically without minting recipient coins; deliveryState is pending until a trusted delivery adapter records success, and legacy gifts require reconciliation.
+        '409':
+          description: Insufficient balance or idempotency conflict.
+        '503':
+          description: Financial authority unavailable.
+  /api/v1/economy/modules/{module}/transfers:
+    post:
+      summary: Execute module-scoped coin transfer under LiveFinancialAuthority (opt-in financial runtime)
+      operationId: economyModuleTransferSend
+      parameters:
+        - name: module
+          in: path
+          required: true
+          schema:
+            type: string
+            enum: [learning, hobbies, social]
+      responses:
+        '200':
+          description: Atomic transfer settled cleanly.
+        '409':
+          description: Insufficient balance or idempotency conflict.
+        '503':
+          description: Financial authority unavailable.
+  /api/v1/economy/premium:
+    get:
+      summary: Read active non-revoked premium coverages (opt-in financial runtime)
+      operationId: economyPremiumCoverageGet
+      responses:
+        '200':
+          description: Active premium coverages returned cleanly.
+  /api/v1/economy/premium/catalogue:
+    get:
+      summary: Read reference premium pricing catalogue (opt-in financial runtime)
+      operationId: economyPremiumCatalogueGet
+      responses:
+        '200':
+          description: Reference M2 plans returned cleanly (does not grant entitlement).
+  /health/ready:
+    get:
+      summary: Deployment readiness check without secret disclosure
+      operationId: systemHealthReadyGet
+      security: []
+      responses:
+        '200':
+          description: Subsystem readiness report.
+        '503':
+          description: One or more mandatory subsystems unconfigured or unavailable.
+  /api/v1/admin/access-control/grants:
+    post:
+      summary: Grant approved scoped admin permission with mandatory current-session MFA
+      operationId: adminAccessControlGrantCreate
+      responses:
+        '200':
+          description: Grant applied or replayed cleanly.
+        '403':
+          description: Unauthorized, missing MFA, or unapproved permission.
+        '409':
+          description: Grant request conflict.
+  /api/v1/admin/access-control/revocations:
+    post:
+      summary: Revoke scoped admin permission with mandatory current-session MFA
+      operationId: adminAccessControlGrantRevoke
+      responses:
+        '200':
+          description: Revocation applied or replayed cleanly.
+        '403':
+          description: Unauthorized or missing MFA.
+  /api/v1/admin/access-control/me/permissions:
+    get:
+      summary: Check caller's approved admin permission within scope
+      operationId: adminAccessControlMePermissionGet
+      responses:
+        '200':
+          description: Permission evaluation result.
+  /api/v1/admin/access-control/audit:
+    get:
+      summary: List bounded admin grant/revocation audit trail
+      operationId: adminAccessControlAuditList
+      responses:
+        '200':
+          description: Audit entries returned cleanly.
+  /api/v1/admin/users/{accountId}/standing:
+    get:
+      summary: Read user account and module standing for Angular Admin
+      operationId: adminUserStandingGet
+      parameters:
+        - name: accountId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: User standing returned cleanly.
+        '404':
+          description: Account not found.
+  /api/v1/admin/system/health:
+    get:
+      summary: Authenticated admin system health summary
+      operationId: adminSystemHealthGet
+      responses:
+        '200':
+          description: Admin system health returned cleanly.
+  /api/v1/admin/ai-safety/flags:
+    get:
+      summary: List minimized pending AI safety flags for authorized human review
+      operationId: adminAiSafetyPendingFlagsList
+      parameters:
+        - name: moduleScope
+          in: query
+          required: true
+          schema:
+            type: string
+            enum: [learning, hobbies, social]
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+      responses:
+        '200':
+          description: Minimized pending flag summaries returned cleanly.
+        '403':
+          description: Missing MFA or reviewer authorization.
+  /api/v1/admin/ai-safety/flags/{flagId}:
+    get:
+      summary: Read minimized AI safety flag metadata and current revision for authorized human review
+      operationId: adminAiSafetyFlagGet
+      parameters:
+        - name: flagId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: moduleScope
+          in: query
+          required: true
+          schema:
+            type: string
+            enum: [learning, hobbies, social]
+      responses:
+        '200':
+          description: Minimized flag detail and current revision returned cleanly.
+        '403':
+          description: Missing MFA or reviewer authorization.
+        '404':
+          description: Flag not found in the requested module scope.
+  /api/v1/admin/ai-safety/flags/{flagId}/decisions:
+    post:
+      summary: Record human reviewer decision on an AI safety flag
+      operationId: adminAiSafetyFlagDecisionCreate
+      parameters:
+        - name: flagId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Decision recorded cleanly.
+        '403':
+          description: Missing MFA or reviewer authorization.
+        '409':
+          description: Flag already decided or revision conflict.
+  /api/v1/moderation/cases:
+    get:
+      summary: List module-scoped moderation case metadata after confirmed identity, reviewer MFA, and active reviewer grant checks
+      operationId: moderationCaseList
+      description: Returns only metadata authorized for the requested module. The response never includes case evidence, private profile data, or reviewer grant details. An empty authorized queue returns 200 with cases as an empty array.
+      parameters:
+        - name: moduleScope
+          in: query
+          required: true
+          schema:
+            type: string
+            enum: [learning, hobbies, social]
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 50
+            default: 25
+      responses:
+        '200':
+          description: Bounded case summaries for the authorized module, including an empty list.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [cases]
+                properties:
+                  cases:
+                    type: array
+                    maxItems: 50
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [caseId, sourceReportId, moduleScope, state, caseRevision, assignmentRevision, evidenceRevision, assignedReviewerAccountId, decisionKind, decidedAtUtc]
+                      properties:
+                        caseId: { type: string, format: uuid }
+                        sourceReportId: { type: string, format: uuid }
+                        moduleScope: { type: string, enum: [learning, hobbies, social] }
+                        state: { type: string, enum: [Open, Assigned, Decided, Closed] }
+                        caseRevision: { type: integer, format: int64, minimum: 1 }
+                        assignmentRevision: { type: integer, format: int64, minimum: 1 }
+                        evidenceRevision: { type: integer, format: int64, minimum: 1 }
+                        assignedReviewerAccountId: { type: string, format: uuid, nullable: true }
+                        decisionKind: { type: string, nullable: true }
+                        decidedAtUtc: { type: string, format: date-time, nullable: true }
+        '400':
+          description: Invalid module scope or result limit.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [error]
+                properties:
+                  error: { type: string, enum: [invalid_moderation_queue_request] }
+        '401':
+          description: Missing or unconfirmed identity.
+        '403':
+          description: Missing reviewer MFA, active module-scoped metadata grant, or per-case authorization.
+        '503':
+          description: Moderation runtime unavailable.
+    post:
+      summary: Open bound moderation case with mandatory reviewer MFA
+      operationId: moderationCaseOpen
+      responses:
+        '200':
+          description: Moderation case opened cleanly.
+        '403':
+          description: Missing MFA or reviewer authorization.
+  /api/v1/moderation/cases/{caseId}:
+    get:
+      summary: Inspect moderation case metadata with mandatory reviewer MFA
+      operationId: moderationCaseGet
+      parameters:
+        - name: caseId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Case summary returned cleanly.
+        '403':
+          description: Missing MFA or reviewer authorization.
+  /api/v1/moderation/cases/{caseId}/assign:
+    post:
+      summary: Assign moderation case reviewer with mandatory MFA
+      operationId: moderationCaseAssign
+      parameters:
+        - name: caseId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Reviewer assigned cleanly.
+  /api/v1/moderation/cases/{caseId}/evidence:
+    post:
+      summary: Inspect minimized moderation case evidence with mandatory MFA
+      operationId: moderationCaseEvidenceInspect
+      parameters:
+        - name: caseId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Minimized evidence returned cleanly.
+  /api/v1/moderation/cases/{caseId}/decisions:
+    post:
+      summary: Record moderation case decision with mandatory MFA
+      operationId: moderationCaseDecisionCreate
+      parameters:
+        - name: caseId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Decision recorded cleanly.
+  /api/v1/admin/learning/catalogue/publications:
+    post:
+      summary: Publish approved Learning catalogue revision (requires M6 permission, MFA, and Product approval)
+      operationId: adminLearningCataloguePublicationCreate
+      responses:
+        '204':
+          description: Catalogue revision published cleanly.
+        '403':
+          description: Unauthorized, missing MFA, or missing approval.
+        '409':
+          description: Revision or idempotency conflict.
+  /api/v1/account/lifecycle:
+    get:
+      summary: Read account and module lifecycle state
+      operationId: accountLifecycleGet
+      responses:
+        '200':
+          description: Account lifecycle summary returned cleanly.
+  /api/v1/account/lifecycle/deactivate:
+    post:
+      summary: Deactivate account owner state
+      operationId: accountLifecycleDeactivate
+      responses:
+        '200':
+          description: Account deactivated cleanly.
+  /api/v1/account/lifecycle/delete:
+    post:
+      summary: Request account deletion
+      operationId: accountLifecycleDelete
+      responses:
+        '200':
+          description: Account deletion requested cleanly.
+  /api/v1/account/lifecycle/reactivate:
+    post:
+      summary: Reactivate account owner state
+      operationId: accountLifecycleReactivate
+      responses:
+        '200':
+          description: Account reactivated cleanly.
+  /api/v1/account/profiles/{module}/photos/additional:
+    get:
+      summary: List additional profile photo slots for a module
+      operationId: additionalProfilePhotosList
+      parameters:
+        - name: module
+          in: path
+          required: true
+          schema:
+            type: string
+            enum: [learning, hobbies, social]
+      responses:
+        '200':
+          description: Additional photo slots returned cleanly.
+  /api/v1/account/profiles/{module}/photos/additional/{slotIndex}:
+    parameters:
+      - name: module
+        in: path
+        required: true
+        schema:
+          type: string
+          enum: [learning, hobbies, social]
+      - name: slotIndex
+        in: path
+        required: true
+        schema:
+          type: integer
+    get:
+      summary: Read additional profile photo slot metadata
+      operationId: additionalProfilePhotoSlotGet
+      responses:
+        '200':
+          description: Slot metadata returned cleanly.
+    post:
+      summary: Upload additional profile photo into slot
+      operationId: additionalProfilePhotoSlotUpload
+      responses:
+        '200':
+          description: Additional photo uploaded cleanly.
+    delete:
+      summary: Delete additional profile photo in slot
+      operationId: additionalProfilePhotoSlotDelete
+      responses:
+        '204':
+          description: Additional photo deleted cleanly.
+  /api/v1/account/profiles/{module}/photos/additional/{slotIndex}/content:
+    get:
+      summary: Download additional profile photo bytes
+      operationId: additionalProfilePhotoSlotContentGet
+      parameters:
+        - name: module
+          in: path
+          required: true
+          schema:
+            type: string
+            enum: [learning, hobbies, social]
+        - name: slotIndex
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        '200':
+          description: Photo content stream returned cleanly.
+  /api/learning/activities/{kind}:
+    parameters:
+      - name: kind
+        in: path
+        required: true
+        schema:
+          type: string
+    get:
+      summary: List Learning activities by kind
+      operationId: learningActivitiesList
+      responses:
+        '200':
+          description: Activities returned cleanly.
+    post:
+      summary: Create Learning activity by kind
+      operationId: learningActivitiesCreate
+      responses:
+        '200':
+          description: Activity created cleanly.
+  /api/learning/activities/{kind}/{id}:
+    get:
+      summary: Get Learning activity details
+      operationId: learningActivityGet
+      parameters:
+        - name: kind
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Activity details returned cleanly.
+  /api/learning/activities/{kind}/{id}/commands:
+    post:
+      summary: Execute command on Learning activity
+      operationId: learningActivityCommandExecute
+      parameters:
+        - name: kind
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Command applied cleanly.
+  /api/learning/classrooms:
+    get:
+      summary: Discover Learning classrooms
+      operationId: learningClassroomsList
+      responses:
+        '200':
+          description: Classrooms returned cleanly.
+  /api/learning/cvs:
+    get:
+      summary: List private Learning CVs
+      operationId: learningCvsList
+      responses:
+        '200':
+          description: CVs returned cleanly.
+    post:
+      summary: Create private Learning CV
+      operationId: learningCvsCreate
+      responses:
+        '200':
+          description: CV created cleanly.
+  /api/learning/cvs/{id}:
+    get:
+      summary: Get private Learning CV
+      operationId: learningCvGet
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: CV returned cleanly.
+  /api/learning/cvs/{id}/pdf:
+    get:
+      summary: Export private Learning CV as PDF
+      operationId: learningCvPdfGet
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: CV PDF bytes returned cleanly.
+  /api/learning/cvs/{id}/preview:
+    get:
+      summary: Preview private Learning CV
+      operationId: learningCvPreviewGet
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: CV preview returned cleanly.
+  /api/learning/cvs/{id}/sections/{category}/structured:
+    post:
+      summary: Save structured Learning CV section
+      operationId: learningCvStructuredSectionSave
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: category
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Structured section saved cleanly.
+  /api/learning/cvs/{id}/contact-consent:
+    put:
+      summary: Update Learning CV contact consent
+      operationId: learningCvContactConsentUpdate
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Contact consent updated cleanly.
+  /api/learning/cvs/{id}/template:
+    put:
+      summary: Update Learning CV template
+      operationId: learningCvTemplateUpdate
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Template updated cleanly.
+  /api/learning/diary:
+    get:
+      summary: List private Learning diary entries
+      operationId: learningDiaryList
+      responses:
+        '200':
+          description: Diary entries returned cleanly.
+  /api/learning/diary/{date}:
+    parameters:
+      - name: date
+        in: path
+        required: true
+        schema:
+          type: string
+          format: date
+    get:
+      summary: Get private Learning diary entry for date
+      operationId: learningDiaryEntryGet
+      responses:
+        '200':
+          description: Diary entry returned cleanly.
+    post:
+      summary: Create private Learning diary entry for date
+      operationId: learningDiaryEntryCreate
+      responses:
+        '200':
+          description: Diary entry created cleanly.
+    put:
+      summary: Update private Learning diary entry for date
+      operationId: learningDiaryEntryUpdate
+      responses:
+        '200':
+          description: Diary entry updated cleanly.
+    delete:
+      summary: Delete private Learning diary entry for date
+      operationId: learningDiaryEntryDelete
+      responses:
+        '204':
+          description: Diary entry deleted cleanly.
+  /api/learning/disclosure:
+    get:
+      summary: Read Learning profile disclosure preferences
+      operationId: learningDisclosureGet
+      responses:
+        '200':
+          description: Disclosure settings returned cleanly.
+    put:
+      summary: Update Learning profile disclosure preferences
+      operationId: learningDisclosureUpdate
+      responses:
+        '200':
+          description: Disclosure settings updated cleanly.
+  /api/learning/mentorship-offers/{offerId}/publication:
+    parameters:
+      - name: offerId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      summary: Read Learning mentorship offer publication state
+      operationId: learningMentorshipPublicationGet
+      responses:
+        '200':
+          description: Publication state returned cleanly.
+    put:
+      summary: Update Learning mentorship offer publication state
+      operationId: learningMentorshipPublicationUpdate
+      responses:
+        '200':
+          description: Publication state updated cleanly.
+  /api/learning/people:
+    get:
+      summary: Discover Learning peers and mentors
+      operationId: learningPeopleDiscover
+      responses:
+        '200':
+          description: Learning people returned cleanly.
+  /api/learning/portfolios:
+    get:
+      summary: List private Learning portfolios
+      operationId: learningPortfoliosList
+      responses:
+        '200':
+          description: Portfolios returned cleanly.
+    post:
+      summary: Create private Learning portfolio
+      operationId: learningPortfoliosCreate
+      responses:
+        '200':
+          description: Portfolio created cleanly.
+  /api/learning/portfolios/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      summary: Get private Learning portfolio
+      operationId: learningPortfolioGet
+      responses:
+        '200':
+          description: Portfolio returned cleanly.
+    delete:
+      summary: Delete private Learning portfolio
+      operationId: learningPortfolioDelete
+      responses:
+        '204':
+          description: Portfolio deleted cleanly.
+  /api/learning/portfolios/{id}/preview:
+    get:
+      summary: Preview private Learning portfolio
+      operationId: learningPortfolioPreviewGet
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Portfolio preview returned cleanly.
+  /api/learning/portfolios/{id}/pdf:
+    get:
+      summary: Export private Learning portfolio as PDF
+      operationId: learningPortfolioPdfGet
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Private Portfolio PDF returned cleanly.
+          content:
+            application/pdf:
+              schema:
+                type: string
+                format: binary
+        '403':
+          description: Current owner or Learning profile is not authorized.
+        '404':
+          description: Portfolio was not found for the current owner.
+        '503':
+          description: Private export was unavailable.
+  /api/learning/portfolios/{id}/projects:
+    post:
+      summary: Add project to private Learning portfolio
+      operationId: learningPortfolioProjectAdd
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Project added cleanly.
+  /api/learning/portfolios/{id}/projects/{projectId}:
+    put:
+      summary: Update project in private Learning portfolio
+      operationId: learningPortfolioProjectUpdate
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: projectId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Project updated cleanly.
+  /api/learning/portfolios/{id}/project-order:
+    put:
+      summary: Reorder projects in private Learning portfolio
+      operationId: learningPortfolioProjectOrderUpdate
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Project order updated cleanly.
+  /api/learning/portfolios/{id}/template:
+    put:
+      summary: Update private Learning portfolio template
+      operationId: learningPortfolioTemplateUpdate
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Portfolio template updated cleanly.
+  /api/learning/xp:
+    get:
+      summary: Read Learning XP summary
+      operationId: learningXpGet
+      responses:
+        '200':
+          description: XP summary returned cleanly.
+  /api/v1/learning/setup:
+    get:
+      summary: Read Learning onboarding setup state
+      operationId: learningSetupGet
+      responses:
+        '200':
+          description: Setup state returned cleanly.
+  /api/v1/learning/cv-imports/reviews:
+    post:
+      summary: Create Learning CV import review
+      operationId: learningCvImportReviewCreate
+      responses:
+        '200':
+          description: Import review created cleanly.
+  /api/v1/learning/cv-imports/{reviewId}/confirm:
+    post:
+      summary: Confirm Learning CV import review
+      operationId: learningCvImportReviewConfirm
+      parameters:
+        - name: reviewId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Import confirmed cleanly.
+  /api/v1/economy/gifts/catalog:
+    get:
+      summary: Read virtual gifts catalog
+      operationId: economyGiftsCatalogGet
+      responses:
+        '200':
+          description: Gifts catalog returned cleanly.
+  /api/v1/economy/modules/{module}/transactions:
+    get:
+      summary: List module-scoped coin transactions
+      operationId: economyModuleTransactionsList
+      parameters:
+        - name: module
+          in: path
+          required: true
+          schema:
+            type: string
+            enum: [learning, hobbies, social]
+      responses:
+        '200':
+          description: Transactions returned cleanly; gift rows include a deliveryState (pending, delivering, delivered, retryable_failure, or reconciliation_required).
+  /api/v1/economy/purchases/{id}:
+    get:
+      summary: Read economy purchase status
+      operationId: economyPurchaseGet
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Purchase returned cleanly.
+  /api/v1/economy/purchases/{id}/recover:
+    post:
+      summary: Recover pending economy purchase
+      operationId: economyPurchaseRecover
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Recovery evaluated cleanly.
+  /api/v1/economy/purchases/{id}/verify:
+    post:
+      summary: Verify economy purchase with provider
+      operationId: economyPurchaseVerify
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Purchase verified cleanly.
+  /api/v1/economy/premium/upgrade-quotes:
+    post:
+      summary: Compute premium upgrade quote
+      operationId: economyPremiumUpgradeQuoteCreate
+      responses:
+        '200':
+          description: Quote returned cleanly.
+  /api/v1/economy/premium/{purchase}/cancel-renewal:
+    post:
+      summary: Cancel premium auto-renewal
+      operationId: economyPremiumCancelRenewal
+      parameters:
+        - name: purchase
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Renewal cancelled cleanly.
+  /api/v1/economy/reconciliation:
+    get:
+      summary: Read economy reconciliation summary
+      operationId: economyReconciliationGet
+      responses:
+        '200':
+          description: Reconciliation summary returned cleanly.
+  /api/v1/economy/webhooks/stripe:
+    post:
+      summary: Stripe signed webhook receiver
+      operationId: economyStripeWebhookReceive
+      security: []
+      responses:
+        '200':
+          description: Webhook processed cleanly.
+        '400':
+          description: Invalid Stripe signature or payload.
+  /api/v1/hobbies/connections:
+    get:
+      summary: List Hobbies peer connections
+      operationId: hobbiesConnectionsList
+      responses:
+        '200':
+          description: Connections returned cleanly.
+    post:
+      summary: Create Hobbies peer connection request
+      operationId: hobbiesConnectionsCreate
+      responses:
+        '200':
+          description: Connection request created cleanly.
+  /api/v1/hobbies/connections/{connectionId}/action:
+    post:
+      summary: Act on Hobbies peer connection request
+      operationId: hobbiesConnectionAction
+      parameters:
+        - name: connectionId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Action applied cleanly.
+  /api/v1/hobbies/people:
+    get:
+      summary: Discover Hobbies peers
+      operationId: hobbiesPeopleDiscover
+      responses:
+        '200':
+          description: Peers returned cleanly.
+  /api/v1/hobbies/preferences:
+    get:
+      summary: Read Hobbies preferences
+      operationId: hobbiesPreferencesGet
+      responses:
+        '200':
+          description: Preferences returned cleanly.
+    put:
+      summary: Update Hobbies preferences
+      operationId: hobbiesPreferencesUpdate
+      responses:
+        '200':
+          description: Preferences updated cleanly.
+  /api/v1/hobbies/flight-points/balance:
+    get:
+      summary: Read Flight Points balance
+      operationId: hobbiesFlightPointsBalanceGet
+      responses:
+        '200':
+          description: Balance returned cleanly.
+  /api/v1/hobbies/flight-points/history:
+    get:
+      summary: Read Flight Points ledger history
+      operationId: hobbiesFlightPointsHistoryGet
+      responses:
+        '200':
+          description: Ledger history returned cleanly.
+  /api/v1/hobbies/flight-points/contributions/{contributionId}/claim:
+    post:
+      summary: Claim atomic Flight Points reward for approved Map contribution
+      operationId: hobbiesFlightPointsContributionClaim
+      parameters:
+        - name: contributionId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Reward claimed or replayed cleanly.
+  /api/v1/hobbies/gallery/photos:
+    post:
+      summary: Upload private Hobbies Gallery photo
+      operationId: hobbiesGalleryPhotoUpload
+      responses:
+        '200':
+          description: Photo uploaded cleanly.
+  /api/v1/hobbies/gallery/{mediaId}/access:
+    get:
+      summary: Read signed access descriptor for Hobbies Gallery photo
+      operationId: hobbiesGalleryPhotoAccessGet
+      parameters:
+        - name: mediaId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Access descriptor returned cleanly.
+  /api/v1/hobbies/gallery/{mediaId}/replace:
+    put:
+      summary: Replace private Hobbies Gallery photo
+      operationId: hobbiesGalleryPhotoReplace
+      parameters:
+        - name: mediaId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Photo replaced cleanly.
+  /api/v1/hobbies/map/capture-sessions/{sessionId}/photos:
+    post:
+      summary: Reserve fresh camera capture photo slot for Map session
+      operationId: hobbiesMapCaptureSessionPhotoReserve
+      parameters:
+        - name: sessionId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Photo slot reserved cleanly.
+  /api/v1/hobbies/map/capture-sessions/{sessionId}/photos/{mediaId}:
+    delete:
+      summary: Cancel reserved Map capture photo slot
+      operationId: hobbiesMapCaptureSessionPhotoDelete
+      parameters:
+        - name: sessionId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: mediaId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '204':
+          description: Photo slot cancelled cleanly.
+  /api/v1/hobbies/map/capture-sessions/{sessionId}/photos/{mediaId}/complete:
+    post:
+      summary: Finalize uploaded Map capture photo
+      operationId: hobbiesMapCaptureSessionPhotoComplete
+      parameters:
+        - name: sessionId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: mediaId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Capture photo finalized cleanly.
+  /api/v1/hobbies/map/contributions/{contributionId}/photos/{mediaId}:
+    get:
+      summary: Read private Map contribution photo
+      operationId: hobbiesMapContributionPhotoGet
+      parameters:
+        - name: contributionId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: mediaId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Private contribution photo returned cleanly.
+  /api/v1/hobbies/map/moderation/attractions/{attractionId}/contributions/{contributionId}/pending:
+    get:
+      summary: Inspect pending Map contribution for moderation
+      operationId: hobbiesMapModerationPendingGet
+      parameters:
+        - name: attractionId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: contributionId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Pending contribution returned cleanly.
+  /api/v1/hobbies/map/moderation/attractions/{attractionId}/contributions/{contributionId}/decide:
+    post:
+      summary: Decide Map contribution moderation status
+      operationId: hobbiesMapModerationDecide
+      parameters:
+        - name: attractionId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: contributionId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Moderation decision recorded cleanly.
+  /api/v1/hobbies/map/moderation/attractions/{attractionId}/lifecycle:
+    post:
+      summary: Update Map attraction moderation lifecycle
+      operationId: hobbiesMapAttractionLifecycleUpdate
+      parameters:
+        - name: attractionId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Attraction lifecycle updated cleanly.
+  /api/v1/notifications/{module}/devices:
+    post:
+      summary: Register push device token for module
+      operationId: notificationsDeviceRegister
+      parameters:
+        - name: module
+          in: path
+          required: true
+          schema:
+            type: string
+            enum: [learning, hobbies, social]
+      responses:
+        '200':
+          description: Device registered cleanly.
+  /api/v1/notifications/{module}/devices/{registrationId}:
+    delete:
+      summary: Unregister push device token for module
+      operationId: notificationsDeviceUnregister
+      parameters:
+        - name: module
+          in: path
+          required: true
+          schema:
+            type: string
+            enum: [learning, hobbies, social]
+        - name: registrationId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '204':
+          description: Device unregistered cleanly.
+  /api/v1/social/ai/contextual/consent/apply:
+    post:
+      summary: Apply Social contextual AI consent
+      operationId: socialContextualAiConsentApply
+      responses:
+        '200':
+          description: Consent applied cleanly.
+  /api/v1/social/ai/contextual/consent/status:
+    post:
+      summary: Read Social contextual AI consent status
+      operationId: socialContextualAiConsentStatus
+      responses:
+        '200':
+          description: Consent status returned cleanly.
+  /api/v1/social/ai/contextual/recommendations/evaluate:
+    post:
+      summary: Evaluate privacy-controlled Social contextual AI recommendations
+      operationId: socialContextualAiRecommendationsEvaluate
+      responses:
+        '200':
+          description: Recommendations evaluated cleanly.
+  /api/v1/social/safety/reports:
+    post:
+      summary: Submit Social abuse report
+      operationId: socialSafetyReportCreate
+      responses:
+        '200':
+          description: Report submitted cleanly.
+  /api/v1/social/safety/reports/{reportId}:
+    get:
+      summary: Read submitted Social abuse report receipt
+      operationId: socialSafetyReportGet
+      parameters:
+        - name: reportId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Report receipt returned cleanly.
+  /api/v1/ai/learning/acknowledgement:
+    get:
+      summary: Read Learning AI privacy notice acknowledgement state (policy-gated by Learning:AiRuntime:Enabled and authoritative IAiPrivacyNoticeGate)
+      operationId: learningAiAcknowledgementGet
+      responses:
+        '200':
+          description: Current AI notice acknowledgement state returned cleanly.
+        '403':
+          description: Denied by actor authorization or privacy boundary.
+        '503':
+          description: Learning AI runtime or privacy authority unavailable.
+    post:
+      summary: Record Learning AI privacy notice acknowledgement (does not by itself satisfy processing-consent IAiPrivacyNoticeGate)
+      operationId: learningAiAcknowledgementCreate
+      responses:
+        '200':
+          description: Acknowledgement state recorded cleanly.
+        '400':
+          description: Invalid acknowledgement request or revision.
+        '403':
+          description: Denied by actor authorization.
+        '409':
+          description: Revision or idempotency conflict.
+        '503':
+          description: Learning AI runtime or privacy authority unavailable.
+  /api/v1/ai/learning/acknowledgement/revoke:
+    post:
+      summary: Revoke Learning AI privacy notice acknowledgement
+      operationId: learningAiAcknowledgementRevoke
+      responses:
+        '200':
+          description: Acknowledgement revoked cleanly.
+        '400':
+          description: Invalid revocation request.
+        '403':
+          description: Denied by actor authorization.
+        '409':
+          description: Revision or idempotency conflict.
+        '503':
+          description: Learning AI runtime or privacy authority unavailable.
+  /api/v1/ai/learning/tools/{tool}:
+    post:
+      summary: Execute read-only Learning AI classroom or partner search tool (requires satisfied IAiPrivacyNoticeGate)
+      operationId: learningAiToolExecute
+      parameters:
+        - name: tool
+          in: path
+          required: true
+          schema:
+            type: string
+            enum: [classrooms, partners]
+      responses:
+        '200':
+          description: Tool search result returned cleanly.
+        '400':
+          description: Invalid tool request.
+        '403':
+          description: Privacy gate or actor authorization denied.
+        '503':
+          description: Learning AI runtime or privacy authority unavailable.
+  /api/v1/ai/learning/conversations:
+    get:
+      summary: List private Learning AI conversations (policy-gated by Learning:AiHistory:Enabled and satisfied IAiPrivacyNoticeGate)
+      operationId: learningAiConversationsList
+      parameters:
+        - name: limit
+          in: query
+          required: true
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 50
+      responses:
+        '200':
+          description: Paginated AI conversation summaries returned cleanly.
+        '400':
+          description: Invalid limit parameter.
+        '403':
+          description: Privacy gate or actor authorization denied.
+        '503':
+          description: AI history or privacy authority unavailable.
+  /api/v1/ai/learning/conversations/{conversationId}:
+    get:
+      summary: Read single private Learning AI conversation summary (requires satisfied IAiPrivacyNoticeGate)
+      operationId: learningAiConversationGet
+      parameters:
+        - name: conversationId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Conversation summary returned cleanly.
+        '400':
+          description: Invalid conversationId.
+        '403':
+          description: Privacy gate or actor authorization denied.
+        '503':
+          description: AI history or privacy authority unavailable.
+  /api/v1/ai/learning/conversations/{conversationId}/messages:
+    get:
+      summary: Read private Learning AI conversation messages (requires satisfied IAiPrivacyNoticeGate)
+      operationId: learningAiConversationMessagesList
+      parameters:
+        - name: conversationId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: limit
+          in: query
+          required: true
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 50
+      responses:
+        '200':
+          description: Paginated AI messages returned cleanly.
+        '400':
+          description: Invalid conversationId or limit.
+        '403':
+          description: Privacy gate or actor authorization denied.
+        '503':
+          description: AI history or privacy authority unavailable.
+    post:
+      summary: Submit Learning AI prompt (enforces 500-character maximum and satisfied IAiPrivacyNoticeGate)
+      operationId: learningAiConversationMessageSend
+      parameters:
+        - name: conversationId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '204':
+          description: AI turn processed and persisted cleanly.
+        '400':
+          description: Input exceeds 500 characters or invalid request.
+        '403':
+          description: Privacy gate or actor authorization denied.
+        '409':
+          description: Dispatch idempotency or state conflict.
+        '503':
+          description: AI provider or privacy authority unavailable.

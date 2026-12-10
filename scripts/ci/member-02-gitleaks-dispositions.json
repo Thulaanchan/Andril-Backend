@@ -236,5 +236,47 @@
     "classification": "false-positive",
     "evidence": "F01 merge occurrence on Member-2. Historical generator normalizes CRLF to LF, UTF-8 encodes canonical OpenAPI JSON, then hashes; recomputed SHA-256 0e20d6edd662ec29e5ebe1be378d94ac890a2097023fb81c778d5dbbcfea0edb matches generated header. Approved under AND-M6-M2-CATALOGUE-F01-FINAL-EXECUTION-AUTH-20261130.",
     "decision": "AND-M6-M2-CATALOGUE-F01-FINAL-EXECUTION-AUTH-20261130"
+  },
+  {
+    "commit": "9e66a1876e100c5d0c96544ec247401aea29f75e",
+    "introducingCommit": "f8f30f25cbb2501760d51e3b2a4941b9a4b45b2b",
+    "rule": "generic-api-key",
+    "path": "contracts/flutter/learning_catalogue_v1.g.dart",
+    "line": 2,
+    "endLine": 2,
+    "startColumn": 5,
+    "endColumn": 85,
+    "fingerprint": "9e66a1876e100c5d0c96544ec247401aea29f75e:contracts/flutter/learning_catalogue_v1.g.dart:generic-api-key:2",
+    "classification": "false-positive",
+    "evidence": "M6 STEP54: exact merge occurrence has Git blob eb6e82dd41f86747051ef8fb3c1eca691c201fe0 identical to approved 7acf831; generated noncredential OpenAPI SHA-256 recomputed against normalized UTF-8 contract and matched; original introducing commit is an ancestor; exact line 2 columns 5-85. Approved under AND-M6-M2-M5-STEP54-EXACT-HISTORICAL-DISPOSITION-20261201.",
+    "decision": "AND-M6-M2-M5-STEP54-EXACT-HISTORICAL-DISPOSITION-20261201"
+  },
+  {
+    "commit": "07bd7c48bd2753b16460696a1505eea0a0bd1a4f",
+    "introducingCommit": "3acfb7b230d244eb46bb83360a3b509adcb703a8",
+    "rule": "generic-api-key",
+    "path": "tests/Andril.SecurityTests/Groups/GroupMembershipControllerTests.cs",
+    "line": 487,
+    "endLine": 487,
+    "startColumn": 23,
+    "endColumn": 73,
+    "fingerprint": "07bd7c48bd2753b16460696a1505eea0a0bd1a4f:tests/Andril.SecurityTests/Groups/GroupMembershipControllerTests.cs:generic-api-key:487",
+    "classification": "synthetic-fixture",
+    "evidence": "M6 STEP54: exact merge occurrence has Git blob a23ae7bdd09c119724aa3f972e6c6f3d20fff8b4 identical to approved a21f925; synthetic diagnostic marker confined to Group controller exception-concealment regression; original introducing commit is an ancestor; exact line 487 columns 23-73. Approved under AND-M6-M2-M5-STEP54-EXACT-HISTORICAL-DISPOSITION-20261201.",
+    "decision": "AND-M6-M2-M5-STEP54-EXACT-HISTORICAL-DISPOSITION-20261201"
+  },
+  {
+    "commit": "0fca296724e42f3cfb2be04835746ac296a9acfe",
+    "introducingCommit": "f8f30f25cbb2501760d51e3b2a4941b9a4b45b2b",
+    "rule": "generic-api-key",
+    "path": "contracts/flutter/learning_catalogue_v1.g.dart",
+    "line": 2,
+    "endLine": 2,
+    "startColumn": 5,
+    "endColumn": 85,
+    "fingerprint": "0fca296724e42f3cfb2be04835746ac296a9acfe:contracts/flutter/learning_catalogue_v1.g.dart:generic-api-key:2",
+    "classification": "false-positive",
+    "evidence": "Exact generated OpenAPI content-integrity hash; IV-01 through IV-05 accepted by M6 under ANDRIL-M6-M4-PUB06-2B-FINAL-INDEPENDENT-VERIFICATION-20261201; source-owner clearance AND-M1-M4-M6-M2-PUB06-EXACT-DISPOSITION-20261201; delegated authority AND-M2-M4-M1-M6-PUB06-FULL-DELEGATED-EXECUTION-20261201; redacted scanner report SHA-256 1FC3E4DF236F91634D5AA694AA4347FCC1473653D3FDE8F7E3A3F563C100F173; reviewer evidence archive SHA-256 B3E04A2D73B55FAFBA864099F328EC9372B99F9714E76B5294FEE531E1168DDF.",
+    "decision": "ANDRIL-M6-M4-PUB06-2B-FINAL-INDEPENDENT-VERIFICATION-20261201"
   }
 ]

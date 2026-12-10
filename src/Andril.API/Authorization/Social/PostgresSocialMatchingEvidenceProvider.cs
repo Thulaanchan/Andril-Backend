@@ -39,7 +39,7 @@ public sealed class PostgresSocialMatchingEvidenceProvider(PostgresSocialMatchin
     public async Task<SocialDiscoveryCallerEvidence?> GetCallerEvidenceAsync(Guid profileId, CancellationToken cancellationToken = default)
     {
         var record = await ReadOneAsync(profileId, profileId, cancellationToken);
-        return record is null ? null : new(profileId, Age(record), isOptedIn: true, isActive: true);
+        return record is null ? null : new(profileId, Age(record), isOptedIn: record.IsOptedIn, isActive: record.IsActive);
     }
 
     public async Task<SocialDiscoveryCandidateEvidence?> GetCandidateEvidenceAsync(Guid candidateProfileId, Guid callerProfileId,
@@ -47,8 +47,8 @@ public sealed class PostgresSocialMatchingEvidenceProvider(PostgresSocialMatchin
     {
         if (candidateProfileId == callerProfileId) return null;
         var record = await ReadOneAsync(callerProfileId, candidateProfileId, cancellationToken);
-        return record is null ? null : new(record.ProfileId, Age(record), isOptedIn: true, isActive: true, record.Discoverable,
-            isBlockedByCaller: false, isCallerBlockedByCandidate: false);
+        return record is null ? null : new(record.ProfileId, Age(record), isOptedIn: record.IsOptedIn, isActive: record.IsActive, record.Discoverable,
+            isBlockedByCaller: record.IsBlockedByCaller, isCallerBlockedByCandidate: record.IsCallerBlockedByCandidate);
     }
 
     private async Task<SocialMatchingEvidenceRecord?> ReadOneAsync(Guid caller, Guid exactProfile, CancellationToken token)
@@ -70,7 +70,7 @@ public sealed class PostgresSocialMatchingEvidenceProvider(PostgresSocialMatchin
             Enum.Parse<PlanningPreference>(row.PartnerPlanning!));
         var answers = row.AnswersJson is null ? null : JsonSerializer.Deserialize<QuestionnaireAnswer[]>(row.AnswersJson);
         return SocialScoringProfileEvidence.CreateAuthoritativeDiscovery(row.ProfileId, Age(row), row.Gender, preferences,
-            isOptedIn: true, isActive: true, row.Discoverable, confirmedLanguages: row.Languages, confirmedConnectionGoals: row.Goals, confirmedSocialInterestIds: row.Interests,
+            isOptedIn: row.IsOptedIn, isActive: row.IsActive, row.Discoverable, confirmedLanguages: row.Languages, confirmedConnectionGoals: row.Goals, confirmedSocialInterestIds: row.Interests,
             questionnaireAnswers: answers, questionnaireVersion: row.QuestionnaireVersion,
             questionnaireRevision: row.ResponseId?.ToString("D"), archetypeConfirmation: row.Confirmation, partnerPreferences: partner);
     }

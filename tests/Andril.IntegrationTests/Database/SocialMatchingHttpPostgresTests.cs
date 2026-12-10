@@ -5,7 +5,10 @@ using System.Net.Http.Json;
 using System.Text;
 using System.Text.Json;
 using Andril.API.Authentication;
+using Andril.Common.Accounts.Onboarding;
 using Andril.Persistence.DbContexts;
+using Andril.Shared.Authentication;
+using Andril.Shared.Contracts;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
@@ -30,6 +33,49 @@ public sealed partial class SocialMatchingHttpPostgresTests
     private const string Location = Social + "/location";
     private const string Relationships = Social + "/relationships";
     private const string Interest = Relationships + "/interest";
+
+    [LocalPostgresFact]
+    public async Task OwnerReadbackAndAtomicLanguageUpdatePreserveUnrelatedPreferences()
+    {
+        await using var database = await OpenAsync();
+        var owner = await SeedAsync(database);
+        var other = await SeedAsync(database);
+        using var host = new Host(database);
+        using var a = Client(host, owner);
+        using var b = Client(host, other);
+        await Expect(await a.PutAsJsonAsync(Preferences, new {
+            discoverable = false, showMe = "All", minAge = 24, maxAge = 55,
+            minDistanceKm = 12, maxDistanceKm = 80, languages = new[] { "Tamil" },
+            connectionGoals = new[] { "Friendship" }
+        }), HttpStatusCode.NoContent);
+        await Expect(await b.GetAsync(Preferences), HttpStatusCode.NotFound);
+        var before = await Json(await a.GetAsync(Preferences));
+        using var patch = new HttpRequestMessage(HttpMethod.Patch, Preferences + "/languages") {
+            Content = JsonContent.Create(new { languages = new[] { "English" } })
+        };
+        await Expect(await a.SendAsync(patch), HttpStatusCode.NoContent);
+        var after = await Json(await a.GetAsync(Preferences));
+        foreach (var field in new[] { "discoverable", "showMe", "minAge", "maxAge", "minDistanceKm", "maxDistanceKm", "connectionGoals" })
+            Assert.Equal(before.GetProperty(field).GetRawText(), after.GetProperty(field).GetRawText());
+        Assert.Equal("English", Assert.Single(after.GetProperty("languages").EnumerateArray()).GetString());
+        Assert.True(after.GetProperty("revision").GetInt64() > before.GetProperty("revision").GetInt64());
+        Assert.Equal(new[] { "connectionGoals", "discoverable", "languages", "maxAge", "maxDistanceKm", "minAge", "minDistanceKm", "revision", "showMe" },
+            after.EnumerateObject().Select(x => x.Name).Order());
+        using var discovery = new HttpRequestMessage(HttpMethod.Patch, Preferences) {
+            Content = JsonContent.Create(new { showMe = "All", minAge = 25, maxAge = 60,
+                maxDistanceKm = 100, languages = new[] { "English" }, connectionGoals = new[] { "Friendship" } })
+        };
+        await Expect(await a.SendAsync(discovery), HttpStatusCode.NoContent);
+        after = await Json(await a.GetAsync(Preferences));
+        Assert.False(after.GetProperty("discoverable").GetBoolean());
+        Assert.Equal(12, after.GetProperty("minDistanceKm").GetInt32());
+        Assert.Equal(25, after.GetProperty("minAge").GetInt32());
+        using var invalid = new HttpRequestMessage(HttpMethod.Patch, Preferences + "/languages") {
+            Content = JsonContent.Create(new { languages = Array.Empty<string>() })
+        };
+        await Expect(await a.SendAsync(invalid), HttpStatusCode.BadRequest);
+        Assert.Equal(after.GetRawText(), (await Json(await a.GetAsync(Preferences))).GetRawText());
+    }
 
     [LocalPostgresFact]
     public async Task DiscoveryUsesOnlyConsentedDistanceAndWithdrawalSuppressesTheCard()
@@ -100,6 +146,78 @@ public sealed partial class SocialMatchingHttpPostgresTests
         Assert.False((await Json(await b.DeleteAsync($"{Relationships}/{first.Profile}"))).GetProperty("matchRevoked").GetBoolean());
         Assert.False((await Json(await b.GetAsync(Status(first)))).GetProperty("hasActiveMatch").GetBoolean());
         Assert.Equal((2L, 0L), await RelationshipCounts(database));
+
+        // Verify DELETE on an active match as well as the existing idempotent
+        // DELETE after POST revoke. Use fresh actors; never revive old likes.
+        var third = await SeedAsync(database);
+        var fourth = await SeedAsync(database);
+        using var c = Client(host, third);
+        using var d = Client(host, fourth);
+        await SetPreferencesAsync(c);
+        await SetPreferencesAsync(d);
+        await Expect(await Like(c, fourth), HttpStatusCode.OK);
+        Assert.True((await Json(await Like(d, third))).GetProperty("matchCreated").GetBoolean());
+        Assert.True((await Json(await c.DeleteAsync($"{Relationships}/{fourth.Profile}"))).GetProperty("matchRevoked").GetBoolean());
+        Assert.False((await Json(await d.GetAsync(Status(third)))).GetProperty("hasActiveMatch").GetBoolean());
+        Assert.False((await Json(await c.GetAsync(Status(fourth)))).GetProperty("hasActiveMatch").GetBoolean());
+        Assert.Equal((4L, 0L), await RelationshipCounts(database));
+    }
+
+    [LocalPostgresFact]
+    public async Task CommittedUnmatchAndBlockImmediatelyRevokeChatMatchAuthorizationOnPostgres()
+    {
+        await using var database = await OpenAsync();
+        var first = await SeedAsync(database);
+        var second = await SeedAsync(database);
+        var third = await SeedAsync(database);
+        var fourth = await SeedAsync(database);
+        using var host = new Host(database);
+        using var a = Client(host, first);
+        using var b = Client(host, second);
+        using var c = Client(host, third);
+        using var d = Client(host, fourth);
+        await SetPreferencesAsync(a);
+        await SetPreferencesAsync(b);
+        await SetPreferencesAsync(c);
+        await SetPreferencesAsync(d);
+
+        // Form active match 1 (first <-> second) and match 2 (third <-> fourth)
+        Assert.True((await Json(await Like(a, second))).GetProperty("success").GetBoolean());
+        Assert.True((await Json(await Like(b, first))).GetProperty("matchCreated").GetBoolean());
+        Assert.True((await Json(await Like(c, fourth))).GetProperty("success").GetBoolean());
+        Assert.True((await Json(await Like(d, third))).GetProperty("matchCreated").GetBoolean());
+
+        var auth = new MutableVerifierIdentity();
+        using var verifierHost = host.WithWebHostBuilder(builder => builder.ConfigureTestServices(services =>
+        {
+            services.RemoveAll<ICurrentUser>();
+            services.RemoveAll<IOnboardingIdentity>();
+            services.AddSingleton<ICurrentUser>(auth);
+            services.AddSingleton<IOnboardingIdentity>(auth);
+        }));
+
+        async Task<bool> CheckMatchAsync(Guid subject, Guid initiatorProfile, Guid recipientProfile)
+        {
+            auth.Subject = subject;
+            await using var scope = verifierHost.Services.CreateAsyncScope();
+            var verifier = scope.ServiceProvider.GetRequiredService<IChatMatchAuthorizationVerifier>();
+            return await verifier.VerifyActiveMatchAsync(initiatorProfile, recipientProfile);
+        }
+
+        // Active matches authorize both participants via transactional PostgreSQL composition
+        Assert.True(await CheckMatchAsync(first.Subject, first.Profile, second.Profile));
+        Assert.True(await CheckMatchAsync(second.Subject, second.Profile, first.Profile));
+        Assert.True(await CheckMatchAsync(third.Subject, third.Profile, fourth.Profile));
+
+        // Committed unmatch immediately revokes match standing for both participants
+        Assert.True((await Json(await a.PostAsync($"{Relationships}/{second.Profile}/revoke", null))).GetProperty("matchRevoked").GetBoolean());
+        Assert.False(await CheckMatchAsync(first.Subject, first.Profile, second.Profile));
+        Assert.False(await CheckMatchAsync(second.Subject, second.Profile, first.Profile));
+
+        // Committed block on active match immediately revokes communication standing for both participants
+        await Expect(await c.PutAsync($"{Social}/safety/blocks/{fourth.Profile}", null), HttpStatusCode.NoContent);
+        Assert.False(await CheckMatchAsync(third.Subject, third.Profile, fourth.Profile));
+        Assert.False(await CheckMatchAsync(fourth.Subject, fourth.Profile, third.Profile));
     }
 
     [LocalPostgresFact]
@@ -181,7 +299,8 @@ public sealed partial class SocialMatchingHttpPostgresTests
         [
             (Explore, "get"), (Interest, "post"), (Relationships + "/{targetProfileId}/status", "get"),
             (Relationships + "/{targetProfileId}/revoke", "post"), (Relationships + "/{targetProfileId}", "delete"),
-            (Preferences, "put"), (Location, "put"), (Location, "delete"),
+            (Preferences, "put"), (Preferences, "get"), (Preferences, "patch"),
+            (Preferences + "/languages", "patch"), (Location, "put"), (Location, "delete"),
             (Social + "/safety/blocks/{targetProfileId}", "put"), (Social + "/safety/blocks/{targetProfileId}", "delete"),
             (Social + "/safety/restrictions/{targetProfileId}", "put")
         ];
@@ -189,7 +308,7 @@ public sealed partial class SocialMatchingHttpPostgresTests
             Assert.True(paths.GetProperty(path).GetProperty(method).GetProperty("responses").TryGetProperty("503", out _));
         var documented = paths.EnumerateObject()
             .Where(path => operations.Any(operation => operation.Path == path.Name))
-            .Sum(path => path.Value.EnumerateObject().Count(member => member.Name is "get" or "post" or "put" or "delete"));
+            .Sum(path => path.Value.EnumerateObject().Count(member => member.Name is "get" or "post" or "put" or "patch" or "delete"));
         Assert.Equal(operations.Length, documented);
     }
 
@@ -373,5 +492,13 @@ public sealed partial class SocialMatchingHttpPostgresTests
             }
             return result;
         }
+    }
+
+    private sealed class MutableVerifierIdentity : ICurrentUser, IOnboardingIdentity
+    {
+        public Guid? Subject { get; set; }
+        public Guid? UserId => Subject;
+        public bool IsAuthenticated => Subject is Guid id && id != Guid.Empty;
+        public bool IsConfirmedFor(Guid subject) => subject != Guid.Empty && Subject == subject;
     }
 }

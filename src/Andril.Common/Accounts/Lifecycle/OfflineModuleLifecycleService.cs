@@ -43,6 +43,14 @@ internal interface IModuleLifecycleStore
     Task<ModuleLifecycleSnapshot> ReadAsync(Guid subject, string module, Guid requestKey, CancellationToken cancellationToken);
 }
 
+// Optional capability for stores that validate/record caller-supplied Social opt-in directly
+// during multi-module transitions (e.g. a Learning/Hobbies starter opting into Social).
+internal interface ISocialOptInAwareModuleLifecycleStore : IModuleLifecycleStore
+{
+    Task<ModuleLifecycleResult> WriteAsync(Guid subject, string module, Guid requestKey, bool socialOptIn,
+        Func<ModuleLifecycleSnapshot, ModuleLifecycleDecision> decide, CancellationToken cancellationToken);
+}
+
 // Explicit capability for offline or verified controlled PostgreSQL implementations.
 // Implementing it does not register a production writer or supply authorization evidence.
 internal interface IOfflineModuleDeactivationStore : IModuleLifecycleStore;
@@ -88,9 +96,14 @@ internal sealed class OfflineModuleLifecycleService(IModuleLifecycleStore store)
 
         try
         {
-            return await store.WriteAsync(verifiedSubject, command.Module, command.RequestKey,
-                snapshot => Decide(snapshot, verifiedSubject, command, operation, intentHash, correlationId),
-                cancellationToken);
+            return store is ISocialOptInAwareModuleLifecycleStore optInStore
+                ? await optInStore.WriteAsync(verifiedSubject, command.Module, command.RequestKey,
+                    operation != ModuleLifecycleOperation.Deactivate && command.SocialOptIn,
+                    snapshot => Decide(snapshot, verifiedSubject, command, operation, intentHash, correlationId),
+                    cancellationToken)
+                : await store.WriteAsync(verifiedSubject, command.Module, command.RequestKey,
+                    snapshot => Decide(snapshot, verifiedSubject, command, operation, intentHash, correlationId),
+                    cancellationToken);
         }
         catch (ModuleLifecycleCommitUnknownException)
         {
