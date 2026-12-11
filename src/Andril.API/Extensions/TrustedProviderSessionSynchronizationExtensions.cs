@@ -6,7 +6,7 @@ using Npgsql;
 
 namespace Andril.API.Extensions;
 
-// M2-approved explicit ingress. Composed only in Development, opt-in config.
+// M2-approved explicit ingress. Opt-in via AccountSessions:TrustedRegistration:Enabled (fail-closed startup validation).
 // This is an explicit session-establishment command, never a GET/read side effect.
 internal static class TrustedProviderSessionSynchronizationExtensions
 {

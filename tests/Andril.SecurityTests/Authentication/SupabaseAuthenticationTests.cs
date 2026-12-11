@@ -15,6 +15,7 @@ using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Microsoft.IdentityModel.Protocols;
@@ -323,6 +324,8 @@ internal sealed class AuthenticationFactory : WebApplicationFactory<Program>
     private const string Issuer = "https://andril-test.supabase.co/auth/v1";
     private readonly ECDsa ec = ECDsa.Create(ECCurve.NamedCurves.nistP256);
     private readonly RSA rsa = RSA.Create(2048);
+    private readonly SecurityKey signingKey;
+    private readonly string jwksDocument;
     private readonly string algorithm;
     private readonly bool unavailableKeys;
     private readonly HttpMessageHandler? identityHandler;
@@ -332,11 +335,21 @@ internal sealed class AuthenticationFactory : WebApplicationFactory<Program>
         this.algorithm = algorithm;
         this.unavailableKeys = unavailableKeys;
         this.identityHandler = identityHandler;
+        signingKey = algorithm == "RS256"
+            ? new RsaSecurityKey(rsa) { KeyId = "test-key" }
+            : new ECDsaSecurityKey(ec) { KeyId = "test-key" };
+        var jwk = JsonWebKeyConverter.ConvertFromSecurityKey(signingKey);
+        jwk.Alg = algorithm is "RS256" or "ES256" ? algorithm : "ES256";
+        jwk.Use = "sig";
+        jwksDocument = System.Text.Json.JsonSerializer.Serialize(new { keys = new[] { jwk } });
         ClientOptions.BaseAddress = new Uri("https://localhost");
     }
 
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
+        // Isolate authentication security tests from machine-local Development user secrets,
+        // financial session projections, and team-integration overlays.
+        builder.UseEnvironment(Environments.Staging);
         // Test hosts must not depend on Windows EventLog permissions. Keep every other
         // provider and its diagnostic output, including framework exception logging.
         builder.ConfigureLogging(logging =>
@@ -349,7 +362,18 @@ internal sealed class AuthenticationFactory : WebApplicationFactory<Program>
             ["SupabaseAuth:ProjectUrl"] = "https://andril-test.supabase.co",
             ["SupabaseAuth:SigningAlgorithm"] = algorithm,
             ["SupabaseAuth:Audience"] = "authenticated",
-            ["SupabaseIdentity:PublishableKey"] = "sb_publishable_synthetic_test_fixture"
+            ["SupabaseIdentity:PublishableKey"] = "sb_publishable_synthetic_test_fixture",
+            ["ConnectionStrings:FinancialSessionAuthority"] = "",
+            ["ConnectionStrings:FinancialSessionAuthorityWriter"] = "",
+            ["ConnectionStrings:FinancialSessionRevisionReader"] = "",
+            ["ConnectionStrings:AndrilAccountsGrantIssuer"] = "",
+            ["FinancialAuthority:ProviderSessionProjection"] = "",
+            ["FinancialAuthority:ProviderIssuer"] = "",
+            ["AccountSessions:Enabled"] = "false",
+            ["AccountSessions:TrustedRegistration:Enabled"] = "false",
+            ["Economy:Runtime:Enabled"] = "false",
+            ["ControlledQa:CombinedHost"] = "false",
+            ["Andril:TeamIntegration:Enabled"] = "false",
         }));
         builder.ConfigureTestServices(services =>
         {
@@ -360,16 +384,9 @@ internal sealed class AuthenticationFactory : WebApplicationFactory<Program>
             services.PostConfigure<JwtBearerOptions>(JwtBearerDefaults.AuthenticationScheme, options =>
             {
                 if (algorithm is not ("ES256" or "RS256")) return;
-                SecurityKey publicKey = algorithm == "RS256"
-                    ? new RsaSecurityKey(rsa.ExportParameters(false)) { KeyId = "test-key" }
-                    : new ECDsaSecurityKey(ECDsa.Create(ec.ExportParameters(false))) { KeyId = "test-key" };
-                var jwk = JsonWebKeyConverter.ConvertFromSecurityKey(publicKey);
-                jwk.Alg = algorithm;
-                jwk.Use = "sig";
-                var document = System.Text.Json.JsonSerializer.Serialize(new { keys = new[] { jwk } });
                 options.ConfigurationManager = new ConfigurationManager<OpenIdConnectConfiguration>(
                     Issuer + "/.well-known/jwks.json", new SupabaseJwksRetriever(Issuer, algorithm),
-                    new TestDocumentRetriever(document, unavailableKeys)) { UseLastKnownGoodConfiguration = false };
+                    new TestDocumentRetriever(jwksDocument, unavailableKeys)) { UseLastKnownGoodConfiguration = false };
             });
         });
     }
@@ -377,9 +394,11 @@ internal sealed class AuthenticationFactory : WebApplicationFactory<Program>
     internal string Token(string fault = "", Guid? subject = null, IEnumerable<Claim>? extraClaims = null)
     {
         if (fault == "malformed") return "not-a-jwt";
-        SecurityKey key = algorithm == "RS256" || fault == "wrong-algorithm"
-            ? new RsaSecurityKey(rsa) { KeyId = "test-key" }
-            : new ECDsaSecurityKey(ec) { KeyId = "test-key" };
+        SecurityKey key = signingKey;
+        if (fault == "wrong-algorithm")
+            key = algorithm == "RS256"
+                ? new ECDsaSecurityKey(ec) { KeyId = "test-key" }
+                : new RsaSecurityKey(rsa) { KeyId = "test-key" };
         var signingAlgorithm = key is RsaSecurityKey ? "RS256" : "ES256";
         using var other = ECDsa.Create(ECCurve.NamedCurves.nistP256);
         if (fault == "signature") key = new ECDsaSecurityKey(other) { KeyId = "test-key" };

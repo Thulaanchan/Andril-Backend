@@ -42,3 +42,11 @@ Thumbs.db
 coverage/
 *.coverage
 *.coveragexml
+
+# --- ANDRIL Cursor workspace security append (2026-12-10) ---
+!.env.*.example
+**/secrets*.json
+**/*credentials*.json
+**/appsettings.*.Local.json
+*.crt
+*.log

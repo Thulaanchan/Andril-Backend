@@ -45,7 +45,9 @@ internal static class HostedMigrationGate
             throw new InvalidOperationException("Accepted deployment input manifest is required.");
         RejectSyncedOrRepositoryPath(acceptedInputs);
         await AcceptedDeploymentInputs.VerifyAsync(acceptedInputs, acceptedDigest, args[6],
-            adminCorrection ? AdminGrantCorrectionDeployment.ReviewedMigrationCount : 98);
+            adminCorrection
+                ? AcceptedDeploymentBaselines.HostedAdminCorrectionInputMigrationCount
+                : AcceptedDeploymentBaselines.HostedInputManifestMigrationCount);
         using var ca = X509CertificateLoader.LoadCertificateFromFile(args[5]);
         if (!ca.Extensions.OfType<X509BasicConstraintsExtension>().Any(x => x.CertificateAuthority))
         {

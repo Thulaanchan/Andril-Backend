@@ -33,6 +33,36 @@ public static class DatabaseDeploymentPlan
         int MigratedTracks,
         bool CanonicalEntitlementsInstalled);
 
+    public sealed record TrackMigrationInventory(int Order, string Name, IReadOnlyList<string> MigrationIds)
+    {
+        public int Count => MigrationIds.Count;
+    }
+
+    public sealed record CompiledMigrationInventory(
+        IReadOnlyList<TrackMigrationInventory> Tracks)
+    {
+        public int TrackCount => Tracks.Count;
+        public int TotalMigrationIdCount => Tracks.Sum(track => track.Count);
+    }
+
+    /// <summary>Offline EF migration ID inventory derived from compiled contexts (no database connection).</summary>
+    public static CompiledMigrationInventory GetCompiledMigrationInventory()
+    {
+        const string offlineConnection = "Host=127.0.0.1;Database=andril_offline_inventory;Username=unused;Password=unused";
+        var tracks = new List<TrackMigrationInventory>(OrderedTracks.Count);
+        foreach (var track in OrderedTracks)
+        {
+            using var connection = new NpgsqlConnection(offlineConnection);
+            using var db = track.CreateDbContext(connection);
+            tracks.Add(new TrackMigrationInventory(
+                track.Order,
+                track.Name,
+                db.Database.GetMigrations().Order(StringComparer.Ordinal).ToArray()));
+        }
+
+        return new CompiledMigrationInventory(tracks);
+    }
+
     public static IReadOnlyList<MigrationTrack> OrderedTracks { get; } =
     [
         new(1, "Accounts", typeof(AccountsDbContext), AccountsDbContextFactory.Schema, AccountsDbContextFactory.MigrationsHistoryTableName,

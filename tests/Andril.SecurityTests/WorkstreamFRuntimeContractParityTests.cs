@@ -322,6 +322,8 @@ public sealed class WorkstreamFRuntimeContractParityTests(ITestOutputHelper outp
         {
             b.UseEnvironment(Environments.Development);
             b.UseSetting("Andril:TeamIntegration:Enabled", "true");
+            b.UseSetting("AccountSessions:Enabled", "true");
+            b.UseSetting("AccountSessions:TrustedRegistration:Enabled", "true");
             b.UseSetting("ConnectionStrings:AndrilAccounts", "Host=127.0.0.1;Port=5432;Database=andril_parity;Username=andril_app;Password=parity-unused");
             b.UseSetting("ConnectionStrings:AndrilMessagingRuntime", "Host=127.0.0.1;Port=5432;Database=andril_parity;Username=andril_chat_runtime;Password=parity-unused");
             b.UseSetting("ConnectionStrings:AndrilMessagingGrantIssuer", "Host=127.0.0.1;Port=5432;Database=andril_parity;Username=andril_chat_grant_issuer;Password=parity-unused");

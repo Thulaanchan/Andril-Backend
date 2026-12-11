@@ -15,8 +15,9 @@ try
     }
     if (args is ["--verify-deployment-inputs", var inputManifest, var digest, var verifySql])
     {
-        await AcceptedDeploymentInputs.VerifyAsync(inputManifest, digest, verifySql, 98);
-        Console.WriteLine("Accepted deployment inputs verified: 20 tracks / 98 IDs.");
+        await AcceptedDeploymentInputs.VerifyAsync(inputManifest, digest, verifySql,
+            AcceptedDeploymentBaselines.HostedInputManifestMigrationCount);
+        Console.WriteLine($"Accepted deployment inputs verified: 20 tracks / {AcceptedDeploymentBaselines.HostedInputManifestMigrationCount} IDs.");
         return 0;
     }
     if (args is ["--verify-admin-correction-inputs", var adminManifest, var adminDigest, var adminSql])
@@ -34,31 +35,36 @@ try
     }
     if (args is ["--verify-deployment-inputs-local", var localManifest, var localDigest, var localSql])
     {
-        await AcceptedDeploymentInputs.VerifyAsync(localManifest, localDigest, localSql, 92);
-        Console.WriteLine("Local deployment input gate verified: 20 tracks / 92 IDs.");
+        await AcceptedDeploymentInputs.VerifyAsync(localManifest, localDigest, localSql,
+            AcceptedDeploymentBaselines.LocalRehearsalInputMigrationCount);
+        Console.WriteLine($"Local deployment input gate verified: 20 tracks / {AcceptedDeploymentBaselines.LocalRehearsalInputMigrationCount} IDs.");
         return 0;
     }
     if (args is ["--verify-offline"] or ["--verify-hosted-inventory"])
     {
         var result = DatabaseDeploymentPlan.VerifyAllTracksOffline();
-        var total = 0;
-        foreach (var track in DatabaseDeploymentPlan.OrderedTracks)
-        {
-            using var connection = new NpgsqlConnection("Host=127.0.0.1;Database=andril_model_only;Username=unused");
-            using var context = track.CreateDbContext(connection);
-            var migrations = context.Database.GetMigrations().Count();
-            total += migrations;
-            Console.WriteLine($"{track.Order:D2} {track.Name}: {migrations} migration IDs");
-        }
+        var inventory = DatabaseDeploymentPlan.GetCompiledMigrationInventory();
+        foreach (var track in inventory.Tracks)
+            Console.WriteLine($"{track.Order:D2} {track.Name}: {track.Count} migration IDs");
+        var total = inventory.TotalMigrationIdCount;
         Console.WriteLine($"Tracks: {result.TrackCount}; migration IDs: {total}");
         foreach (var failure in result.FailedTracks)
             Console.Error.WriteLine(failure);
-        if (args[0] == "--verify-hosted-inventory" && (result.TrackCount != 20 || total != 98))
-        {
-            Console.Error.WriteLine("Compiled inventory differs from the accepted hosted baseline (20 tracks / 98 IDs). No database connection opened.");
+        if (!result.AllClean || result.TrackCount != inventory.TrackCount)
             return 1;
+        if (args[0] == "--verify-hosted-inventory")
+        {
+            var hostedBaseline = AcceptedDeploymentBaselines.HostedInputManifestMigrationCount;
+            if (total != hostedBaseline)
+            {
+                Console.Error.WriteLine(
+                    $"Compiled inventory is {total} migration IDs across {inventory.TrackCount} tracks. " +
+                    $"The reviewed hosted input manifest baseline remains {hostedBaseline} IDs until directors publish an updated external manifest. " +
+                    "No database connection opened.");
+                return 1;
+            }
         }
-        return result.AllClean ? 0 : 1;
+        return 0;
     }
 
     foreach (var name in new[] { "ANDRIL_MIGRATOR_CONNECTION", "PGPASSWORD", "PGSSLPASSWORD" })
@@ -156,6 +162,21 @@ try
 catch (PostgresException ex)
 {
     Console.Error.WriteLine($"Database operation failed (SQLSTATE {ex.SqlState}). Stop for review; earlier committed tracks may remain applied.");
+    return 1;
+}
+catch (InvalidOperationException ex) when (ex.Message.Contains("Dedicated login", StringComparison.Ordinal)
+                                           || ex.Message.Contains("Effective migration owner", StringComparison.Ordinal))
+{
+    Console.Error.WriteLine(
+        "Hosted deployment identity is incomplete: andril_deployment_migrator cannot SET ROLE to the reviewed track owners.");
+    Console.Error.WriteLine(
+        "Run reconcile-deployment-migrator-set-privileges.psql as database owner, then verify pg_has_role SET checks before retry.");
+    return 1;
+}
+catch (InvalidOperationException ex)
+{
+    Console.Error.WriteLine(ex.Message);
+    Console.Error.WriteLine("Stop for review.");
     return 1;
 }
 catch (Exception ex)

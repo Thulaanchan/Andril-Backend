@@ -219,8 +219,7 @@ try {
             --command $existsSql
         if ($LASTEXITCODE -ne 0) { throw "History inventory probe failed for $($track[0])." }
         if (($exists -join '').Trim() -ne 't') {
-            $allHistory.Add("$($track[0])`tmissing`t")
-            continue
+            throw "Required migration history table is missing for track $($track[0]) ($qualified)."
         }
         $allHistory.Add("$($track[0])`tpresent`t")
         $rows = & $psql -X --no-password --set=ON_ERROR_STOP=1 --tuples-only --no-align `

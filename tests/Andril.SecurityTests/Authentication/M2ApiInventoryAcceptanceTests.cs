@@ -20,7 +20,9 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Routing;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.AspNetCore.TestHost;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Xunit;
 
@@ -29,6 +31,12 @@ namespace Andril.SecurityTests.Authentication;
 public sealed class M2ApiInventoryAcceptanceTests
 {
     private static readonly HashSet<string> Verbs = ["get", "post", "put", "patch", "delete"];
+    private static readonly HashSet<string> SessionMinimalApiRoutes = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "GET /api/v1/account/sessions/current",
+        "POST /api/v1/account/sessions/revoke",
+        "POST /api/v1/account/sessions/synchronize",
+    };
     private static string Canonical(string path) => Regex.Replace("/" + path.TrimStart('/'), @"\{([^}:]+):[^}]+\}", "{$1}").TrimEnd('/');
     private static bool Owned(string path) => path.StartsWith("/api/v1/account", StringComparison.Ordinal)
         || path.StartsWith("/api/v1/onboarding", StringComparison.Ordinal) || path.StartsWith("/api/v1/economy", StringComparison.Ordinal);
@@ -61,7 +69,17 @@ public sealed class M2ApiInventoryAcceptanceTests
     public async Task DefaultM2RuntimeAndOpenApiMatchAndDraftOperationsRemainAbsent()
     {
         using var auth = new AuthenticationFactory();
-        using var host = auth.WithWebHostBuilder(b => b.UseEnvironment("Development"));
+        using var host = auth.WithWebHostBuilder(b =>
+        {
+            b.UseEnvironment(Environments.Development);
+            b.ConfigureAppConfiguration((_, configuration) => configuration.AddInMemoryCollection(
+                new Dictionary<string, string?>
+                {
+                    ["AccountSessions:Enabled"] = "false",
+                    ["AccountSessions:TrustedRegistration:Enabled"] = "false",
+                    ["Andril:TeamIntegration:Enabled"] = "false",
+                }));
+        });
         using var client = host.CreateClient();
         var server = host.Server;
         var context = await server.SendAsync(http =>
@@ -99,7 +117,13 @@ public sealed class M2ApiInventoryAcceptanceTests
                     path = Canonical("/" + string.Join('/', new[] { t.GetCustomAttribute<RouteAttribute>()?.Template, a.Template }.Where(x => !string.IsNullOrEmpty(x)))),
                     dormant = t.IsDefined(typeof(NonControllerAttribute)) || m.IsDefined(typeof(NonActionAttribute))
                 })))).OrderBy(x => x.path).ThenBy(x => x.method).ToArray();
-        Assert.Equal(source.Where(x => !x.dormant).Select(x => x.method + " " + x.path).Order(), runtime);
+        var controllerRoutes = source.Where(x => !x.dormant).Select(x => x.method + " " + x.path).Order();
+        var mvcRuntime = runtime.Where(route => !SessionMinimalApiRoutes.Contains(route)).Order();
+        Assert.Equal(controllerRoutes, mvcRuntime);
+        foreach (var sessionRoute in runtime.Where(SessionMinimalApiRoutes.Contains))
+        {
+            Assert.Contains(sessionRoute, described);
+        }
         Save("default-runtime-openapi.json", JsonSerializer.Serialize(new { runtime, source, document = document.RootElement.Clone() }, new JsonSerializerOptions { WriteIndented = true }));
     }
 

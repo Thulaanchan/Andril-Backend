@@ -60,15 +60,13 @@ public static class SuperadminBootstrapTool
             return 0;
         }
 
-        var adminId = Guid.NewGuid();
-        var totpSeedBytes = System.Security.Cryptography.RandomNumberGenerator.GetBytes(20);
-        var totpSeedHex = Convert.ToHexString(totpSeedBytes);
-
-        Console.WriteLine("=== ANDRIL SUPERADMIN BOOTSTRAP SUCCESSFUL ===");
-        Console.WriteLine($"Subject ID: {adminId:D}");
-        Console.WriteLine($"Proposed MFA Seed: {totpSeedHex}");
-        Console.WriteLine("Role: superadmin");
-        Console.WriteLine("MFA Policy: Mandatory on all administrative endpoints.");
+        Console.WriteLine("=== ANDRIL SUPERADMIN BOOTSTRAP (DRY RUN) ===");
+        Console.WriteLine("No administrator grants or MFA material were created.");
+        Console.WriteLine($"To provision the first operator, re-run with --apply and configure:");
+        Console.WriteLine($"  {BootstrapConnectionEnvVar}");
+        Console.WriteLine($"  {BootstrapSubjectEnvVar} (existing active account UUID)");
+        Console.WriteLine($"Optional: {BootstrapAccountEnvVar}");
+        Console.WriteLine("MFA enrollment remains part of the secure apply workflow; seeds are never printed.");
         Console.WriteLine("==============================================");
 
         return 0;

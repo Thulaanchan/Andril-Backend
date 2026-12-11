@@ -67,6 +67,17 @@ internal sealed class FinancialAuthorityDatabase : IAsyncDisposable
             await f.Sql(f.maintenance,"GRANT "+string.Join(",",f.Roles.Select(r=>$"\"{r}\""))+" TO CURRENT_USER");
             await f.Sql(f.maintenance,$"CREATE DATABASE \"{f.database}\" OWNER \"{f.MigrationRole}\"");
             f.databaseCreated=true;
+            await f.Sql(f.AdminConnection,$"""
+                CREATE SCHEMA IF NOT EXISTS auth;
+                CREATE TABLE IF NOT EXISTS auth.sessions (
+                    id uuid PRIMARY KEY,
+                    user_id uuid NOT NULL,
+                    not_after timestamptz NULL);
+                REVOKE ALL ON SCHEMA auth FROM PUBLIC;
+                REVOKE ALL ON TABLE auth.sessions FROM PUBLIC;
+                GRANT USAGE ON SCHEMA auth TO "{f.MigrationRole}";
+                GRANT SELECT ON auth.sessions TO "{f.MigrationRole}";
+                """);
             await using (var accounts=new AccountsDbContext(new DbContextOptionsBuilder<AccountsDbContext>()
                 .UseNpgsql(f.MigrationConnection,p=>p.MigrationsHistoryTable("__EFMigrationsHistory","andril_identity")).Options))
                 await accounts.Database.MigrateAsync();

@@ -1,0 +1,12 @@
+-- Per-database auth stub for FinancialAuthority rehearsal (not Supabase production).
+\set ON_ERROR_STOP on
+CREATE SCHEMA IF NOT EXISTS auth;
+CREATE TABLE IF NOT EXISTS auth.sessions (
+    id uuid PRIMARY KEY,
+    user_id uuid NOT NULL,
+    not_after timestamptz NULL
+);
+REVOKE ALL ON SCHEMA auth FROM PUBLIC;
+REVOKE ALL ON TABLE auth.sessions FROM PUBLIC;
+GRANT USAGE ON SCHEMA auth TO andril_accounts_migrator, andril_application_owner;
+GRANT SELECT ON auth.sessions TO andril_application_owner;

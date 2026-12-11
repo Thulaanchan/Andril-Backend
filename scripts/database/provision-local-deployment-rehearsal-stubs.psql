@@ -1,0 +1,21 @@
+-- Hosted-parity LOGIN stubs for disposable 127.0.0.1:55437 rehearsal only.
+-- Production/runtime provisioning scripts remain authoritative on hosted.
+\set ON_ERROR_STOP on
+DO $stub$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'andril_accounts_runtime') THEN
+    CREATE ROLE andril_accounts_runtime LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS;
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'andril_accounts_grant_issuer') THEN
+    CREATE ROLE andril_accounts_grant_issuer LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS;
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'andril_chat_runtime') THEN
+    CREATE ROLE andril_chat_runtime LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS;
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'andril_chat_grant_issuer') THEN
+    CREATE ROLE andril_chat_grant_issuer LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS;
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'andril_session_authority_reader') THEN
+    CREATE ROLE andril_session_authority_reader NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS;
+  END IF;
+END $stub$;

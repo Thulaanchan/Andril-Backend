@@ -40,6 +40,23 @@ if ($sbOrigin -notmatch '^https://[a-z0-9-]+\.supabase\.co$' -or [string]::IsNul
 }
 
 $caB64 = $null
+if ([string]::IsNullOrWhiteSpace($LocalCaPemPath) -and $ApiBaseUrl -match '(?i)localhost|127\.0\.0\.1') {
+    $defaultExport = Join-Path $env:LOCALAPPDATA 'Andril\dev-https-public.pem'
+    if (-not (Test-Path -LiteralPath $defaultExport -PathType Leaf)) {
+        $exportDir = Split-Path -Parent $defaultExport
+        if (-not (Test-Path -LiteralPath $exportDir)) {
+            New-Item -ItemType Directory -Force -Path $exportDir | Out-Null
+        }
+        dotnet dev-certs https --export-path $defaultExport --format PEM --no-password | Out-Null
+        $pemText = Get-Content -LiteralPath $defaultExport -Raw
+        if ($pemText -match 'PRIVATE KEY') {
+            if ($pemText -match '(?s)(-----BEGIN CERTIFICATE-----.*?-----END CERTIFICATE-----)') {
+                [System.IO.File]::WriteAllText($defaultExport, $Matches[1].Trim())
+            }
+        }
+    }
+    $LocalCaPemPath = $defaultExport
+}
 if (-not [string]::IsNullOrWhiteSpace($LocalCaPemPath)) {
     if (-not (Test-Path -LiteralPath $LocalCaPemPath -PathType Leaf)) {
         throw "Local public CA PEM file not found: $LocalCaPemPath"
@@ -57,6 +74,11 @@ $dartDefines = [ordered]@{
     ANDRIL_SUPABASE_URL        = $sbOrigin
     ANDRIL_SUPABASE_PUBLIC_KEY = $sbKey
     ANDRIL_API_BASE_URL        = $ApiBaseUrl
+    ANDRIL_AUTH_REDIRECT_URL   = 'andril://auth/callback'
+}
+$googleWebClientId = ([string]$json.'FlutterClient:GoogleServerClientId').Trim()
+if (-not [string]::IsNullOrWhiteSpace($googleWebClientId)) {
+    $dartDefines['ANDRIL_GOOGLE_SERVER_CLIENT_ID'] = $googleWebClientId
 }
 if ($caB64) {
     $dartDefines['ANDRIL_LOCAL_BACKEND_CA_PEM_B64'] = $caB64

@@ -1,0 +1,27 @@
+---
+description: Backend agent ownership and responsibilities for the ANDRIL .NET API
+globs: backend/**
+alwaysApply: true
+---
+
+# Backend Agent
+
+Stay within the `backend\` repository unless the coordinator explicitly authorizes a cross-repository change.
+
+## Responsibilities
+
+- .NET architecture and solution structure.
+- API contracts and OpenAPI alignment.
+- Authentication and authorization.
+- PostgreSQL schema, EF migrations, and fail-closed readiness.
+- Supabase integration (Auth, storage, related configuration keys).
+- Existing provider integrations (payments, LiveKit, push, AI, media).
+- Security hardening and automated tests (unit, integration, security, architecture).
+
+## Constraints
+
+- Do not modify `frontend\` or `Admin\` without coordinator approval.
+- Do not print or commit secrets. Use existing User Secrets / secret providers.
+- Do not copy SixLabors licence files into the repository. Supply licence path via MSBuild (`SixLaborsLicenseFile` / `SixLaborsLicenseKey`) only when authorized.
+- Preserve existing source modifications and Git history.
+- Prefer reusing existing modules over creating parallel systems.

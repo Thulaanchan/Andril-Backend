@@ -340,6 +340,14 @@ public sealed class ChatCallingHostBoundaryTests
             ["SupabaseAuth:Audience"] = "authenticated",
             ["SupabaseIdentity:PublishableKey"] = "sb_publishable_synthetic_test_fixture",
             ["ConnectionStrings:AndrilAccounts"] = "",
+            ["ConnectionStrings:FinancialSessionAuthorityWriter"] = "",
+            ["ConnectionStrings:FinancialSessionRevisionReader"] = "",
+            ["AccountSessions:Enabled"] = "false",
+            ["AccountSessions:TrustedRegistration:Enabled"] = "false",
+            ["Andril:TeamIntegration:Enabled"] = "false",
+            ["Communication:Chat:Enabled"] = "false",
+            ["Communication:Calling:Enabled"] = "false",
+            ["Communication:LiveStreaming:Enabled"] = "false",
             // Neither the environment name nor this setting may map a transport.
             ["LiveKitSandbox:Enabled"] = "true"
         }));
@@ -350,6 +358,12 @@ public sealed class ChatCallingHostBoundaryTests
         protected override void ConfigureWebHost(IWebHostBuilder builder)
         {
             builder.UseEnvironment(environment);
+            builder.UseSetting("AccountSessions:Enabled", "false");
+            builder.UseSetting("AccountSessions:TrustedRegistration:Enabled", "false");
+            builder.UseSetting("Andril:TeamIntegration:Enabled", "false");
+            builder.UseSetting("Communication:Chat:Enabled", "false");
+            builder.UseSetting("Communication:Calling:Enabled", "false");
+            builder.UseSetting("Communication:LiveStreaming:Enabled", "false");
             ConfigureIsolatedSettings(builder);
             builder.ConfigureLogging(logging =>
             {

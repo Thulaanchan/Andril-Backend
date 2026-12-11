@@ -1,0 +1,159 @@
+-- Populated-host reconciliation for ANDRIL B04 deployment identity (provision-deployment-identity.psql).
+-- Run as database owner in maintenance. Single transaction; ON_ERROR_STOP rolls back all changes.
+-- Does not alter migration history, runtime roles, schema ownership, or RLS policies.
+\set ON_ERROR_STOP on
+BEGIN;
+
+DO $pre$
+DECLARE
+  s text;
+  nonconforming int;
+BEGIN
+  IF current_database() <> 'postgres'
+     AND current_database() NOT LIKE 'andril_rehearsal\_%' ESCAPE '\' THEN
+    RAISE EXCEPTION 'Expected database postgres or andril_rehearsal_* rehearsal target';
+  END IF;
+
+  -- Roles must exist with reviewed restriction flags (LOGIN allowed on accounts_migrator for hosted admin-correction pooler).
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_roles
+    WHERE rolname = 'andril_accounts_migrator'
+      AND NOT rolsuper AND NOT rolbypassrls AND NOT rolcreaterole AND NOT rolcreatedb AND NOT rolreplication
+  ) THEN
+    RAISE EXCEPTION 'andril_accounts_migrator is missing or has unsafe attributes';
+  END IF;
+
+  SELECT count(*) INTO nonconforming FROM pg_roles
+  WHERE rolname IN ('andril_application_owner', 'andril_deployment_migrator')
+    AND NOT (NOT rolsuper AND NOT rolbypassrls AND NOT rolcreaterole AND NOT rolcreatedb
+             AND NOT rolreplication AND NOT rolinherit);
+  IF nonconforming > 0 THEN
+    RAISE EXCEPTION 'Application owner or deployment migrator attributes differ from reviewed deployment identity';
+  END IF;
+  IF (SELECT count(*) FROM pg_roles
+      WHERE rolname IN ('andril_application_owner', 'andril_deployment_migrator')) <> 2 THEN
+    RAISE EXCEPTION 'Application owner or deployment migrator role is missing';
+  END IF;
+
+  IF (SELECT pg_get_userbyid(nspowner) FROM pg_namespace WHERE nspname = 'andril_identity')
+      IS DISTINCT FROM 'andril_accounts_migrator' THEN
+    RAISE EXCEPTION 'andril_identity schema ownership mismatch';
+  END IF;
+
+  FOREACH s IN ARRAY ARRAY[
+    'andril_economy','andril_security_authority','andril_social','andril_social_ai','andril_moderation',
+    'andril_groups','andril_learning','andril_ai','andril_diary','andril_hobbies','andril_chat','andril_notifications'
+  ] LOOP
+    IF EXISTS (
+      SELECT 1 FROM pg_namespace WHERE nspname = s
+        AND pg_get_userbyid(nspowner) IS DISTINCT FROM 'andril_application_owner'
+    ) THEN
+      RAISE EXCEPTION 'Schema ownership drift for %', s;
+    END IF;
+  END LOOP;
+
+  -- Refuse unexpected memberships before we add the reviewed chain (compensate-empty-deployment-provisioning.psql shape).
+  IF EXISTS (
+    SELECT 1 FROM pg_auth_members m
+    JOIN pg_roles u ON u.oid = m.member
+    JOIN pg_roles r ON r.oid = m.roleid
+    WHERE u.rolname = 'andril_deployment_migrator'
+      AND NOT (r.rolname IN ('andril_accounts_migrator', 'andril_application_owner')
+               AND NOT m.admin_option AND NOT m.inherit_option AND m.set_option)
+  ) THEN
+    RAISE EXCEPTION 'andril_deployment_migrator has unexpected role memberships';
+  END IF;
+
+  IF EXISTS (
+    SELECT 1 FROM pg_auth_members m
+    JOIN pg_roles u ON u.oid = m.member
+    JOIN pg_roles r ON r.oid = m.roleid
+    WHERE u.rolname = 'andril_application_owner'
+      AND NOT (r.rolname = 'andril_accounts_migrator'
+               AND NOT m.admin_option AND m.inherit_option AND NOT m.set_option)
+  ) THEN
+    RAISE EXCEPTION 'andril_application_owner has unexpected role memberships';
+  END IF;
+END $pre$;
+
+-- Cross-schema FinancialAuthority migrations: temporary inherit path (provision-deployment-identity.psql).
+GRANT andril_accounts_migrator TO andril_application_owner
+  WITH ADMIN FALSE, INHERIT TRUE, SET FALSE;
+
+GRANT andril_accounts_migrator, andril_application_owner TO andril_deployment_migrator
+  WITH ADMIN FALSE, INHERIT FALSE, SET TRUE;
+
+DO $db_privs$
+BEGIN
+  IF NOT has_database_privilege('andril_deployment_migrator', current_database(), 'CONNECT') THEN
+    EXECUTE format('GRANT CONNECT ON DATABASE %I TO andril_deployment_migrator', current_database());
+  END IF;
+  IF NOT has_database_privilege('andril_accounts_migrator', current_database(), 'CREATE') THEN
+    EXECUTE format('GRANT CREATE ON DATABASE %I TO andril_accounts_migrator', current_database());
+  END IF;
+  IF NOT has_database_privilege('andril_application_owner', current_database(), 'CREATE') THEN
+    EXECUTE format('GRANT CREATE ON DATABASE %I TO andril_application_owner', current_database());
+  END IF;
+END $db_privs$;
+
+DO $verify$
+DECLARE
+  dm_acc_admin boolean;
+  dm_acc_inh boolean;
+  dm_acc_set boolean;
+  dm_app_admin boolean;
+  dm_app_inh boolean;
+  dm_app_set boolean;
+  ao_acc_admin boolean;
+  ao_acc_inh boolean;
+  ao_acc_set boolean;
+BEGIN
+  IF NOT pg_has_role('andril_deployment_migrator', 'andril_accounts_migrator', 'SET') THEN
+    RAISE EXCEPTION 'Verify failed: deployment migrator cannot SET ROLE andril_accounts_migrator';
+  END IF;
+  IF NOT pg_has_role('andril_deployment_migrator', 'andril_application_owner', 'SET') THEN
+    RAISE EXCEPTION 'Verify failed: deployment migrator cannot SET ROLE andril_application_owner';
+  END IF;
+  IF NOT pg_has_role('andril_application_owner', 'andril_accounts_migrator', 'MEMBER') THEN
+    RAISE EXCEPTION 'Verify failed: application owner lacks inherit membership of accounts migrator';
+  END IF;
+
+  SELECT a.admin_option, a.inherit_option, a.set_option
+    INTO dm_acc_admin, dm_acc_inh, dm_acc_set
+  FROM pg_auth_members a
+  JOIN pg_roles u ON u.oid = a.member JOIN pg_roles r ON r.oid = a.roleid
+  WHERE u.rolname = 'andril_deployment_migrator' AND r.rolname = 'andril_accounts_migrator';
+  IF NOT FOUND OR dm_acc_admin OR dm_acc_inh OR NOT dm_acc_set THEN
+    RAISE EXCEPTION 'Verify failed: deployment migrator → accounts_migrator membership options';
+  END IF;
+
+  SELECT a.admin_option, a.inherit_option, a.set_option
+    INTO dm_app_admin, dm_app_inh, dm_app_set
+  FROM pg_auth_members a
+  JOIN pg_roles u ON u.oid = a.member JOIN pg_roles r ON r.oid = a.roleid
+  WHERE u.rolname = 'andril_deployment_migrator' AND r.rolname = 'andril_application_owner';
+  IF NOT FOUND OR dm_app_admin OR dm_app_inh OR NOT dm_app_set THEN
+    RAISE EXCEPTION 'Verify failed: deployment migrator → application_owner membership options';
+  END IF;
+
+  SELECT a.admin_option, a.inherit_option, a.set_option
+    INTO ao_acc_admin, ao_acc_inh, ao_acc_set
+  FROM pg_auth_members a
+  JOIN pg_roles u ON u.oid = a.member JOIN pg_roles r ON r.oid = a.roleid
+  WHERE u.rolname = 'andril_application_owner' AND r.rolname = 'andril_accounts_migrator';
+  IF NOT FOUND OR ao_acc_admin OR NOT ao_acc_inh OR ao_acc_set THEN
+    RAISE EXCEPTION 'Verify failed: application_owner → accounts_migrator membership options';
+  END IF;
+
+  IF NOT has_database_privilege('andril_deployment_migrator', current_database(), 'CONNECT') THEN
+    RAISE EXCEPTION 'Verify failed: deployment migrator CONNECT';
+  END IF;
+  IF NOT has_database_privilege('andril_accounts_migrator', current_database(), 'CREATE') THEN
+    RAISE EXCEPTION 'Verify failed: accounts_migrator CREATE ON DATABASE';
+  END IF;
+  IF NOT has_database_privilege('andril_application_owner', current_database(), 'CREATE') THEN
+    RAISE EXCEPTION 'Verify failed: application_owner CREATE ON DATABASE';
+  END IF;
+END $verify$;
+
+COMMIT;

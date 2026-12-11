@@ -5,8 +5,7 @@ using Microsoft.AspNetCore.Authorization;
 
 if (args.Contains("--bootstrap-superadmin"))
 {
-    SuperadminBootstrapTool.Execute(args);
-    return;
+    return SuperadminBootstrapTool.Execute(args);
 }
 
 var builder = WebApplication.CreateBuilder(args);
@@ -67,10 +66,10 @@ builder.Services.AddVerifiedSocialContextualAiRuntime(builder.Configuration);
 builder.Services.AddVerifiedCommunicationChatRuntime(builder.Configuration);
 builder.Services.AddVerifiedNotificationsRuntime(builder.Configuration);
 builder.Services.AddVerifiedModerationCaseRuntime(builder.Configuration);
+builder.Services.AddTrustedProviderSessionSynchronization(builder.Configuration);
 
 if (builder.Environment.IsDevelopment())
 {
-    builder.Services.AddTrustedProviderSessionSynchronization(builder.Configuration);
     builder.Services.AddM2RuntimeOpenApi();
     builder.Services.AddMainApplicationWalletRead(builder.Configuration, builder.Environment.IsDevelopment());
     builder.Services.AddControlledQaCombinedHost(builder.Configuration, builder.Environment.IsDevelopment());
@@ -183,5 +182,6 @@ app.MapGet("/health", () => Results.Ok(new { status = "ok" }))
    .AllowAnonymous();
 app.MapAndrilReadinessChecks();
 app.Run();
+return 0;
 
 public partial class Program { }

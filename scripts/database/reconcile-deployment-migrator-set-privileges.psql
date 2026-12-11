@@ -1,0 +1,3 @@
+-- Superseded by reconcile-hosted-deployment-identity.psql (complete populated-host chain).
+-- Retained filename only to avoid stale operator references; forwards to the full script.
+\ir reconcile-hosted-deployment-identity.psql
