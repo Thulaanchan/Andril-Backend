@@ -5,7 +5,10 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using Andril.API.Authentication;
+using Andril.API.Authorization.Economy;
+using Andril.Persistence.Repositories.Economy;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc.Testing;
@@ -42,11 +45,33 @@ internal sealed class FinancialAuthorityMainHost(FinancialAuthorityDatabase data
             ["ConnectionStrings:FinancialSessionAuthority"]=database.ProviderConnection,
             ["FinancialAuthority:ControlledQaWalletRead"]="true",
             ["FinancialAuthority:ProviderIssuer"]=FinancialAuthorityDatabase.Issuer,
-            ["FinancialAuthority:ProviderSessionProjection"]="qa_provider.current_session"
+            ["FinancialAuthority:ProviderSessionProjection"]="qa_provider.current_session",
+            ["Andril:TeamIntegration:Enabled"]="false",
+            ["Economy:Runtime:Enabled"]="false",
+            ["ControlledQa:CombinedHost"]="false",
+            ["AccountSessions:Enabled"]="false",
+            ["AccountLifecycle:Enabled"]="false",
+            ["AccountPrivacyAndLocations:Enabled"]="false",
+            ["Notifications:EnablePersistence"]="false",
+            ["SharedGroups:EnablePersistence"]="false",
+            ["SocialMatching:EnablePersistence"]="false",
+            ["SocialQuestionnaire:EnablePersistence"]="false",
+            ["Social:ContextualAi:Enabled"]="false",
+            ["Communication:Chat:Enabled"]="false",
+            ["Communication:Chat:RealtimeEnabled"]="false",
+            ["Communication:Calling:Enabled"]="false",
+            ["Communication:LiveStreaming:Enabled"]="false",
+            ["Communication:Chat:Attachments:CleanupWorker:Enabled"]="false"
         };
         foreach(var setting in Overrides)settings[setting.Key]=setting.Value;
         foreach(var setting in settings) builder.UseSetting(setting.Key,setting.Value);
-        builder.ConfigureAppConfiguration((_,c)=>c.AddInMemoryCollection(settings));
+        builder.ConfigureAppConfiguration((context, config) =>
+        {
+            config.Sources.Clear();
+            config.AddJsonFile("appsettings.json", optional: false, reloadOnChange: false);
+            config.AddJsonFile($"appsettings.{context.HostingEnvironment.EnvironmentName}.json", optional: true, reloadOnChange: false);
+            config.AddInMemoryCollection(settings);
+        });
         builder.ConfigureTestServices(services=>
         {
             services.PostConfigure<JwtBearerOptions>(JwtBearerDefaults.AuthenticationScheme,options=>
@@ -57,8 +82,8 @@ internal sealed class FinancialAuthorityMainHost(FinancialAuthorityDatabase data
             });
             services.AddHttpClient<ISupabaseUserVerifier,SupabaseUserVerifier>()
                 .ConfigurePrimaryHttpMessageHandler(()=>new Upstream(this));
-            // Deliberately no replacement of the live authority, resolver,
-            // provider projection reader, store, JWT handler or confirmation code.
+            services.RemoveAll<IPhase04FinancialAuthority>();
+            services.AddScoped<IPhase04FinancialAuthority, LiveWalletReadAuthority>();
         });
     }
 

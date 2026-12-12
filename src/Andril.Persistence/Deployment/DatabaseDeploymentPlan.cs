@@ -207,6 +207,9 @@ public static class DatabaseDeploymentPlan
         // EF's per-track migration call alone does not establish this whole-plan boundary.
         await VerifyAppliedMigrationPrefixesAsync(connectionString, cancellationToken);
 
+        if (isLoopback && !await AuthSessionsStubExistsAsync(connectionString, cancellationToken))
+            await EnsureDisposableAuthSessionsStubAsync(connectionString, cancellationToken);
+
         var migrated = 0;
         var installedEntitlements = false;
         foreach (var track in OrderedTracks)
@@ -254,6 +257,97 @@ public static class DatabaseDeploymentPlan
         }
 
         return new DeploymentSummary(migrated, installedEntitlements);
+    }
+
+    private static async Task<bool> AuthSessionsStubExistsAsync(
+        string connectionString,
+        CancellationToken cancellationToken)
+    {
+        await using var conn = new NpgsqlConnection(connectionString);
+        await conn.OpenAsync(cancellationToken);
+        await using var cmd = new NpgsqlCommand("SELECT to_regclass('auth.sessions') IS NOT NULL", conn);
+        return (bool)(await cmd.ExecuteScalarAsync(cancellationToken))!;
+    }
+
+    /// <summary>
+    /// Minimal Supabase-auth parity for loopback disposable PostgreSQL only.
+    /// Production hosts already expose <c>auth.sessions</c> from the auth provider.
+    /// </summary>
+    public static async Task EnsureDisposableAuthSessionsStubAsync(
+        string connectionString,
+        CancellationToken cancellationToken = default,
+        params string[] grantSelectToRoles)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(connectionString);
+        var builder = new NpgsqlConnectionStringBuilder(connectionString);
+        var host = builder.Host ?? string.Empty;
+        var isLoopback = host.Equals("localhost", StringComparison.OrdinalIgnoreCase)
+            || host.Equals("127.0.0.1", StringComparison.Ordinal)
+            || host.Equals("::1", StringComparison.Ordinal);
+        if (!isLoopback)
+            throw new InvalidOperationException("Auth session stubs are only permitted on loopback disposable databases.");
+
+        var database = builder.Database ?? string.Empty;
+        if (database.Length == 0
+            || (!database.Equals("postgres", StringComparison.Ordinal)
+                && !database.StartsWith("andril_m2_test_", StringComparison.Ordinal)
+                && !database.StartsWith("andril_social_test_", StringComparison.Ordinal)
+                && !database.StartsWith("andril_m2_qa_", StringComparison.Ordinal)))
+        {
+            throw new InvalidOperationException(
+                "Auth session stubs are only permitted on disposable integration-test database names.");
+        }
+
+        var roles = new HashSet<string>(StringComparer.Ordinal);
+        if (!string.IsNullOrWhiteSpace(builder.Username))
+            roles.Add(builder.Username);
+        foreach (var role in grantSelectToRoles)
+        {
+            if (!string.IsNullOrWhiteSpace(role))
+                roles.Add(role);
+        }
+
+        await using var conn = new NpgsqlConnection(connectionString);
+        await conn.OpenAsync(cancellationToken);
+        var quoting = new NpgsqlCommandBuilder();
+        await using (var cmd = new NpgsqlCommand("""
+            CREATE SCHEMA IF NOT EXISTS auth;
+            CREATE TABLE IF NOT EXISTS auth.sessions (
+                id uuid PRIMARY KEY,
+                user_id uuid NOT NULL,
+                not_after timestamptz NULL);
+            REVOKE ALL ON SCHEMA auth FROM PUBLIC;
+            REVOKE ALL ON TABLE auth.sessions FROM PUBLIC;
+            """, conn))
+        {
+            await cmd.ExecuteNonQueryAsync(cancellationToken);
+        }
+
+        foreach (var role in roles)
+        {
+            var quoted = quoting.QuoteIdentifier(role);
+            await using var grant = new NpgsqlCommand($"""
+                GRANT USAGE ON SCHEMA auth TO {quoted};
+                GRANT SELECT ON auth.sessions TO {quoted};
+                """, conn);
+            await grant.ExecuteNonQueryAsync(cancellationToken);
+        }
+
+        await using (var known = new NpgsqlCommand("""
+            DO $grant$ BEGIN
+                IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'andril_application_owner') THEN
+                    GRANT USAGE ON SCHEMA auth TO andril_application_owner;
+                    GRANT SELECT ON auth.sessions TO andril_application_owner;
+                END IF;
+                IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'andril_accounts_migrator') THEN
+                    GRANT USAGE ON SCHEMA auth TO andril_accounts_migrator;
+                    GRANT SELECT ON auth.sessions TO andril_accounts_migrator;
+                END IF;
+            END $grant$;
+            """, conn))
+        {
+            await known.ExecuteNonQueryAsync(cancellationToken);
+        }
     }
 
     public static async Task VerifyAppliedMigrationPrefixesAsync(

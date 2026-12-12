@@ -77,7 +77,7 @@ public sealed class SharedGroupsRuntimePostgresTests
 internal sealed class SharedGroupsHttpHost(SharedGroupsDatabase store, bool enabled = true, bool hobbies = false, bool social = true, bool learning = true, bool learningClassrooms = false, bool learningPrivateCv = false, string? learningPortfolioRole = null, string? learningDiaryRole = null, string? learningOwnerActivitiesRole = null, string? learningXpReadRole = null, string? learningPeerRole = null, string? learningPublicationRole = null,string? learningImportRole=null,string? learningSetupReadRole=null,string? learningCatalogueRole=null,string? learningHomeRole=null,string? learningSetupWriteRole=null)
     : WebApplicationFactory<Program>
 {
-    protected override IHost CreateHost(IHostBuilder builder)
+    protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
         var settings = new Dictionary<string, string?>
         {
@@ -120,25 +120,18 @@ internal sealed class SharedGroupsHttpHost(SharedGroupsDatabase store, bool enab
             settings[$"AccountPolicies:{name}:Url"] = $"https://example.invalid/{name}";
         }
 
-        builder.ConfigureHostConfiguration(configuration => configuration.AddInMemoryCollection(settings));
-        return base.CreateHost(builder);
-    }
-
-    protected override void ConfigureWebHost(IWebHostBuilder builder)
-    {
+        DisposableHttpHostConfiguration.PreferDisposableConfiguration(builder, settings);
         const string scheme = "groups-fixture";
-        builder.UseEnvironment("Development");
+        builder.UseEnvironment(DisposableHttpHostConfiguration.DefaultHostEnvironment);
         builder.ConfigureTestServices(services =>
         {
-            services.AddAuthentication(options =>
-            {
-                options.DefaultAuthenticateScheme = scheme;
-                options.DefaultChallengeScheme = scheme;
-                options.DefaultForbidScheme = scheme;
-            }).AddScheme<AuthenticationSchemeOptions, SocialHttpFixture.FixtureAuthentication>(scheme, _ => { });
+            services.AddAuthentication()
+                .AddScheme<AuthenticationSchemeOptions, SocialHttpFixture.FixtureAuthentication>(scheme, _ => { });
+            DisposableHttpHostConfiguration.ConfigureFixtureAuthenticationDefaults(services, scheme);
             services.RemoveAll<ISupabaseUserVerifier>();
             services.AddSingleton<ISupabaseUserVerifier, SocialHttpFixture.FixtureConfirmation>();
             services.AddSingleton<IStartupFilter, SocialHttpFixture.Loopback>();
+            DisposableHttpHostConfiguration.RegisterConfirmedIdentityHttpFixtures(services);
         });
     }
 }

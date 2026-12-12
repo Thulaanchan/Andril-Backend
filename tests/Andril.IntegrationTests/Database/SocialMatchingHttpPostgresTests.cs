@@ -287,7 +287,7 @@ public sealed partial class SocialMatchingHttpPostgresTests
         using var inactive = Client(off, actor);
         await Expect(await inactive.GetAsync(Explore), HttpStatusCode.NotFound);
         await Expect(await inactive.DeleteAsync(Location), HttpStatusCode.NotFound);
-        using var on = new Host(database);
+        using var on = new Host(database, openApiInventory: true);
         using var client = Client(on, actor);
         await Expect(await client.PostAsJsonAsync(Interest, new { targetProfileId = Guid.NewGuid() }), HttpStatusCode.BadRequest);
         using var duplicate = new StringContent("{\"targetProfileId\":\"" + Guid.NewGuid() + "\",\"isPositive\":true,\"isPositive\":false}", Encoding.UTF8, "application/json");
@@ -427,10 +427,10 @@ public sealed partial class SocialMatchingHttpPostgresTests
         return client;
     }
 
-    private sealed class Host(SocialLifecycleDatabase database, bool enabled = true, DbCommandInterceptor? pause = null, bool questionnaire = false, bool interestSelections = false, bool personality = false, string? groupRole = null)
+    private sealed class Host(SocialLifecycleDatabase database, bool enabled = true, DbCommandInterceptor? pause = null, bool questionnaire = false, bool interestSelections = false, bool personality = false, string? groupRole = null, bool openApiInventory = false)
         : WebApplicationFactory<Program>
     {
-        protected override IHost CreateHost(IHostBuilder builder)
+        protected override void ConfigureWebHost(IWebHostBuilder builder)
         {
             var settings = SocialMatchingRuntimeCompositionTests.Settings(database);
             settings["SocialMatching:EnablePersistence"] = enabled.ToString();
@@ -452,26 +452,19 @@ public sealed partial class SocialMatchingHttpPostgresTests
                 settings[$"AccountPolicies:{name}:Language"] = "en";
                 settings[$"AccountPolicies:{name}:Url"] = $"https://example.invalid/{name}";
             }
-            builder.ConfigureHostConfiguration(configuration => configuration.AddInMemoryCollection(settings));
-            return base.CreateHost(builder);
-        }
-
-        protected override void ConfigureWebHost(IWebHostBuilder builder)
-        {
-            builder.UseEnvironment("Development");
+            DisposableHttpHostConfiguration.PreferDisposableConfiguration(builder, settings);
+            builder.UseEnvironment(DisposableHttpHostConfiguration.DefaultHostEnvironment);
             builder.ConfigureTestServices(services =>
             {
                 const string scheme = "MatchingFixture";
-                services.AddAuthentication(options =>
-                {
-                    options.DefaultAuthenticateScheme = scheme;
-                    options.DefaultChallengeScheme = scheme;
-                    options.DefaultForbidScheme = scheme;
-                }).AddScheme<AuthenticationSchemeOptions, QuestionnaireHarness.FixtureAuthentication>(scheme, _ => { });
+                services.AddAuthentication()
+                    .AddScheme<AuthenticationSchemeOptions, QuestionnaireHarness.FixtureAuthentication>(scheme, _ => { });
+                DisposableHttpHostConfiguration.ConfigureFixtureAuthenticationDefaults(services, scheme);
                 services.RemoveAll<ISupabaseUserVerifier>();
                 services.AddSingleton<ISupabaseUserVerifier, QuestionnaireHarness.FixtureConfirmation>();
                 services.AddSingleton<IStartupFilter, QuestionnaireHarness.Loopback>();
                 if (pause is not null) services.ConfigureDbContext<SocialDbContext>(options => options.AddInterceptors(pause));
+                DisposableHttpHostConfiguration.RegisterConfirmedIdentityHttpFixtures(services);
             });
         }
     }

@@ -65,7 +65,12 @@ public sealed class SocialMatchingRuntimeCompositionTests
         ["SocialMatching:RuntimeRole"] = store.Role,
         ["SocialMatching:EnableDistanceDiscovery"] = distances.ToString(),
         ["SocialMatching:Location:CellSizeDegrees"] = "0.10",
-        ["SocialMatching:Location:MaximumAge"] = "00:05:00"
+        ["SocialMatching:Location:MaximumAge"] = "00:05:00",
+        ["Communication:Chat:Enabled"] = "false",
+        ["Communication:Chat:RealtimeEnabled"] = "false",
+        ["Communication:Calling:Enabled"] = "false",
+        ["Communication:LiveStreaming:Enabled"] = "false",
+        ["Communication:Chat:Attachments:CleanupWorker:Enabled"] = "false"
     };
 
     internal static async Task GrantMatchingAsync(SocialLifecycleDatabase store)

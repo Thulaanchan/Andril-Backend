@@ -95,11 +95,40 @@ public sealed class AccountsRuntimeGrantPostgresTests
             await setup.OpenAsync();
             // Issuer and role name are constants; password is generated in memory
             // from base64 characters and never written to a log or source file.
-            await Exec(setup,
-                $"CREATE ROLE {Issuer} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS PASSWORD '{issuerPassword}'");
-            issuerCreated = true;
-            await Exec(setup, "CREATE ROLE service_role NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS");
-            serviceRoleCreated = true;
+            var issuerPreexisted = await Scalar<bool>(setup,
+                $"SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '{Issuer}')");
+            if (!issuerPreexisted)
+            {
+                await Exec(setup,
+                    $"CREATE ROLE {Issuer} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS PASSWORD '{issuerPassword}'");
+                issuerCreated = true;
+            }
+            else
+            {
+                await Exec(setup,
+                    $"ALTER ROLE {Issuer} WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS PASSWORD '{issuerPassword}'");
+            }
+
+            var servicePreexisted = await Scalar<bool>(setup,
+                "SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'service_role')");
+            if (!servicePreexisted)
+            {
+                await Exec(setup,
+                    "CREATE ROLE service_role NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS");
+                serviceRoleCreated = true;
+            }
+
+            foreach (var policyRole in new[] { "anon", "authenticated" })
+            {
+                var policyPreexisted = await Scalar<bool>(setup,
+                    $"SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '{policyRole}')");
+                if (!policyPreexisted)
+                {
+                    await Exec(setup,
+                        $"CREATE ROLE {policyRole} NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS");
+                }
+            }
+
             if (UsesCiRuntimeLogin)
                 await Exec(setup, "GRANT service_role TO CURRENT_USER WITH SET TRUE, INHERIT FALSE");
             await Exec(setup, $"GRANT CONNECT ON DATABASE \"{dbName}\" TO {Issuer}");

@@ -2,6 +2,7 @@ using System;
 using System.Threading;
 using System.Threading.Tasks;
 using Andril.Persistence.DbContexts;
+using Andril.Persistence.Deployment;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Npgsql;
@@ -196,6 +197,7 @@ public sealed class LocalSocialQuestionnaireDatabase : IAsyncDisposable
 
         try
         {
+            await DatabaseDeploymentPlan.EnsureDisposableAuthSessionsStubAsync(settings.ConnectionString);
             if (applySocialMigrations)
             {
                 await database.ApplyAccountsMigrationsAsync();

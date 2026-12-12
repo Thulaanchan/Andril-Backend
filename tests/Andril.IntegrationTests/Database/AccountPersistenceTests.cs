@@ -1,4 +1,5 @@
 using System.Data.Common;
+using System.Security.Cryptography;
 using Andril.Common.Accounts;
 using Andril.Persistence.DbContexts;
 using Andril.Persistence.Repositories.Common;
@@ -164,9 +165,39 @@ internal sealed class LocalAccountDatabase : IAsyncDisposable
     private readonly string adminConnection;
     private readonly string connection;
     private readonly string name;
+    internal string AdminConnection => adminConnection;
+    internal string DatabaseName => name;
     private LocalAccountDatabase(string adminConnection, string connection, string name)
     {
         this.adminConnection = adminConnection; this.connection = connection; this.name = name;
+    }
+
+    // Economy journals apply FORCE RLS; superuser bootstrap logins bypass policies unless NOBYPASSRLS.
+    internal static async Task<string> CreateEconomyRuntimeConnectionAsync(string bootstrapConnection, string databaseName)
+    {
+        var settings = new NpgsqlConnectionStringBuilder(bootstrapConnection) { Database = databaseName, Pooling = false };
+        var suffix = Guid.NewGuid().ToString("N");
+        var role = $"m2_runtime_{suffix}";
+        var password = Convert.ToHexString(RandomNumberGenerator.GetBytes(24));
+        await using var conn = new NpgsqlConnection(settings.ConnectionString);
+        await conn.OpenAsync();
+        await using (var create = new NpgsqlCommand($"""
+            CREATE ROLE "{role}" LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS PASSWORD '{password}';
+            GRANT CONNECT ON DATABASE "{databaseName}" TO "{role}";
+            GRANT USAGE ON SCHEMA andril_economy, andril_identity TO "{role}";
+            GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA andril_economy TO "{role}";
+            GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA andril_economy TO "{role}";
+            GRANT SELECT ON ALL TABLES IN SCHEMA andril_identity TO "{role}";
+            """, conn))
+            await create.ExecuteNonQueryAsync();
+        return new NpgsqlConnectionStringBuilder(bootstrapConnection)
+        {
+            Database = databaseName,
+            Username = role,
+            Password = password,
+            Pooling = false,
+            IncludeErrorDetail = false
+        }.ConnectionString;
     }
 
     internal static async Task<LocalAccountDatabase> CreateAsync(string? targetMigration = null)

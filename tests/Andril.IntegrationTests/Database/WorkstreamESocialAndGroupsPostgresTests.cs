@@ -571,9 +571,11 @@ public sealed class WorkstreamESocialAndGroupsPostgresTests
         bool contextualAi,
         ISocialConsentRuntimeEvidence? fixtureEvidence = null) : WebApplicationFactory<Program>
     {
-        protected override IHost CreateHost(IHostBuilder builder)
+        protected override void ConfigureWebHost(IWebHostBuilder builder)
         {
             var settings = SocialMatchingRuntimeCompositionTests.Settings(database);
+            settings["SocialMatching:EnablePersistence"] = "true";
+            settings["SocialMatching:EnableDistanceDiscovery"] = "true";
             settings["SocialMatching:EnableExplicitEligibilityProjection"] = explicitEligibility.ToString();
             settings["SocialMatching:EnablePersonality"] = personality.ToString();
             settings["SocialMatching:EnableAbuseReporting"] = abuseReporting.ToString();
@@ -585,27 +587,20 @@ public sealed class WorkstreamESocialAndGroupsPostgresTests
                 settings[$"AccountPolicies:{name}:Language"] = "en";
                 settings[$"AccountPolicies:{name}:Url"] = $"https://example.invalid/{name}";
             }
-            builder.ConfigureHostConfiguration(cfg => cfg.AddInMemoryCollection(settings));
-            return base.CreateHost(builder);
-        }
-
-        protected override void ConfigureWebHost(IWebHostBuilder builder)
-        {
-            builder.UseEnvironment("Development");
+            DisposableHttpHostConfiguration.PreferDisposableConfiguration(builder, settings);
+            builder.UseEnvironment(DisposableHttpHostConfiguration.DefaultHostEnvironment);
             builder.ConfigureTestServices(services =>
             {
                 const string scheme = "MatchingFixture";
-                services.AddAuthentication(options =>
-                {
-                    options.DefaultAuthenticateScheme = scheme;
-                    options.DefaultChallengeScheme = scheme;
-                    options.DefaultForbidScheme = scheme;
-                }).AddScheme<AuthenticationSchemeOptions, SessionAwareFixtureAuth>(scheme, _ => { });
+                services.AddAuthentication()
+                    .AddScheme<AuthenticationSchemeOptions, SessionAwareFixtureAuth>(scheme, _ => { });
+                DisposableHttpHostConfiguration.ConfigureFixtureAuthenticationDefaults(services, scheme);
                 services.RemoveAll<ISupabaseUserVerifier>();
                 services.AddSingleton<ISupabaseUserVerifier, SessionAwareUserVerifier>();
                 services.AddSingleton<IStartupFilter, QuestionnaireHarness.Loopback>();
                 if (fixtureEvidence is not null)
                     services.AddSingleton<ISocialConsentRuntimeEvidence>(fixtureEvidence);
+                DisposableHttpHostConfiguration.RegisterConfirmedIdentityHttpFixtures(services);
             });
         }
     }

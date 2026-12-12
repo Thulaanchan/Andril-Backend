@@ -261,7 +261,10 @@ public sealed class Phase04FinancialPostgresTests
     [LocalPostgresFact]
     public async Task FinancialJournalsDenyUnboundScopeAndRetainedDataDowngradeRollsBack()
     {
-        await using var f = await Fixture.Create(); await f.Buy("fixture-coins"); await using var db = f.Open();
+        await using var f = await Fixture.Create(); await f.Buy("fixture-coins");
+        var restricted = await LocalAccountDatabase.CreateEconomyRuntimeConnectionAsync(f.Local.AdminConnection, f.Local.DatabaseName);
+        await using var db = new EconomyDbContext(new DbContextOptionsBuilder<EconomyDbContext>().UseNpgsql(restricted,
+            o => o.MigrationsHistoryTable("__EFMigrationsHistory_Economy", "andril_economy")).Options);
         await using (var tx = await db.Database.BeginTransactionAsync())
         { Assert.Equal(0, await new FinanceSql(db).Scalar<long>("SELECT count(*) FROM andril_economy.purchase_orders", default)); }
         await Assert.ThrowsAsync<PostgresException>(() => db.GetService<IMigrator>().MigrateAsync("20261126160000_InitialEconomy"));

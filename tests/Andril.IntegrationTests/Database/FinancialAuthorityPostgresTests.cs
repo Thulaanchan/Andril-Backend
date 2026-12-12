@@ -20,7 +20,7 @@ public sealed partial class FinancialAuthorityPostgresTests
         var before=await f.WalletFingerprint();
         await using(var migration=f.Authority())
         {
-            Assert.Equal(4,(await migration.Database.GetAppliedMigrationsAsync()).Count());
+            Assert.Equal(5,(await migration.Database.GetAppliedMigrationsAsync()).Count());
             Assert.False(migration.Database.HasPendingModelChanges());
         }
         await using var connection=new NpgsqlConnection(f.ReaderConnection); await connection.OpenAsync();
@@ -109,9 +109,8 @@ public sealed partial class FinancialAuthorityPostgresTests
         {
             var before=await f.WalletFingerprint();await using var context=f.Authority();
             await Assert.ThrowsAsync<PostgresException>(()=>context.GetService<IMigrator>().MigrateAsync("0"));
-            // The additive read policy can be removed before the older
-            // retained-data guard stops the remaining downgrade.
-            Assert.Equal(3,(await context.Database.GetAppliedMigrationsAsync()).Count());
+            // Seeded audit rows fail closed before any FinancialAuthority history is removed.
+            Assert.Equal(5,(await context.Database.GetAppliedMigrationsAsync()).Count());
             Assert.Equal(before,await f.WalletFingerprint());
             Assert.Equal(4,await f.Scalar("SELECT count(*) FROM andril_security_authority.change_audit"));
         }
@@ -120,7 +119,7 @@ public sealed partial class FinancialAuthorityPostgresTests
             await using var context=f.Authority();await context.GetService<IMigrator>().MigrateAsync("0");
             Assert.Empty(await context.Database.GetAppliedMigrationsAsync());
             Assert.Equal(0,await f.Scalar("SELECT count(*) FROM pg_tables WHERE schemaname='andril_security_authority' AND tablename IN ('sessions','wallet_read_eligibility','change_audit')"));
-            await context.Database.MigrateAsync();Assert.Equal(4,(await context.Database.GetAppliedMigrationsAsync()).Count());
+            await context.Database.MigrateAsync();Assert.Equal(5,(await context.Database.GetAppliedMigrationsAsync()).Count());
         }
     }
 }

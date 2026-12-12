@@ -273,7 +273,7 @@ public sealed partial class SocialMatchingHttpPostgresTests
     private sealed class ReceivedEnabledHost(SocialLifecycleDatabase database, bool enabled = true, DbCommandInterceptor? pause = null, bool questionnaire = false, bool interestSelections = false, bool personality = false, string? groupRole = null)
         : WebApplicationFactory<Program>
     {
-        protected override IHost CreateHost(IHostBuilder builder)
+        protected override void ConfigureWebHost(IWebHostBuilder builder)
         {
             var settings = SocialMatchingRuntimeCompositionTests.Settings(database);
             settings["SocialMatching:EnablePersistence"] = enabled.ToString();
@@ -296,25 +296,18 @@ public sealed partial class SocialMatchingHttpPostgresTests
                 settings[$"AccountPolicies:{name}:Language"] = "en";
                 settings[$"AccountPolicies:{name}:Url"] = $"https://example.invalid/{name}";
             }
-            builder.ConfigureHostConfiguration(configuration => configuration.AddInMemoryCollection(settings));
-            return base.CreateHost(builder);
-        }
-
-        protected override void ConfigureWebHost(IWebHostBuilder builder)
-        {
-            builder.UseEnvironment("Development");
+            DisposableHttpHostConfiguration.PreferDisposableConfiguration(builder, settings);
+            builder.UseEnvironment(DisposableHttpHostConfiguration.DefaultHostEnvironment);
             builder.ConfigureTestServices(services =>
             {
                 const string scheme = "MatchingFixture";
-                services.AddAuthentication(options =>
-                {
-                    options.DefaultAuthenticateScheme = scheme;
-                    options.DefaultChallengeScheme = scheme;
-                    options.DefaultForbidScheme = scheme;
-                }).AddScheme<AuthenticationSchemeOptions, QuestionnaireHarness.FixtureAuthentication>(scheme, _ => { });
+                services.AddAuthentication()
+                    .AddScheme<AuthenticationSchemeOptions, QuestionnaireHarness.FixtureAuthentication>(scheme, _ => { });
+                DisposableHttpHostConfiguration.ConfigureFixtureAuthenticationDefaults(services, scheme);
                 services.RemoveAll<ISupabaseUserVerifier>();
                 services.AddSingleton<ISupabaseUserVerifier, QuestionnaireHarness.FixtureConfirmation>();
                 services.AddSingleton<IStartupFilter, QuestionnaireHarness.Loopback>();
+                DisposableHttpHostConfiguration.RegisterConfirmedIdentityHttpFixtures(services);
                 if (pause is not null) services.ConfigureDbContext<SocialDbContext>(options => options.AddInterceptors(pause));
             });
         }

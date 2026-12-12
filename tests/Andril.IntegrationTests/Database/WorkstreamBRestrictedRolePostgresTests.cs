@@ -1029,6 +1029,10 @@ public sealed class WorkstreamBRestrictedRolePostgresTests
                     _createdDb = createdDb
                 };
                 await f.ExecOwnerAsync($"REVOKE ALL ON DATABASE \"{dbName}\" FROM PUBLIC; GRANT CONNECT ON DATABASE \"{dbName}\" TO \"{runtimeRole}\", \"{issuerRole}\", \"{accountsRole}\";");
+                await DatabaseDeploymentPlan.EnsureDisposableAuthSessionsStubAsync(
+                    f.AdminConnection,
+                    CancellationToken.None,
+                    ownerRole);
                 return f;
             }
             catch

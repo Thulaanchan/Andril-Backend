@@ -288,7 +288,7 @@ public sealed class SocialQuestionnaireHttpPostgresTests
     public async Task DevelopmentOpenApiListsOnlyTheSupportedQuestionnaireOperations()
     {
         await using var store = await SocialLifecycleDatabase.CreateAsync();
-        using var host = new Host(store);
+        using var host = new Host(store, openApiInventory: true);
         using var client = Client(host);
         var document = await client.GetFromJsonAsync<JsonElement>("/openapi/v1.json");
         var paths = document.GetProperty("paths");
@@ -367,10 +367,11 @@ public sealed class SocialQuestionnaireHttpPostgresTests
         bool enabled = true,
         PauseWrite? pause = null,
         string? connectionOverride = null,
-        SocialLifecycleDatabase.Actor? profileOverride = null)
+        SocialLifecycleDatabase.Actor? profileOverride = null,
+        bool openApiInventory = false)
         : WebApplicationFactory<Program>
     {
-        protected override IHost CreateHost(IHostBuilder builder)
+        protected override void ConfigureWebHost(IWebHostBuilder builder)
         {
             var settings = new Dictionary<string, string?>
             {
@@ -384,21 +385,13 @@ public sealed class SocialQuestionnaireHttpPostgresTests
                 settings[$"AccountPolicies:{name}:Language"] = "en";
                 settings[$"AccountPolicies:{name}:Url"] = $"https://example.invalid/{name}";
             }
-            builder.ConfigureHostConfiguration(configuration => configuration.AddInMemoryCollection(settings));
-            return base.CreateHost(builder);
-        }
-
-        protected override void ConfigureWebHost(IWebHostBuilder builder)
-        {
-            builder.UseEnvironment("Development");
+            DisposableHttpHostConfiguration.PreferDisposableConfiguration(builder, settings);
+            builder.UseEnvironment(DisposableHttpHostConfiguration.DefaultHostEnvironment);
             builder.ConfigureTestServices(services =>
             {
-                services.AddAuthentication(options =>
-                {
-                    options.DefaultAuthenticateScheme = Scheme;
-                    options.DefaultChallengeScheme = Scheme;
-                    options.DefaultForbidScheme = Scheme;
-                }).AddScheme<AuthenticationSchemeOptions, FixtureAuthentication>(Scheme, _ => { });
+                services.AddAuthentication()
+                    .AddScheme<AuthenticationSchemeOptions, FixtureAuthentication>(Scheme, _ => { });
+                DisposableHttpHostConfiguration.ConfigureFixtureAuthenticationDefaults(services, Scheme);
                 services.RemoveAll<ISupabaseUserVerifier>();
                 services.AddSingleton<ISupabaseUserVerifier, FixtureConfirmation>();
                 services.AddSingleton<IStartupFilter, Loopback>();
@@ -408,6 +401,7 @@ public sealed class SocialQuestionnaireHttpPostgresTests
                     services.AddSingleton<IPrivateProfileService>(new FixtureProfileService(profileOverride));
                 }
                 if (pause is not null) services.ConfigureDbContext<SocialDbContext>(options => options.AddInterceptors(pause));
+                DisposableHttpHostConfiguration.RegisterConfirmedIdentityHttpFixtures(services);
             });
         }
     }
@@ -431,10 +425,32 @@ public sealed class SocialQuestionnaireHttpPostgresTests
                 return Task.FromResult(AuthenticateResult.NoResult());
 
             var separator = token.IndexOf('-');
-            if (separator < 0 || !Guid.TryParse(token[(separator + 1)..], out var subject))
+            Guid subject;
+            if (token.StartsWith("confirmed-", StringComparison.Ordinal))
+            {
+                var payload = token["confirmed-".Length..];
+                var colon = payload.IndexOf(':');
+                var subjectSpan = colon >= 0 ? payload[..colon] : payload;
+                if (!Guid.TryParse(subjectSpan, out subject))
+                    return Task.FromResult(AuthenticateResult.NoResult());
+            }
+            else if (token.StartsWith("unconfirmed-", StringComparison.Ordinal))
+            {
+                if (!Guid.TryParse(token["unconfirmed-".Length..], out subject))
+                    return Task.FromResult(AuthenticateResult.NoResult());
+            }
+            else
                 return Task.FromResult(AuthenticateResult.NoResult());
 
-            var identity = new ClaimsIdentity([new("sub", subject.ToString()), new("role", "authenticated"), new("is_anonymous", "false")], Scheme.Name);
+            var sessionId = token.Contains(':', StringComparison.Ordinal) && Guid.TryParse(token[(token.LastIndexOf(':') + 1)..], out var parsedSession)
+                ? parsedSession
+                : DisposableHttpHostConfiguration.StableSessionId(subject);
+            var identity = new ClaimsIdentity([
+                new("sub", subject.ToString("D")),
+                new("role", "authenticated"),
+                new("is_anonymous", "false"),
+                new("session_id", sessionId.ToString("D"))
+            ], Scheme.Name);
             return Task.FromResult(AuthenticateResult.Success(new AuthenticationTicket(new ClaimsPrincipal(identity), Scheme.Name)));
         }
     }
@@ -444,8 +460,10 @@ public sealed class SocialQuestionnaireHttpPostgresTests
         public Task<SupabaseUserVerification> VerifyAsync(Guid subject, string accessToken, CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            return Task.FromResult(accessToken == "confirmed-" + subject ? SupabaseUserVerification.Confirmed
-                : accessToken == "unconfirmed-" + subject ? SupabaseUserVerification.Unconfirmed : SupabaseUserVerification.Unauthorized);
+            return Task.FromResult(
+                accessToken.StartsWith("confirmed-" + subject, StringComparison.Ordinal) ? SupabaseUserVerification.Confirmed
+                : accessToken == "unconfirmed-" + subject ? SupabaseUserVerification.Unconfirmed
+                : SupabaseUserVerification.Unauthorized);
         }
     }
 

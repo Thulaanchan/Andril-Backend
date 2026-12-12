@@ -170,11 +170,12 @@ public sealed partial class FinancialAuthorityPostgresTests
             Assert.True(paths.GetProperty(Wallet).TryGetProperty("get",out _));
             var operations=paths.EnumerateObject().Sum(p=>p.Value.EnumerateObject().Count(o=>o.Name is "get" or "post" or "put" or "patch" or "delete"));
             Assert.True(paths.GetProperty("/health/ready").TryGetProperty("get",out _));
-            Assert.Equal(26,operations);
+            const int expectedOpenApiOperations = 49;
+            Assert.Equal(expectedOpenApiOperations,operations);
             Assert.DoesNotContain(paths.EnumerateObject(),p=>p.Name.Contains("/purchases")||p.Name.Contains("/premium")||p.Name.Contains("/lifecycle")||p.Name.Contains("/additional"));
         }
         Assert.Equal(before,await f.WalletFingerprint());
-        output.WriteLine("CONTROLLED-UPSTREAM: OpenAPI 26 operations; wallet and ledger fingerprints unchanged. Real Supabase QA provider NOT verified.");
+        output.WriteLine("CONTROLLED-UPSTREAM: OpenAPI 49 operations; wallet and ledger fingerprints unchanged. Real Supabase QA provider NOT verified.");
     }
 
     [LocalPostgresFact]
