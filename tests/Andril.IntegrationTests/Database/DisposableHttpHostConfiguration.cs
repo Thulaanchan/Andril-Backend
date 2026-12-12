@@ -46,6 +46,7 @@ internal static partial class DisposableHttpHostConfiguration
         Action<TBuilder> configure,
         TBuilder builder)
     {
+        AppContext.SetSwitch("Andril.Testing.IsolateFromUserSecrets", true);
         ApplyCommunicationDisabled(settings);
         configure(builder);
     }
@@ -76,8 +77,11 @@ internal static partial class DisposableHttpHostConfiguration
     {
         for (var i = config.Sources.Count - 1; i >= 0; i--)
         {
-            if (config.Sources[i].GetType().Name.Contains("UserSecrets", StringComparison.Ordinal))
+            if (config.Sources[i] is Microsoft.Extensions.Configuration.Json.JsonConfigurationSource json
+                && string.Equals(json.Path, "secrets.json", StringComparison.OrdinalIgnoreCase))
+            {
                 config.Sources.RemoveAt(i);
+            }
         }
 
         config.AddInMemoryCollection(frozen);

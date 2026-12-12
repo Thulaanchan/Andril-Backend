@@ -9,6 +9,18 @@ if (args.Contains("--bootstrap-superadmin"))
 }
 
 var builder = WebApplication.CreateBuilder(args);
+if (AppContext.TryGetSwitch("Andril.Testing.IsolateFromUserSecrets", out var isolateFromUserSecrets)
+    && isolateFromUserSecrets)
+{
+    for (var i = builder.Configuration.Sources.Count - 1; i >= 0; i--)
+    {
+        if (builder.Configuration.Sources[i] is Microsoft.Extensions.Configuration.Json.JsonConfigurationSource json
+            && string.Equals(json.Path, "secrets.json", StringComparison.OrdinalIgnoreCase))
+        {
+            builder.Configuration.Sources.RemoveAt(i);
+        }
+    }
+}
 if (builder.Environment.IsDevelopment() &&
     (builder.Configuration.GetValue<bool>("Andril:TeamIntegration:Enabled") || args.Contains("--team-integration")))
 {

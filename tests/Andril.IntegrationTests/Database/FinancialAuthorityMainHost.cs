@@ -34,6 +34,7 @@ internal sealed class FinancialAuthorityMainHost(FinancialAuthorityDatabase data
 
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
+        AppContext.SetSwitch("Andril.Testing.IsolateFromUserSecrets", true);
         builder.UseEnvironment("Development"); builder.ConfigureLogging(l=>l.ClearProviders());
         var settings=new Dictionary<string,string?>
         {
