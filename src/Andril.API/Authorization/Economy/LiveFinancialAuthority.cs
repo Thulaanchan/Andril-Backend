@@ -38,6 +38,9 @@ internal sealed class LiveFinancialAuthority(
     private SessionAuthorityObservation? observedSession;
     private (string TermsVersion, string PrivacyVersion)? observedPolicies;
 
+    internal static long ResolveGiftPrice(IVirtualGiftCatalog catalog, string product) =>
+        catalog.FindGift(product)?.CoinCost ?? 0;
+
     public async Task<SettlementPermission> BindSettlementAsync(
         ModuleSettlementRequest request,
         DbConnection connection,
@@ -157,8 +160,8 @@ internal sealed class LiveFinancialAuthority(
         else if (request.Kind == SettlementKind.Gift)
         {
             // Gift Rules: min 1, max 1,000, daily 1,000 coins across all modules
-            var gift = gifts.FindGift(request.Product);
-            long giftPrice = gift?.CoinCost ?? (request.Product.StartsWith("fixture-") ? 10 : 0);
+            // Only explicitly supplied active catalogue products establish a price.
+            long giftPrice = ResolveGiftPrice(gifts, request.Product);
             if (giftPrice < 1 || giftPrice > 1000)
                 throw new FinancialContractException("permission");
 

@@ -55,8 +55,7 @@ internal static class Phase04FinancialApi
                 (HttpContext h, string module, Phase04SettlementRequest request) => Run(h, async (account, subject, store) =>
                 {
                     var receipt = await store.SettleAsync(new(subject, request.RecipientProfile, module, kind, request.Product ?? "", request.Amount, request.RequestKey), h.RequestAborted);
-                    return new FinancialSettlementResponse(receipt.Id, receipt.Module, receipt.Kind.ToString(), receipt.Coins,
-                        receipt.AcceptedAt, receipt.DeliveryState?.ToString().ToLowerInvariant());
+                    return FinancialSettlementResponse.FromReceipt(receipt);
                 })).Produces<FinancialSettlementResponse>();
         }
         group.MapGet("/modules/{module}/transactions", (HttpContext h, string module, int? limit, int? offset) => Run(h, async (account, subject, store) =>
@@ -132,5 +131,19 @@ internal sealed record Phase04UpgradeRequest(string FullPlan);
 
 // Named projections preserve the existing JSON shape and make the opt-in contract describable.
 internal sealed record FinancialSettlementResponse(Guid Id, string Module, string Kind, long Coins,
-    DateTimeOffset AcceptedAt, string? DeliveryState = null);
+    DateTimeOffset AcceptedAt, string? DeliveryState = null)
+{
+    internal static FinancialSettlementResponse FromReceipt(SettlementReceipt receipt) =>
+        new(receipt.Id, receipt.Module, receipt.Kind.ToString(), receipt.Coins, receipt.AcceptedAt,
+            receipt.DeliveryState switch
+            {
+                null => null,
+                GiftDeliveryState.Pending => "pending",
+                GiftDeliveryState.Delivering => "delivering",
+                GiftDeliveryState.Delivered => "delivered",
+                GiftDeliveryState.RetryableFailure => "retryable_failure",
+                GiftDeliveryState.ReconciliationRequired => "reconciliation_required",
+                _ => throw new ArgumentOutOfRangeException(nameof(receipt))
+            });
+}
 internal sealed record FinancialRenewalResponse(bool RenewalCancelled);
