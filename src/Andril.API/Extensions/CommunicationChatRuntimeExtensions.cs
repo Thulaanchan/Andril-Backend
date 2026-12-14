@@ -315,6 +315,7 @@ public static class CommunicationChatRuntimeExtensions
             IChatAccessAuthorizer authorizer,
             PostgresMessagingStore store,
             IConfiguration configuration,
+            IServiceProvider services,
             CancellationToken cancellationToken) =>
         {
             httpContext.Response.Headers.CacheControl = "no-store";
@@ -345,9 +346,12 @@ public static class CommunicationChatRuntimeExtensions
                     cancellationToken,
                     SocialMoodToneVocabularyConfiguration.Read(configuration));
 
-                return saved is null
-                    ? Results.Forbid()
-                    : Results.Created($"/api/v1/communication/chat/conversations/{conversationId:D}/messages", new
+                if (saved is null) return Results.Forbid();
+                var hub = services.GetService<IHubContext<VerifiedChatHub>>();
+                await VerifiedChatHub.NotifyPersistedMessageAsync(
+                    hub?.Clients.Group(VerifiedChatHub.GroupKey(saved.Module, saved.ConversationId)),
+                    saved, services.GetRequiredService<ILogger<VerifiedChatHub>>(), cancellationToken);
+                return Results.Created($"/api/v1/communication/chat/conversations/{conversationId:D}/messages", new
                     {
                         messageId = saved.MessageId,
                         conversationId = saved.ConversationId,
@@ -1601,7 +1605,31 @@ public sealed class VerifiedChatHub(
         }
     }
 
-    private static string GroupKey(ChatModule module, Guid conversationId) => $"{module}:{conversationId:D}";
+    internal static string GroupKey(ChatModule module, Guid conversationId) => $"{module}:{conversationId:D}";
+
+    // A best-effort invalidation hint after persistence. Never turn a committed
+    // HTTP send into an ambiguous failure because realtime transport is down.
+    internal static async Task NotifyPersistedMessageAsync(
+        IClientProxy? target, StoredMessagingMessage saved,
+        ILogger<VerifiedChatHub> logger, CancellationToken cancellationToken)
+    {
+        if (target is null) return;
+        try
+        {
+            await target.SendAsync("MessageCreated", new
+            {
+                messageId = saved.MessageId,
+                conversationId = saved.ConversationId,
+                module = saved.Module.ToString().ToLowerInvariant(),
+                createdAtUtc = saved.CreatedAtUtc
+            }, cancellationToken);
+        }
+        catch (Exception)
+        {
+            // No message text, credentials, account or profile data in logs.
+            logger.LogWarning("Persisted chat message realtime notification unavailable.");
+        }
+    }
 
     private static bool TryParse(string? raw, out ChatModule module) => raw?.Trim().ToLowerInvariant() switch
     {

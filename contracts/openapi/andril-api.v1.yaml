@@ -2460,6 +2460,20 @@ paths:
       responses:
         '200':
           description: Gift debited atomically without minting recipient coins; deliveryState is pending until a trusted delivery adapter records success, and legacy gifts require reconciliation.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, module, kind, coins, acceptedAt, deliveryState]
+                properties:
+                  id: { type: string, format: uuid }
+                  module: { type: string, enum: [learning, hobbies, social] }
+                  kind: { type: string, enum: [Gift] }
+                  coins: { type: integer, format: int64, minimum: 1 }
+                  acceptedAt: { type: string, format: date-time }
+                  deliveryState:
+                    type: string
+                    enum: [pending, delivering, delivered, retryable_failure, reconciliation_required]
         '409':
           description: Insufficient balance or idempotency conflict.
         '503':
